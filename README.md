@@ -22,3 +22,7 @@ Wild is an independent mobile browser game and physics playground. The original 
 - Tests include `node tools/grains-smoke.mjs`, `node tools/interaction.mjs`, `node tools/interaction.mjs gl` and `node tools/check.mjs million`. The Chrome checks launch a private test context with local assets.
 
 Three.js is distributed under its MIT license. See [three-license.txt](https://zubersss.github.io/biomesss-wild/three-license.txt).
+
+## Streaming experiment
+
+After building, run `node tools/stream-check.mjs` to connect two local WebRTC peers on the same computer. This sends only the game canvas, issues one Sunfall command over a data channel, checks that a crater produces fragments and records the received video resolution and frame count. No camera, microphone or desktop capture is involved. Chrome needs loopback network access. The experiment has no pairing service or external listener. Its frame rate excludes real Wi-Fi latency and the public preview still runs locally on the device that opens it.
