@@ -1,0 +1,21 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"><meta name="theme-color" content="#112421"><title>Biomesss Wild</title><style>/* WILD */</style></head><body>
+<canvas id="world"></canvas><div id="hud" hidden>
+<button id="menu" aria-label="Field journal"><svg viewBox="0 0 32 32"><path d="M4 26 14 6l6 12 3-6 6 14ZM10 16l4 2 4-2"/></svg><span></span></button>
+<div id="height"></div><div id="notice"></div><div id="aim"></div>
+<div id="stick"><i></i></div>
+<div id="dock">
+<button id="choose" aria-label="Choose spell"><svg viewBox="0 0 32 32"><path d="M16 1 21 11 31 16 21 21 16 31 11 21 1 16 11 11Z M16 9 23 16 16 23 9 16Z"/></svg><small>Spells</small></button>
+<button id="cast"><span id="rune"></span><strong></strong></button>
+<button id="fly" aria-label="Toggle flight"><svg viewBox="0 0 32 32"><path d="M4 22C8 10 16 6 29 4 25 17 18 24 9 24M4 29 21 12M13 20l8-1"/></svg></button>
+<button id="jump" aria-label="Jump or rise"><svg viewBox="0 0 32 32"><path d="M6 16 16 5 26 16 M16 6v21"/></svg></button>
+</div>
+<label id="range"><output>20 m</output><input aria-label="Reach in metres" type="range" min="4" max="50" value="20"></label>
+<div id="sheet" hidden><div id="wheel"></div><div id="choices"></div></div>
+<div id="journal" hidden><section><button id="close" aria-label="Close">×</button><div class="eyebrow">BIOMESSS &nbsp; / &nbsp; WILD</div><h1>The field journal</h1>
+<nav id="places"></nav><p>Drag left to move, right to look. Tap the feather to fly. Hold the arrow to rise. Aim down and move to descend.</p>
+<p>Choose a spell, then hold its seal to cast. Swipe off the seal to send a whirlwind or throw a gathered mass. Let go softly for drift.</p>
+<p>Keyboard &nbsp; WASD · F flight · Space rise · E spells · Hold R to cast · Shift to throw</p>
+<nav><button id="day">Change sky</button><button id="expand">Full screen</button><button id="save">Save valley</button><button id="reset">Restore valley</button></nav>
+<nav><button id="trial">Phone test</button><button id="stress">1M stress test</button></nav><p id="info"></p></section></div></div>
+<div id="load"><i>✧</i><h1>Biomesss Wild</h1><p>Opening the valley…</p></div>
+<script>// WILD</script></body></html>

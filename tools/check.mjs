@@ -1,0 +1,41 @@
+import {chromium} from 'playwright'
+import {mkdir} from 'node:fs/promises'
+import assert from 'node:assert/strict'
+const gl=process.argv.includes('gl'),mil=process.argv.includes('million')
+const out='captures/'+(gl?'gl':mil?'million':'gpu')
+await mkdir(out,{recursive:true})
+const b=await chromium.launch({channel:'chrome',args:['--enable-unsafe-webgpu','--ignore-gpu-blocklist','--enable-features=Vulkan']})
+const page=await b.newPage({viewport:{width:823,height:384},deviceScaleFactor:1.4,hasTouch:true})
+const errors=[]
+page.on('console',m=>{if(m.type()==='error'){errors.push(m.text());if(errors.length<5)console.log(m.text().slice(0,500))}})
+page.on('pageerror',e=>{errors.push(e.message);console.log(e.stack?.slice(0,580))})
+const wait=async(n=3)=>page.evaluate(n=>new Promise((ok,fail)=>{const target=wild.frame+n,timeout=setTimeout(()=>fail('no frames'),24000);function f(){if(wild.frame>=target){clearTimeout(timeout);ok()}else requestAnimationFrame(f)}f()}),n)
+const snap=async(name)=>{await wait();await page.screenshot({path:out+'/'+name+'.png',timeout:15000})}
+try{
+if(!process.env.GAME_URL)await page.route('http://127.0.0.1:8139/**',r=>r.fulfill({path:'dist/index.html',contentType:'text/html'}))
+await page.goto((process.env.GAME_URL||'http://127.0.0.1:8139/')+'?demo=1&gl='+Number(gl)+'&million='+Number(mil)+'&place='+(process.env.PLACE||'prairie'))
+await page.waitForFunction(()=>!!window.wild||!!document.querySelector('#retry'),{},{timeout:60000})
+console.log(await page.evaluate(()=>[wild.info(),wild.grains.stats,wild.aim.toArray(),wild.renderer.info.render.calls,wild.renderer.info.render.triangles]))
+await snap('start')
+await page.tap('#choose');await page.screenshot({path:out+'/wheel.png'})
+await page.tap('#wheel button:nth-child(1)');await page.tap('#choices button')
+await page.evaluate(()=>{const g=wild;if(g.grains.stats.capacity===1e6)g.grains.emit(512,11,503,'grass',1000000,4);g.cast('gather',20,true)})
+await wait(mil?5:20)
+const read=await page.evaluate(()=>wild.grains.census())
+console.log('Held',read);assert(read.captured>0)
+await snap('gather')
+await page.evaluate(()=>wild.release(true));await wait(8);await snap('throw')
+await page.evaluate(()=>{wild.p.x=514;wild.p.z=498;wild.p.pitch=.105;wild.p.yaw=0;wild.p.flying=false})
+await wait();console.log('tower aim',await page.evaluate(()=>wild.aim.toArray()))
+await page.evaluate(()=>wild.cast('shear',.06))
+await wait(12);await snap('cut')
+console.log('cut',await page.evaluate(()=>[wild.world.structures.moving,wild.frame]))
+await page.evaluate(()=>{wild.p.flying=true;wild.p.y=310;wild.p.pitch=-.9})
+await snap('air')
+await page.evaluate(()=>{wild.p.x=536;wild.p.z=515;wild.p.y=16;wild.p.yaw=.7;wild.p.pitch=-.39;wild.period=2;wild.cast('light',10)})
+await wait(35);await snap('night')
+await page.evaluate(()=>{wild.release(false);wild.guardian.summon(wild.p);wild.p.pitch=.1;wild.period=0})
+await wait(30);await snap('boss')
+console.log('last',await page.evaluate(()=>[wild.info(),wild.frame,wild.renderer.info.render.calls,wild.renderer.info.render.triangles]))
+assert.equal(errors.length,0,errors[0])
+}finally{await b.close()}
