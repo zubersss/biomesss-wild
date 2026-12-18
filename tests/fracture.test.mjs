@@ -111,3 +111,76 @@ test('A deep tunnel floor survives saves and nearby damage without jumping back 
   world.damage(x,0,z,8,1);
   assert.equal(world.height(x,z),0);
 });
+
+test('Sleeping slabs keep their ground reference through save, excavation and Revive',()=>{
+  const {world,scene,rocks,advance}=setup();
+  const x=512,z=600,h=world.height(x,z);
+  rocks.blast(x,h,z,10);world.damage(x,h,z,10);advance(220);
+  rocks.restore(JSON.parse(JSON.stringify(rocks.save())));
+  const [a,y,b]=rocks.save().rows[0],mesh=scene.children[0];
+  const version=mesh.instanceMatrix.version;
+  world.damage(300,world.height(300,300),300,8);advance(4);
+  assert.equal(rocks.moving,0);
+  assert.equal(mesh.instanceMatrix.version,version);
+  world.damage(a,world.height(a,b),b,8);advance(4);
+  assert.ok(rocks.moving>0&&rocks.save().rows[0][1]<y-.08);
+  advance(160);
+  const dropped=rocks.save().rows[0][1];
+  assert.equal(rocks.moving,0);
+  assert.ok(dropped<y-2);
+  world.repair(a,b,10);advance(140);
+  assert.ok(rocks.save().rows[0][1]>dropped+2);
+  assert.equal(rocks.moving,0);
+});
+
+test('Masonry far from its original tower falls when a second crater removes its support',()=>{
+  const {world,advance}=setup();
+  const tower=world.raise(514,498);
+  world.slice(514,tower.y+4.16,498,5,-1,0);advance(220);
+  const f={mode:'gather',x:503,y:13.56,z:498,radius:13,strength:1};
+  advance(24,f);f.x=514;advance(40,f);
+  advance(1,{...f,mode:'throw',dx:0,dy:0,dz:1});advance(230);
+  assert.equal(world.structures.moving,0);
+  const p=tower.parts.find(part=>part.z>520),y=p.y;
+  assert.equal(world.damage(p.x,world.height(p.x,p.z),p.z,7),0);
+  advance(6);
+  assert.ok(p.y<y-.12);
+  advance(180);assert.equal(world.structures.moving,0);
+});
+
+test('Thrown lake rocks create a single wave, slow underwater and leave the bed dust-free',()=>{
+  const {world,rocks,advance,dust}=setup();
+  const x=565,z=470,waves=[];
+  world.ripple=(...args)=>waves.push(args);
+  rocks.blast(x,world.height(x,z),z,7);advance(210);
+  assert.equal(waves.length,0);
+  const f={mode:'gather',x,y:7,z,radius:25,strength:1};
+  advance(36,f);assert.ok(rocks.captured>10);
+  advance(1,{...f,mode:'throw',dx:0,dy:-1,dz:0});
+  advance(4);
+  const diving=rocks.save().rows.find(row=>row[1]<0&&row[4]<0);
+  assert.ok(diving&&Math.abs(diving[4])<30);
+  advance(180);
+  assert.equal(waves.length,1);
+  const [a,b,strength,radius]=waves[0];
+  assert.ok(Math.hypot(a-x,b-z)<3&&strength>0&&strength<=1&&radius>=1&&radius<=5);
+  assert.equal(dust.length,0);assert.equal(rocks.moving,0);
+});
+
+test('A falling tower and its regathered masonry share a bounded lake splash budget',()=>{
+  const {world,advance,dust}=setup();
+  const x=565,z=470,keep=world.raise(x,z),frames=[];
+  let frame=0;
+  world.ripple=()=>frames.push(frame);
+  world.slice(x,keep.y+4.16,z,5,-1,0);
+  for(;frame<220;frame++)advance(1);
+  assert.ok(frames.length>0);
+  for(let i=1;i<frames.length;i++)assert.ok(frames[i]-frames[i-1]>=3);
+  const f={mode:'gather',x,y:7,z,radius:19,strength:1};
+  advance(36,f);assert.ok(world.structures.captured>50);
+  frames.length=0;
+  advance(1,{...f,mode:'throw',dx:0,dy:-1,dz:0});
+  advance(180);
+  assert.equal(frames.length,1);assert.equal(dust.length,0);
+  assert.equal(world.structures.moving,0);
+});

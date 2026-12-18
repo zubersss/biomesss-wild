@@ -61,11 +61,11 @@ export function createFracture(T,scene,w){
   const transform=new T.Object3D(),tint=new T.Color();
   const parts=Array.from({length:LIMIT},(_,i)=>{
     const u=(i*.61803399)%1*2-1,s=Math.sqrt(1-u*u);
-    return {gx:s*Math.cos(i*2.4),gy:u,gz:s*Math.sin(i*2.4)};
+    return {gx:s*Math.cos(i*2.4),gy:u,gz:s*Math.sin(i*2.4),bed:0};
   });
   const head=new Int16Array(64*64),next=new Int16Array(LIMIT);
   let count=0,moving=0,captured=0,serial=0,clock=0,dirty=false,dustTime=0;
-  let impact=0,contact=null;
+  let impact=0,contact=null,bedVersion=w.version;
   function write(p,i,color=false){
     transform.position.set(p.x,p.y,p.z);
     transform.scale.set(p.rx,p.ry,p.rz);
@@ -221,7 +221,9 @@ export function createFracture(T,scene,w){
           p.flight=Math.max(0,p.flight-dt);
           w.projectile?.(p,dt);
         }
+        const oldY=p.y;
         p.x+=dt*p.vx;p.y+=dt*p.vy;p.z+=dt*p.vz;
+        if(p.y<0&&!p.held)w.structures?.submerge(p,oldY,dt);
         q.set(p.qx,p.qy,p.qz,p.qw);
         rotation.setFromAxisAngle(axis.set(p.ax,p.ay,p.az),p.spin*dt);
         q.premultiply(rotation).normalize();
@@ -238,10 +240,10 @@ export function createFracture(T,scene,w){
       const c=2*(p.qy*p.qz-p.qx*p.qw)*p.rz;
       const side=Math.sqrt(a*a+c*c);
       const reach=Math.max(Math.abs(b)*p.ry*.91+side*.48,side*.83+Math.abs(b)*p.ry*.59);
-      const floor=w.height(p.x,p.z)+reach;
+      const bed=w.height(p.x,p.z),floor=bed+reach;
       if(p.y<=floor){
         const force=clamp(-p.vy*.07*Math.cbrt(p.mass),0,1);
-        if(force>impact){impact=force;contact=p;}
+        if(bed>=0&&force>impact){impact=force;contact=p;}
         p.y=floor;p.support=true;p.flight=0;
         if(p.vy<0)p.vy*=-.19;
         // Ground slope biases the recoil, giving larger pieces a short
@@ -254,13 +256,23 @@ export function createFracture(T,scene,w){
         p.vx*=.78;p.vz*=.78;p.spin*=.71;
         if(Math.abs(p.vy)<.91&&Math.abs(p.vx)+Math.abs(p.vz)<1.57)p.rest+=dt;
       }else if(p.vy<-1)p.rest=0;
-      if(p.rest>.16){p.asleep=1;p.vx=p.vy=p.vz=p.spin=0;}
+      if(p.rest>.16){p.asleep=1;p.bed=bed;p.vx=p.vy=p.vz=p.spin=0;}
       else moving++;
       write(p,i);
     }
   }
   function step(dt,field){
     if(!count||dt<=0)return;
+    // Editing a different part of the map must not disturb settled piles.
+    if(bedVersion!==w.version){
+      bedVersion=w.version;
+      for(let i=0;i<count;i++){
+        const p=parts[i];
+        if(p.asleep&&Math.abs(w.height(p.x,p.z)-p.bed)>.01){
+          p.asleep=p.rest=0;moving++;
+        }
+      }
+    }
     const f=field?.mode&&field.mode!=='idle'&&field.radius>0&&field.strength>0?field:null;
     if(!moving&&!f)return;
     impact=0;dustTime-=dt;
@@ -286,6 +298,7 @@ export function createFracture(T,scene,w){
         const p=parts[count];
         for(let j=0;j<keys.length;j++)p[keys[j]]=row[j];
         if(!p.asleep)moving++;
+        else p.bed=w.height(p.x,p.z);
         if(p.held)captured++;
         write(p,count++,true);
       }

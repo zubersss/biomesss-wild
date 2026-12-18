@@ -5,8 +5,8 @@ import {createSettling,PARCELS} from './grain-settle.js';
 // Positions and remaining seconds (negative while bound), velocities and
 // material + tint. Each point owns eight floats, including at full capacity.
 const materials=['sand','snow','grass','leaf','petal','water','ice','fire','ash','dust'];
-const dark=[0x86532e,0x859ab0,0x344520,0x233c20,0x8f3425,0x2d5e76,0x6494af,0xed4815,0x543f35,0x785634];
-const colors=[0xdeb373,0xeff6ff,0x93913e,0x738038,0xdc934a,0x92c1db,0xc6ecfa,0xffc349,0x987969,0xb78b50];
+const dark=[0x86532e,0x859ab0,0x344520,0x233c20,0x8f3425,0x3389a3,0x6494af,0xed4815,0x543f35,0x785634];
+const colors=[0xdeb373,0xeff6ff,0x93913e,0x738038,0xdc934a,0xe5ffff,0xc6ecfa,0xffc349,0x987969,0xb78b50];
 const modes=['idle','whirl','gather','lift','push','crush','throw','drift','fire','rain','ice'];
 const batch=16, extra=16+8*batch, size=extra+4;
 function groundType(world){
@@ -75,7 +75,13 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
       kind=select(kind,4.,q>.965);
     }
     var y=src.origin.y+.3*q;
-    if(src.shape.w==1.){y=surface(xz).x+.09+.28*q;}
+    if(src.shape.w==1.){
+      let bed=surface(xz).x;
+      // Whirl and gravity draw from the actual shoreline. Rain and
+      // explicit impact sources keep their assigned materials.
+      if(bed<0.&&mode<=5u){kind=5.;}
+      y=max(0.,bed)+.09+.28*q;
+    }
     if(sampleGrain){
       let pickup=select(0u,cellAt(xz),src.shape.w==1.&&kind==f.bed.x);
       parcels[parcel]=vec4u(pickup,0u,u32(f.tick.w)+1u,u32(f.bed.w));
@@ -128,6 +134,15 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     life=max(life,5.);
     let chase=clipSpeed(gap*(7.+strength*6.),18.+3.*radius);
     speed=mix(speed,chase,min(1.,dt*16.));
+  }else if(held&&mode>=11u){
+    // One contact impulse, then normal flight. Break outwards off stone
+    // or kick a shorter, heavier fan back up from the water.
+    let wet=mode==12u;
+    let a=rand(i+9u)*6.283185;
+    let s=(3.+rand(i+43u)*10.)*select(1.,.83,wet);
+    let rebound=select(-6.,1.5,wet);
+    speed=f.heading.xyz*rebound+vec3f(s*cos(a),s*(.38+rand(i+173u))*select(1.,.55,wet),s*sin(a));
+    if(wet&&kind==5u){life=min(life,1.6);}
   }else if(held&&(mode==6u||mode==7u)){
     // Strands peel independently. A flick retains forward momentum while
     // a gentle release eventually falls under the local drift.
@@ -175,7 +190,7 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
   }
   point+=speed*dt;
   let bed=surface(point.xz);
-  let floorY=bed.x+.036;
+  let floorY=select(bed.x,max(0.,bed.x),plant||kind==5u||flame)+.036;
   if(point.y<floorY){
     point.y=floorY;
     let bounce=select(select(.28,.08,floater),.54+.21*tint,kind==6u);
@@ -294,9 +309,13 @@ function cpuBank(world,position,velocity){
       while(j>=f[source+3])source+=8;
       const i=4*((f[12]+j)%cap),a=random()*6.283185,s=Math.sin(a),c=Math.cos(a);
       const off=f[source+6]*Math.sqrt(random()),force=f[source+5]*(.4+.6*random());
-      const kind=f[source+4],style=f[source+7];
+      let kind=f[source+4];const style=f[source+7];
       p[i]=f[source]+c*off;p[i+2]=f[source+2]+s*off;
-      p[i+1]=style===1?world.height(p[i],p[i+2])+.14:f[source+1]+random()*(style===2?11:.3);
+      if(style===1){
+        const bed=world.height(p[i],p[i+2]);
+        if(bed<0&&mode<=5)kind=5;
+        p[i+1]=Math.max(0,bed)+.14;
+      }else p[i+1]=f[source+1]+random()*(style===2?11:.3);
       p[i+3]=kind===7?.6+1.5*random():17+13*random();
       v[i]=c*force;v[i+1]=force*(style===2?-1:1);v[i+2]=s*force;
       const chance=random();
@@ -334,6 +353,10 @@ function cpuBank(world,position,velocity){
         v[i+1]+=k*((y+rad*j)*10-v[i+1]);
         v[i+2]+=k*((z+scale*Math.sin(a))*10-v[i+2]);
         bound=true;life=Math.max(life,5);
+      }else if(held&&mode>=11){
+        const wet=mode===12,s=(3+random()*10)*(wet?.83:1),a=random()*6.283185,k=wet?1.5:-6;
+        v[i]=f[4]*k+s*Math.cos(a);v[i+1]=f[5]*k+s*(.38+random())*(wet?.55:1);v[i+2]=f[6]*k+s*Math.sin(a);
+        if(wet&&kind===5)life=Math.min(life,1.6);
       }else if(held&&(mode===6||mode===7)){
         const threshold=kind===1?.04+.81*seed:kind===0?.28+.71*seed:.16+.71*seed;
         bound=power>threshold&&dist<4*r*r;
@@ -361,7 +384,8 @@ function cpuBank(world,position,velocity){
         v[i+2]+=(aimed?f[6]:.34)*force;life=Math.max(life,1.4+1.5*seed);
       }
       p[i]+=v[i]*dt;p[i+1]+=v[i+1]*dt;p[i+2]+=v[i+2]*dt;
-      const h=world.height(p[i],p[i+2])+.036;
+      const bed=world.height(p[i],p[i+2]);
+      const h=(plant||kind===5||kind===7?Math.max(0,bed):bed)+.036;
       if(p[i+1]<h){
         p[i+1]=h;v[i]*=.75;v[i+1]=Math.max(0,-v[i+1])*(kind===6?.54+.21*seed:.18);v[i+2]*=.75;
         if(kind<=1&&!bound&&f[extra]>=0){
@@ -478,11 +502,12 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
     return add(x,y,z,type>=0&&type<colors.length?type:groundType(world),count,force,.48,0);
   }
   function step(dt,time,p,field){
-    const m=Math.max(0,modes.indexOf(field?.mode));
+    const m=field?.impact?(field.impact==='water'?12:11):Math.max(0,modes.indexOf(field?.mode));
     const x=field?.x??p.x,y=field?.y??p.y,z=field?.z??p.z;
     const r=Math.max(1,field?.radius||8),strength=Math.min(1,Math.max(0,field?.strength??1));
     dt=Math.max(0,Math.min(dt,.066));
-    if(strength>0&&dt>0&&((m>=1&&m<=5)||m>=8)){
+    const inReach=m>5||y-Math.max(0,world.height(x,z))<=r;
+    if(strength>0&&dt>0&&inReach&&((m>=1&&m<=5)||(m>=8&&m<=10))){
       const rate=m===2?.54:m===1?.36:m===9?.14:.085;
       const type=m===8?7:m===9?5:m===10?6:groundType(world);
       const n=Math.max(1,cap*rate*dt*(.4+strength*.6));

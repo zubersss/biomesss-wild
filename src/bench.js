@@ -135,6 +135,7 @@ export function runBench(game){
     const text=[names[biome]+' · '+width+'×'+height+' · '+
       (grains.stats.gpu?'GPU':'CPU')+' grains · capacity '+grains.stats.capacity,
       'Terrain moved '+(grains.stats.movedM3||0).toFixed(2)+' m³ · rocks '+(game.rocks?.count||0)+' · debris strikes '+(world.structures?.strikes||0),
+      ...(game.impacts?['Throw contacts · '+Object.entries(game.impacts).map(([type,n])=>type+' '+n).join(' · ')]:[]),
       summary('Overall',all,samples),...stages.slice(1).filter(s=>s.dt.length)
         .map(s=>summary(s.name,s.dt,s.samples)),...notes].join('\n');
     if(biome==='prairie'&&!state.prairie&&!error){

@@ -11,6 +11,8 @@ Wild is an independent mobile browser game and physics playground. The original 
 - Pick Ember → Sunfall, aim at a slope, charge and release. Move near the rubble, then use Gravity → Gather and throw it toward a house. Try Blade → Sever halfway up the tower. Raise Keep places a replacement tower. Life → Revive repairs local terrain and buildings.
 - Space → Bore opens a passage in sufficiently thick ground. Try Rewind after an edit. Rift places two connected doors. Freefall creates a vertical loop. Portal images are stylized.
 - Select the biome name to open the journal. Each biome has one guardian. Time Blade → Riposte just before a shot lands. The journal also controls audio, sky and local saves. Each world uses its own browser storage key. The benchmarks never write your valley.
+- [Shoreline practice](https://zubersss.github.io/biomesss-wild/?shore=1) opens a fresh lakeside area without reading or writing your saved valley. Hold Gather and slide up off the seal to throw. Pickups sample droplets on water and loose material on land. A moving bundle checks its path for masonry, guardians, ground, tunnel roofs and the water surface. An impact scatters its held particles. Heavy fragments splash, slow underwater and sink. Reflections respond with ripples and foam. The lake still has a fixed water level.
+- A second crater can remove support under settled rubble. Affected fragments wake and settle again. Undisturbed fragments stay asleep. Use `node tools/shore.mjs` to test the actual touch interaction, release and save isolation on both renderers.
 
 ## Performance and scope
 

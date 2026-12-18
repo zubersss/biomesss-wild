@@ -63,7 +63,7 @@ function boxHit(p,x,y,z,u,v,w,limit,pad){
 function part(b,level,x,y,z,w,h,d,color,load=0,ry=0,rx=0,rz=0,shape=box){
   const p={shape,level,load,color,w,h,d,
     x:b.x+x*b.c+z*b.s,y:b.y+y,z:b.z+z*b.c-x*b.s,
-    id:b.owner.counts[shape]++,state:FIXED,health:1,vx:0,vy:0,vz:0,spin:0,rest:0,
+    id:b.owner.counts[shape]++,state:FIXED,health:1,vx:0,vy:0,vz:0,spin:0,rest:0,bed:0,
     radius:clamp(Math.cbrt(w*h*d)*.43,.15,.72),dirty:true,held:0,flight:0};
   // A stable point inside the bundle, keyed to the actual piece.
   const k=b.owner.parts.length+1,lat=(k*.754877666%1)*2-1;
@@ -269,6 +269,8 @@ export class Structures {
   }
   reset(){
     this.parts=[];this.counts=[0,0,0];this.buildings=[];this.moving=0;this.summon=null;
+    this.bedVersion=this.world.version;
+    this.splash=this.splashDelay=0;
     this.contactStrength=0;
     this.captured=this.flying=this.strikes=this.arc=this.cursor=this.sweeps=0;
     for(let i=0;i<town.length;i++){
@@ -342,7 +344,7 @@ export class Structures {
     }
     for(let i=0;i<3;i++)this.batches[i].commit(init);
   }
-  hit(origin,direction,range){
+  hit(origin,direction,range,pad=0){
     // Transform the view ray into each intact stone's own frame.
     // Test each slab without allocations or a triangle walk.
     let best=range,found=false;
@@ -350,7 +352,7 @@ export class Structures {
       const p=this.parts[i];if(p.state!==FIXED)continue;
       const x=origin.x-p.x,y=origin.y-p.y,z=origin.z-p.z;
       const u=direction.x,v=direction.y,w=direction.z;
-      const t=boxHit(p,x,y,z,u,v,w,best,0);
+      const t=boxHit(p,x,y,z,u,v,w,best,pad);
       if(t<best){best=t;found=true;}
     }
     return found?{x:origin.x+best*direction.x,y:origin.y+best*direction.y,
@@ -584,8 +586,25 @@ export class Structures {
     }
     this._check(wall,p.vx,p.vz);
     p.vx*=-.19;p.vz*=-.19;p.vy=2+energy;p.spin*=-.6;p.flight=0;
-    this.world.dust?.(p.x,p.y,p.z,Math.min(1,energy));
+    if(p.y>=0)this.world.dust?.(p.x,p.y,p.z,Math.min(1,energy));
     return true;
+  }
+  // Both debris pools report water entry here. Merge simultaneous entries
+  // before emitting the strongest wave at the start of the next frame.
+  submerge(p,oldY,dt){
+    if(this.world.height(p.x,p.z)>=0)return;
+    const entry=oldY>=0;
+    if(entry&&p.vy<-3&&this.splashDelay<=1e-6){
+      const strength=Math.min(1,-p.vy*(.028+.03*p.radius));
+      if(strength>this.splash){
+        const elapsed=Math.min(dt,p.y/p.vy);
+        this.splash=strength;
+        this.splashX=p.x-p.vx*elapsed;this.splashZ=p.z-p.vz*elapsed;
+        this.splashRadius=Math.min(5,1+p.radius*1.4+strength);
+      }
+    }
+    const drag=(entry ? .55 : 1)/(1+dt*3.8);
+    p.vx*=drag;p.vy*=drag;p.vz*=drag;p.spin*=drag;
   }
   _recount(){
     this.moving=this.captured=this.flying=0;
@@ -645,7 +664,9 @@ export class Structures {
           p.flight=Math.max(0,p.flight-dt);
           this.projectile(p,dt);
         }
+        const oldY=p.y;
         p.x+=dt*p.vx;p.y+=dt*p.vy;p.z+=dt*p.vz;
+        if(p.y<0&&!p.held)this.submerge(p,oldY,dt);
         p.angle+=dt*p.spin;rotate(p);p.dirty=true;p.support=false;
       }
       if((p.state===FREE&&!p.held&&!p.flight)||p.state===REST)this._contact(p,j);
@@ -657,7 +678,7 @@ export class Structures {
       if(p.state===BONDED)this.moving++;
       if(p.state!==FREE)continue;
       if(p.held){this.captured++;this.moving++;continue;}
-      const floor=this.world.height(p.x,p.z)+bottom(p);
+      const bed=this.world.height(p.x,p.z),floor=bed+bottom(p);
       if(p.y<=floor){
         p.y=floor;p.support=true;p.flight=0;
         if(p.vy<0)p.vy*=-.21;
@@ -668,12 +689,28 @@ export class Structures {
         if(Math.abs(p.vy)<.84&&Math.abs(p.vx)+Math.abs(p.vz)<1.4)p.rest+=dt;
       }else if(p.vy<-.85)p.rest=0;
       if(p.rest>.14){
-        p.state=REST;p.vx=p.vy=p.vz=p.spin=0;
+        p.state=REST;p.bed=bed;p.vx=p.vy=p.vz=p.spin=0;
       }else this.moving++;
     }
   }
   step(dt,field){
     this.contactStrength=this.sweeps=this.hits=0;this.budget=SWEEPS;
+    if(this.splashDelay>0)this.splashDelay-=dt;
+    if(this.splash&&this.splashDelay<=1e-6){
+      this.world.ripple?.(this.splashX,this.splashZ,this.splash,this.splashRadius);
+      this.splashDelay=.1;this.splash=0;
+    }
+    // Check each stone's actual resting place, even far from its original
+    // building. Comparing the old bed preserves piles on unchanged ground.
+    if(this.bedVersion!==this.world.version){
+      this.bedVersion=this.world.version;
+      for(let i=0;i<this.parts.length;i++){
+        const p=this.parts[i];
+        if(p.state===REST&&Math.abs(this.world.height(p.x,p.z)-p.bed)>.01){
+          p.state=FREE;p.rest=0;this.moving++;
+        }
+      }
+    }
     for(let i=0;i<this.buildings.length;i++){
       const b=this.buildings[i];b.cool=Math.max(0,b.cool-dt);
     }
@@ -709,6 +746,7 @@ export class Structures {
     for(const [index,record] of data.changed){
       const p=this.parts[index];if(!p||!record)continue;
       for(const key of properties)if(Number.isFinite(record[key]))p[key]=record[key];
+      if(p.state===REST)p.bed=this.world.height(p.x,p.z);
     }
     this.arc=data.arc||0;this.cursor=data.cursor||0;this.strikes=data.strikes||0;
     this._recount();

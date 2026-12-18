@@ -86,7 +86,7 @@ export class World {
     }
     return false;
   }
-  hit(origin,dir,range=200){return this.structures.hit(origin,dir,range);}
+  hit(origin,dir,range=200,pad=0){return this.structures.hit(origin,dir,range,pad);}
   projectile(p,dt){return this.structures.projectile(p,dt);}
   pushOut(p,r=.4){return this.structures.pushOut(p,r);}
   slice(x,y,z,radius,dx=1,dz=0){return this.structures.slice(x,y,z,radius,dx,dz);}

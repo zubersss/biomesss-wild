@@ -46,7 +46,8 @@ export function controls(g){
  $('menu').onclick=$('close').onclick=()=>toggle(journal)
  $('day').onclick=()=>{g.period=(g.period+1)%3;toggle(journal)}
  $('expand').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch{g.note('Full screen unavailable')}toggle(journal)}
- $('save').onclick=()=>{toggle(journal);g.note(g.save()?'Valley saved on this device':'Storage unavailable')}
+ $('save').onclick=()=>{toggle(journal);g.note(g.save()?'Valley saved on this device':'This valley could not be saved')}
+ if(new URLSearchParams(location.search).get('shore')==='1')$('save').hidden=true
  $('reset').onclick=()=>{toggle(journal);g.reset()}
  $('range').lastChild.oninput=e=>{g.radius=+e.target.value;$('range').firstChild.textContent=g.radius+' m'}
  const labels={prairie:'Prairie',dunes:'Dunes',snow:'Snow',jungle:'Jungle'}

@@ -72,6 +72,14 @@ test('A bonded tower crown holds its shape until impact, then breaks into restin
   assert.ok(w.structures.moving>0);
 });
 
+test('A thrown bundle can graze masonry just outside the centre ray',()=>{
+  const s=new World().structures,origin={x:517.5,y:13,z:512},dir={x:0,y:0,z:-1};
+  assert.equal(s.hit(origin,dir,60),null);
+  assert.equal(s.hit(origin,dir,30,.7),null);
+  const hit=s.hit(origin,dir,60,.7);
+  assert.ok(hit.distance>43&&hit.distance<46);
+});
+
 test('Three draws cover the village, including turning sails, loose timbers and reset',()=>{
   const w=new World('prairie'),scene=new THREE.Scene();
   w.attach(THREE,scene);

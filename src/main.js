@@ -18,6 +18,7 @@ const params=new URLSearchParams(location.search)
 const biome=['prairie','jungle','dunes','snow'].includes(params.get('place'))?params.get('place'):'prairie'
 const clamp=(v,a,b)=>Math.min(b,Math.max(a,v))
 const bench=params.get('bench')==='all',key='wild.1.'+biome
+const shore=!bench&&params.get('shore')==='1',preview=shore||params.has('demo')
 const heroData=()=>({x:512,y:0,z:512,vx:0,vy:0,vz:0,yaw:.035,pitch:-.11,flying:false,health:100})
 const note=t=>{clearTimeout(note.timer);$('notice').textContent=t;note.timer=setTimeout(()=>{$('notice').textContent=''},3400)}
 function fail(e){
@@ -52,17 +53,18 @@ async function start(){
   key:'gather',guard:0,weather:0,shake:0,period:0,time:0,slow:0,paused:false,
   info:()=>[renderer.backend.isWebGPUBackend?'WebGPU':'WebGL2',grains.stats.capacity.toLocaleString()+' slots',g.fps+' fps',renderer.domElement.width+' × '+renderer.domElement.height].join('   ·   '),
   save(){
-   if(bench||params.has('demo'))return false
+   if(bench||preview)return false
    try{localStorage.setItem(key,JSON.stringify({world:world.save(),plants:meadow.save(),period:g.period,strata:strata.save(),rocks:rocks.save()}));return true}catch{return false}
   },
   reset(){world.reset();meadow.restore(null);g.resetMagic();strata.restore(null);rocks.restore(null);grains.clear?.();Object.assign(p,heroData());p.y=world.height(p.x,p.z);g.save();note('Valley restored')},
   jump(){if(!p.flying&&p.y<Math.max(0,strata.floor(p.x,p.z,p.y))+.14)p.vy=7.6}}
  g.sound=createFoley(g)
  magic(g)
- if(!bench&&!params.has('demo')){
+ if(!bench&&!preview){
   try{const saved=JSON.parse(localStorage.getItem(key));if(saved?.world&&world.restore(saved.world)){meadow.restore(saved.plants);strata.restore(saved.strata);rocks.restore(saved.rocks);g.period=clamp(saved.period|0,0,2)}}catch{note('Could not read saved valley')}
  }
  if(params.has('sky'))g.period=clamp(+params.get('sky')|0,0,2)
+ if(shore)Object.assign(p,{x:565,z:517,yaw:.055,pitch:-.16})
  p.y=world.height(p.x,p.z)
  if(+params.get('alt')>0){p.y+=clamp(+params.get('alt'),1,500);p.flying=true;p.pitch=-.86}
  const input=controls(g)
@@ -163,7 +165,7 @@ async function start(){
  }
  draw(1/30);window.wild=g
  $('load').hidden=true;$('hud').hidden=bench
- if(!bench)note('Drag to look · Open Spells to choose a power')
+ if(!bench)note(shore?'Hold Gather, then swipe up to throw across the water · Practice only':'Drag to look · Open Spells to choose a power')
  addEventListener('pagehide',()=>g.save())
  addEventListener('visibilitychange',()=>{if(document.hidden&&!bench){g.cancel();g.save()}})
  requestAnimationFrame(loop);if(bench)runBench(g)

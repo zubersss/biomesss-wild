@@ -1,6 +1,7 @@
 import * as T from 'three/webgpu'
 import {Fn,vec3,vec2,uniform,positionWorld,cameraPosition,normalize,mix,smoothstep,texture,dot,reflect,clamp,float,If,Loop,Break} from 'three/tsl'
 import {createTerrain} from './terrain.js'
+import {createRipples} from './ripples.js'
 function noise(){
  const n=512, a=new Uint8Array(n*n*4)
  let seed=157
@@ -22,6 +23,9 @@ function noise(){
 const C=h=>new T.Color(h)
 export function createLight(scene,w,renderer,shadows){
  const noiseMap=noise(),heights=new T.DataTexture(new Uint8Array(513*513*4),513,513)
+ // Both packed height bytes enter the decoder linearly. Let the hardware
+ // interpolate them together so reflections don't step from cell to cell.
+ heights.minFilter=heights.magFilter=T.LinearFilter
  const land=createTerrain(T,scene,w,noiseMap,heights)
  const sun=new T.DirectionalLight(0xffebc0,2.25),ambient=new T.HemisphereLight(0xfff8ef,0x94a579,1.3)
  scene.add(sun,sun.target,ambient)
@@ -50,12 +54,15 @@ export function createLight(scene,w,renderer,shadows){
  skyMat.colorNode=skyShader(normalize(positionWorld.sub(cameraPosition)))
  const sky=new T.Mesh(new T.SphereGeometry(1620,36,18),skyMat);sky.renderOrder=10;scene.add(sky)
  // Trace reflected rays against the editable height field at increasing distances.
+ const ripples=createRipples()
+ w.ripple=ripples.impact
  const waterMat=new T.MeshBasicNodeMaterial()
  waterMat.colorNode=Fn(()=>{
   const pos=positionWorld.toVar(),dir=normalize(pos.sub(cameraPosition))
-  const a=texture(noiseMap,pos.xz.mul(vec2(.026,.066)).add(t.mul(.007))).r
-  const b=texture(noiseMap,pos.xz.mul(vec2(.057,.11)).sub(t.mul(.009))).r
-  const normal=normalize(vec3(a.sub(.5).mul(.13),1,b.sub(.5).mul(.16)))
+  const a=texture(noiseMap,pos.xz.mul(vec2(.026,.066)).add(t.mul(.007))).r.toVar()
+  const b=texture(noiseMap,pos.xz.mul(vec2(.057,.11)).sub(t.mul(.009))).r.toVar()
+  const wave=ripples.surface(pos,cameraPosition,a.sub(b))
+  const normal=normalize(vec3(a.sub(.5).mul(.13).add(wave.x),1,b.sub(.5).mul(.16).add(wave.y)))
   const ray=reflect(dir,normal).toVar()
   const reflected=skyShader(ray).toVar()
   const distance=float(1.6).toVar()
@@ -71,7 +78,9 @@ export function createLight(scene,w,renderer,shadows){
   })
   const fresnel=clamp(dot(dir,normal).add(1),0,1).pow(3).mul(.68).add(.27)
   const toLamp=lamp.sub(pos), shine=dot(ray,normalize(toLamp)).max(0).pow(128).mul(watts).div(toLamp.dot(toLamp).add(2))
-  return mix(vec3(.021,.195,.181).mul(day.mul(.94).add(.06)),reflected,fresnel).add(vec3(1,.48,.12).mul(shine))
+  const water=mix(vec3(.021,.195,.181).mul(day.mul(.94).add(.06)),reflected,fresnel)
+  const foam=wave.z.mul(smoothstep(.27,.66,b)).mul(.81).min(.85)
+  return mix(water,cloudLight.mul(vec3(.78,.94,1)),foam).add(vec3(1,.48,.12).mul(shine))
  })()
  const lake=new T.Mesh(new T.PlaneGeometry(1024,1024),waterMat);lake.rotation.x=-Math.PI/2;lake.position.set(512,0,512);scene.add(lake)
  const states=[
@@ -82,6 +91,7 @@ export function createLight(scene,w,renderer,shadows){
  const lights=[skyColor.value,horizon.value,cloudLight.value,disk.value,sun.color,ambient.color]
  let initial=true,elevation=.46
  return {orb,step(dt,time,p,camera,period,weather,power){
+  ripples.step(dt)
   const state=states[period],u=initial?1:1-Math.exp(-2.2*dt)
   initial=false;t.value=time;fog.value+=(weather-fog.value)*u
   for(let i=0;i<6;i++)lights[i].lerp(state[i],u)
