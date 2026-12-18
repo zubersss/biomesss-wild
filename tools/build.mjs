@@ -1,0 +1,10 @@
+import {build} from 'esbuild';
+import {mkdir,readFile,writeFile,copyFile} from 'node:fs/promises';
+await mkdir('dist',{recursive:true});
+const bundle=await build({entryPoints:['src/main.js'],bundle:true,format:'iife',target:'es2022',minify:true,write:false,legalComments:'inline'});
+const html=await readFile('index.html','utf8');
+const css=await readFile('src/game.css','utf8');
+await writeFile('dist/index.html',html.replace('/* WILD */',()=>css).replace('// WILD',()=>bundle.outputFiles[0].text.replaceAll('</script','<\\/script')));
+await writeFile('dist/.nojekyll','');
+await copyFile('node_modules/three/LICENSE','dist/three-license.txt');
+console.log('Built self-contained phone game');
