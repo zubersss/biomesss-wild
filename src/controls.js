@@ -1,3 +1,4 @@
+import {powerPad} from './power-pad.js'
 export const schools=[
  ['Gravity','#d0b4ff','M5 16a11 11 0 1 0 22 0 11 11 0 1 0-22 0 M10 16a6 6 0 1 0 12 0 6 6 0 1 0-12 0 M2 22 30 10','Gather debris. Slide off the seal to throw it.',['gather','Gather'],['hole','Black hole'],['lift','Lift'],['crush','Crush']],
  ['Wind','#adf2dc','M3 13H20a4 4 0 1 0-4-4 M3 18h22a4 4 0 1 0-4-4 M7 23h10a3 3 0 1 1-3 3','Bend the meadow or send a moving vortex.',['whirl','Whirl'],['push','Gust'],['mist','Mist'],['storm','Storm']],
@@ -15,7 +16,8 @@ export function controls(g){
  const hud=$('hud'),wheel=$('wheel'),sheet=$('sheet'),journal=$('journal')
  const keys=new Set(),motion={x:0,z:0,up:false},cursor=new Map()
  const make=(root,label,fn)=>{const b=document.createElement('button');b.textContent=label;b.onclick=fn;root.appendChild(b);return b}
- function clear(){cursor.clear();keys.clear();motion.x=motion.z=0;motion.up=false;$('stick').firstChild.style.transform='';$('cast').classList.remove('pressed');g.cancel()}
+ const pad=powerPad(g,select,catalog)
+ function clear(){cursor.clear();keys.clear();motion.x=motion.z=0;motion.up=false;$('stick').firstChild.style.transform='';pad.clear();g.cancel()}
  function toggle(panel){
   clear();const on=panel.hidden
   journal.hidden=sheet.hidden=true
@@ -25,8 +27,7 @@ export function controls(g){
  }
  function select(id){
   g.key=id;const s=catalog.get(id)
-  $('rune').innerHTML=mark(s.school)
-  $('cast').lastChild.textContent=s.title
+  pad.sync()
   document.documentElement.style.setProperty('--accent',s.color)
   if(!sheet.hidden)toggle(sheet)
  }
@@ -54,6 +55,9 @@ export function controls(g){
  $('menu').lastChild.textContent=labels[g.world.biome]
  function travel(q){g.save();location.search=q}
  for(const k in labels)make($('places'),labels[k],()=>travel('place='+k)).classList.toggle('active',k===g.world.biome)
+ for(const [name,x,z] of [['Village',512,512],['Lake',552,515],['North fork',1710,1344],['Jade wheel',3270,3112],['Amber wheel',1310,3454]]){
+  make($('journeys'),name,()=>{toggle(journal);g.journey(x,z);g.note(name)})
+ }
  make($('places'),'Face guardian',()=>{toggle(journal);g.guardian.summon(g.p)})
  const audio=make($('trial').parentElement,'Sound on',()=>{audio.textContent=g.sound.mute()?'Sound off':'Sound on'})
  $('trial').onclick=()=>travel('bench=all&place='+g.world.biome)
@@ -68,7 +72,7 @@ export function controls(g){
   if([...cursor.values()].some(v=>v.kind===kind))return
   hud.setPointerCapture(e.pointerId)
   cursor.set(e.pointerId,{kind,x,y,send:false})
-  if(kind==='cast'){g.cast(g.key,Infinity);$('cast').classList.add('pressed')}
+  if(kind==='cast')pad.begin()
   if(kind==='jump'){motion.up=true;g.jump()}
   if(kind==='walk'){const b=$('stick');b.style.left=(x-b.offsetWidth/2)+'px';b.style.top=(y-b.offsetHeight/2)+'px'}
  }
@@ -84,13 +88,13 @@ export function controls(g){
    const d=Math.max(41,Math.hypot(x,y))
    motion.x=x/d;motion.z=-y/d;$('stick').firstChild.style.transform='translate('+34*motion.x+'px,'+(-34*motion.z)+'px)'
   }
-  if(v.kind==='cast')v.send=Math.hypot(x,y)>36
+  if(v.kind==='cast')v.gesture=pad.slide(x,y)
  }
  hud.onpointerup=hud.onpointercancel=hud.onlostpointercapture=e=>{
   const v=cursor.get(e.pointerId);if(!v)return
   cursor.delete(e.pointerId)
   if(v.kind==='walk'){motion.x=motion.z=0;$('stick').firstChild.style.transform='';$('stick').style.cssText=''}
-  if(v.kind==='cast'){if(e.type==='pointerup')g.release(v.send);else g.cancel();$('cast').classList.remove('pressed')}
+  if(v.kind==='cast'){if(e.type==='pointerup')g.release(!!v.gesture?.send,v.gesture);else g.cancel();pad.clear()}
   if(v.kind==='jump')motion.up=false
  }
  if(!g.bench)addEventListener('blur',clear)
@@ -111,6 +115,7 @@ export function controls(g){
   g.side=motion.x+keys.has('KeyD')-keys.has('KeyA')
   g.forward=motion.z+keys.has('KeyW')-keys.has('KeyS')
   g.up=motion.up||keys.has('Space')
-  $('fly').classList.toggle('active',g.p.flying)
+  $('fly').classList.toggle('flying',g.p.flying)
+  if(g.casting)pad.step([...cursor.values()].find(v=>v.kind==='cast')?.gesture)
  }
 }

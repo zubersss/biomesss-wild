@@ -9,7 +9,7 @@ test('All four worlds have continuous grids, dry spawn, village clearings and a 
   const seen=new Set();
   for(const biome of ['prairie','dunes','snow','jungle']){
     const w=new World(biome);
-    assert.equal(w.heights.length,513*513);
+    assert.equal(w.heights.length,2049*1921);
     assert.ok(w.heights.every(Number.isFinite));
     assert.ok(w.height(512,512)>6&&w.height(512,512)<10);
     assert.ok(w.height(565,470)<0);
@@ -18,7 +18,7 @@ test('All four worlds have continuous grids, dry spawn, village clearings and a 
     seen.add(w.height(504,110));
     const corners=w.height(104,112)+w.height(106,112)+w.height(104,114)+w.height(106,114);
     assert.ok(Math.abs(corners*.25-w.height(105,113))<1e-5);
-    assert.equal(w.height(2000,3000),w.heights.at(-1));
+    assert.equal(w.height(5000,5000),w.heights.at(-1));
   }
   assert.equal(seen.size,4);
 });

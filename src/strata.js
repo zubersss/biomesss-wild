@@ -1,7 +1,7 @@
 // A second solid interval above a carved passage. Empty columns cost nothing.
 // Each entry is a complete two-metre cell. The original roof can be blasted
 // open from above or below, and carries the player while they walk above it.
-const n=513
+import {COLS as n, ROWS} from './grid.js'
 const key=(x,z)=>Math.floor(z/2)*n+Math.floor(x/2)
 const lim=(v,a,b)=>Math.min(b,Math.max(a,v))
 function at(cell,s,x,z){
@@ -47,9 +47,9 @@ export function createStrata(T,scene,w){
   const x=q.x-u*6,z=q.z-v*6,y=Math.max(.1,q.y-2.4)
   const ex=x+u*span,ez=z+v*span,grade=lim(dir.y*.24,-.14,.14)
   const h=w.heights,lo=new Map(),top=new Map()
-  const boundary=(a,b,side)=>lim(Math.floor(((side>0?Math.max(a,b):Math.min(a,b))+side*(radiusM+2))/2),1,511)
+  const boundary=(a,b,side,span=n)=>lim(Math.floor(((side>0?Math.max(a,b):Math.min(a,b))+side*(radiusM+2))/2),1,span-2)
   const left=boundary(x,ex,-1),right=boundary(x,ex,1)
-  const front=boundary(z,ez,-1),back=boundary(z,ez,1)
+  const front=boundary(z,ez,-1,ROWS),back=boundary(z,ez,1,ROWS)
   for(let j=front;j<=back;j++)for(let i=left;i<=right;i++){
    const k=j*n+i,dx=i*2-x,dz=j*2-z,along=lim(dx*u+dz*v,0,span)
    const side=Math.hypot(dx-along*u,dz-along*v)
@@ -57,7 +57,7 @@ export function createStrata(T,scene,w){
    const arc=Math.sqrt(1-(side/radiusM)**2),floor=Math.max(.1,y+grade*along+1.4*(1-arc))
    if(h[k]<=floor||w.clearAt(i*2,j*2))continue
    top.set(k,h[k]);lo.set(k,floor+1.8+radiusM*.7*arc)
-   h[k]=floor
+   h[k]=floor;w.mark(k)
   }
   if(!top.size)return false
   for(const [k] of top){
@@ -86,7 +86,7 @@ export function createStrata(T,scene,w){
  }
  function restore(list){
   cells.clear()
-  if(Array.isArray(list))for(const [k,h] of list)if(Number.isInteger(k)&&k>=0&&k<n*n&&Array.isArray(h)&&h.length===8&&h.every(Number.isFinite))cells.set(k,h)
+  if(Array.isArray(list))for(const [k,h] of list)if(Number.isInteger(k)&&k>=0&&k<n*ROWS&&Array.isArray(h)&&h.length===8&&h.every(Number.isFinite))cells.set(k,h)
   build()
  }
  return {bore,blast,floor,ceiling,save:()=>Array.from(cells),restore,get count(){return cells.size}}

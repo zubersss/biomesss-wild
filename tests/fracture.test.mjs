@@ -102,7 +102,7 @@ test('Tower debris stays bound to a moving Gather and a held Throw only launches
 
 test('A deep tunnel floor survives saves and nearby damage without jumping back to the excavation limit',()=>{
   const {world}=setup();
-  const x=504,z=110,k=z*513/2+x/2;
+  const x=504,z=110,k=z*world.cols/2+x/2;
   assert.ok(world.base[k]>45);
   world.heights[k]=0;
   const saved=world.save();

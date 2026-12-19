@@ -1,4 +1,4 @@
-// Non-musical impact and air effects. One noise buffer and two looping
+// Impact, flower and air effects. One noise buffer and two looping
 // voices are shared for the lifetime of the page, with no remote assets.
 export function createFoley(g){
  let ac,buffer,master,wind,windTone,rumble,quiet=false,next=0,level=0
@@ -28,6 +28,17 @@ export function createFoley(g){
   gain.exponentialRampToValueAtTime(.0001,t+.6+power*.47)
   s.stop(t+1.18)
  }
+ // Colours in a flower bank share one note. The meadow rate-limits
+ // attacks, so an individual blade can never trigger its own voice.
+ function chime(i){
+  if(!ac||quiet||g.paused)return
+  const t=ac.currentTime,note=[293.66,329.63,440,493.88,587.33,659.26][i]
+  const osc=ac.createOscillator(),env=ac.createGain()
+  osc.frequency.value=note
+  env.gain.setValueAtTime(0,t);env.gain.linearRampToValueAtTime(.09,t+.04)
+  env.gain.exponentialRampToValueAtTime(.0001,t+1.43)
+  osc.connect(env);env.connect(master);osc.start(t);osc.stop(t+1.48)
+ }
  function step(){
   if(!ac||g.frame%4)return
   const t=ac.currentTime,f=g.field
@@ -44,5 +55,5 @@ export function createFoley(g){
  addEventListener('visibilitychange',volume)
  addEventListener('pointerdown',open,{once:true})
  addEventListener('keydown',open,{once:true})
- return {step,burst,mute,volume}
+ return {step,burst,chime,mute,volume}
 }

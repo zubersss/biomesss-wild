@@ -223,7 +223,7 @@ export function createFracture(T,scene,w){
         }
         const oldY=p.y;
         p.x+=dt*p.vx;p.y+=dt*p.vy;p.z+=dt*p.vz;
-        if(p.y<0&&!p.held)w.structures?.submerge(p,oldY,dt);
+        if(!p.held&&p.y<(w.water?.level(p.x,p.z)??0))w.structures?.submerge(p,oldY,dt);
         q.set(p.qx,p.qy,p.qz,p.qw);
         rotation.setFromAxisAngle(axis.set(p.ax,p.ay,p.az),p.spin*dt);
         q.premultiply(rotation).normalize();

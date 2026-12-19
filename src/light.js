@@ -1,5 +1,7 @@
+import {cloudMarch} from './weather.js'
+import {runoff} from './watershed.js'
 import * as T from 'three/webgpu'
-import {Fn,vec3,vec2,uniform,positionWorld,cameraPosition,normalize,mix,smoothstep,texture,dot,reflect,clamp,float,If,Loop,Break} from 'three/tsl'
+import {attribute,Fn,vec3,vec2,uniform,positionWorld,cameraPosition,normalize,mix,smoothstep,texture,dot,reflect,clamp,float,texture3D,If,Loop,Break} from 'three/tsl'
 import {createTerrain} from './terrain.js'
 import {createRipples} from './ripples.js'
 function noise(){
@@ -21,13 +23,13 @@ function noise(){
  t.wrapS=t.wrapT=T.RepeatWrapping;t.minFilter=T.LinearMipmapLinearFilter;t.magFilter=T.LinearFilter;t.generateMipmaps=true;t.needsUpdate=true;return t
 }
 const C=h=>new T.Color(h)
-export function createLight(scene,w,renderer,shadows){
+export function createLight(scene,w,renderer,shadows,packs){
  const noiseMap=noise(),heights=new T.DataTexture(new Uint8Array(513*513*4),513,513)
  // Both packed height bytes enter the decoder linearly. Let the hardware
  // interpolate them together so reflections don't step from cell to cell.
  heights.minFilter=heights.magFilter=T.LinearFilter
  const land=createTerrain(T,scene,w,noiseMap,heights)
- const sun=new T.DirectionalLight(0xffebc0,2.25),ambient=new T.HemisphereLight(0xfff8ef,0x94a579,1.3)
+ const sun=new T.DirectionalLight(0xffebc0,2.25),ambient=new T.HemisphereLight(0xfff8ef,0x9e7880,1.3)
  scene.add(sun,sun.target,ambient)
  if(shadows){
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap
@@ -38,17 +40,14 @@ export function createLight(scene,w,renderer,shadows){
  const orb=new T.PointLight(0xffb15d,0,85,1.5);scene.add(orb)
  const lamp=uniform(new T.Vector3()),watts=uniform(0)
  scene.fog=new T.FogExp2(0xffecd0,.0025)
- const skyShader=dir=>{
+ const skyShader=(dir,steps=14)=>{
   const y=dir.y.max(0),toward=dot(dir,sunDir).max(0)
-  const coord=dir.xz.div(y.add(.085)).mul(.073).add(t.mul(vec2(.0013,.0002)))
-  const n=texture(noiseMap,coord), mass=n.r.mul(.84).add(texture(noiseMap,coord.mul(2.45).sub(t.mul(.001))).r.mul(.16))
-  const opacity=smoothstep(.46,.655,mass.add(fog.mul(.11))).mul(smoothstep(0,.08,y))
-  const rim=texture(noiseMap,coord.add(sunDir.xz.mul(.008))).r
-  const clouds=mix(horizon.mul(.65),cloudLight,smoothstep(.35,.76,rim).oneMinus().mul(.81).add(.19))
-  const clear=mix(horizon,skyColor,smoothstep(0,.63,y).pow(.45))
-  const glow=toward.pow(15).mul(.32).add(toward.pow(340).mul(.8)).add(smoothstep(.99945,.99995,toward).mul(4))
+  const clear=mix(horizon,skyColor,smoothstep(0,.51,y).pow(.52))
+  const glow=toward.pow(18).mul(.42).add(toward.pow(310).mul(1.46)).add(smoothstep(.9989,.99975,toward).mul(6))
   const stars=smoothstep(.96,.998,texture(noiseMap,dir.xy.mul(1.12)).b).mul(day.oneMinus()).mul(y)
-  return mix(clear.add(stars),clouds,opacity).add(disk.mul(glow).mul(opacity.mul(-.77).add(1)))
+  const air=clear.add(disk.mul(glow)).add(stars)
+  const clouds=cloudMarch(packs,dir,t,sunDir,cloudLight,air,fog,steps)
+  return mix(air,clouds,smoothstep(.115,.29,y))
  }
  const skyMat=new T.MeshBasicNodeMaterial({side:T.BackSide,depthWrite:false,fog:false})
  skyMat.colorNode=skyShader(normalize(positionWorld.sub(cameraPosition)))
@@ -62,31 +61,59 @@ export function createLight(scene,w,renderer,shadows){
   const a=texture(noiseMap,pos.xz.mul(vec2(.026,.066)).add(t.mul(.007))).r.toVar()
   const b=texture(noiseMap,pos.xz.mul(vec2(.057,.11)).sub(t.mul(.009))).r.toVar()
   const wave=ripples.surface(pos,cameraPosition,a.sub(b))
-  const normal=normalize(vec3(a.sub(.5).mul(.13).add(wave.x),1,b.sub(.5).mul(.16).add(wave.y)))
+  const sampleAt=xz=>texture(heights,xz.sub(land.origin).add(1).div(1026)).level(0)
+  const depth=pos.y.sub(dot(sampleAt(pos.xz).rg,vec2(510,255/128)).sub(64)).max(0).toVar()
+  const travel=pos.xz.sub(t.mul(vec2(.14,.052)))
+  const fft=uv=>texture3D(packs.waves,vec3(uv,t.mul(.125).add(.5/32))).level(0)
+  const data=fft(travel.div(14)).toVar()
+  const fade=smoothstep(62,240,pos.sub(cameraPosition).length()).oneMinus()
+  const slope=data.xy.mul(2).sub(1).mul(fog.mul(.17).add(.105)).mul(fade).mul(smoothstep(.02,.28,depth))
+  const normal=normalize(vec3(a.sub(.5).mul(.09).add(wave.x).add(slope.x),1,b.sub(.5).mul(.14).add(wave.y).add(slope.y)))
   const ray=reflect(dir,normal).toVar()
-  const reflected=skyShader(ray).toVar()
+  const reflected=skyShader(ray,6).toVar()
   const distance=float(1.6).toVar()
   Loop(15,()=>{
    const hit=pos.add(ray.mul(distance)).toVar()
-   const sample=texture(heights,hit.xz.add(1).div(1026)).level(0)
+   const sample=sampleAt(hit.xz)
    const h=sample.r.mul(510).add(sample.g.mul(255/128)).sub(64)
    If(h.greaterThan(hit.y.add(.2)),()=>{
-    reflected.assign(mix(vec3(.074,.14,.048),vec3(.29,.254,.134),sample.b).mul(day.mul(.95).add(.07)).add(horizon.mul(distance.mul(.001))))
+    reflected.assign(mix(vec3(.035,.105,.118),vec3(.28,.239,.134),sample.b).mul(day.mul(.95).add(.07)).add(horizon.mul(distance.mul(.001))))
     Break()
    })
    distance.mulAssign(1.44)
   })
-  const fresnel=clamp(dot(dir,normal).add(1),0,1).pow(3).mul(.68).add(.27)
+  const fresnel=clamp(dot(dir,normal).add(1),0,1).pow(3).mul(.56).add(.18)
   const toLamp=lamp.sub(pos), shine=dot(ray,normalize(toLamp)).max(0).pow(128).mul(watts).div(toLamp.dot(toLamp).add(2))
-  const water=mix(vec3(.021,.195,.181).mul(day.mul(.94).add(.06)),reflected,fresnel)
-  const foam=wave.z.mul(smoothstep(.27,.66,b)).mul(.81).min(.85)
+  const shift=sunDir.xz.div(sunDir.y.max(.28)).mul(depth.min(3.5)).mul(.48)
+  const focus=fft(travel.add(shift).div(11)).w
+  const bright=focus.mul(focus.mul(1.15).add(1.85)).clamp(.28,2.85)
+  const bed=mix(vec3(.34,.51,.34),vec3(.028,.31,.295),smoothstep(0,1.55,depth))
+  const shallows=bed.mul(mix(1,bright,fade.mul(.59)))
+  const deep=mix(shallows,vec3(.009,.108,.174),smoothstep(1,5,depth))
+  const glint=dot(ray,sunDir).max(0).pow(164).mul(1.8)
+  const water=mix(deep.mul(day.mul(.94).add(.065)),reflected,fresnel).add(disk.mul(glint))
+  const edge=smoothstep(.05,.55,depth).oneMinus().mul(smoothstep(.44,.78,a.add(b.mul(.2)))).mul(smoothstep(.016,.24,depth))
+  const foam=wave.z.mul(smoothstep(.27,.66,b)).mul(.81).add(edge.mul(.46)).add(data.z.mul(fade).mul(fog.add(.17))).min(.85)
   return mix(water,cloudLight.mul(vec3(.78,.94,1)),foam).add(vec3(1,.48,.12).mul(shine))
  })()
- const lake=new T.Mesh(new T.PlaneGeometry(1024,1024),waterMat);lake.rotation.x=-Math.PI/2;lake.position.set(512,0,512);scene.add(lake)
+ const lake=new T.Mesh(new T.PlaneGeometry(w.size,w.depth),waterMat)
+ lake.rotation.x=-Math.PI/2;lake.position.set(w.size/2,0,w.depth/2);scene.add(lake)
+ // The flood mesh shares the lake shader. A coverage attribute blends
+ // fractured frost along individual edges, including partially thawed cells.
+ const flood=new T.MeshBasicNodeMaterial({side:T.DoubleSide,transparent:true})
+ const chip=texture(noiseMap,positionWorld.xz.mul(.225))
+ const crack=smoothstep(.004,.025,chip.r.sub(.53).abs()).oneMinus()
+ const ice=mix(vec3(.074,.36,.52),vec3(.55,.88,1),chip.g.mul(.68).add(crack.mul(.33))).mul(day.mul(.95).add(.09))
+ const mask=smoothstep(.32,.68,attribute('frost','float').add(chip.b.sub(.5).mul(.28)))
+ const film=attribute('film','float')
+ flood.opacityNode=smoothstep(.004,.14,film).mul(.73).add(smoothstep(.08,.34,film).mul(.27))
+ const pool=mix(vec3(.035,.215,.248).mul(day.add(.06)),waterMat.colorNode,smoothstep(.03,.81,film).mul(.4).add(.29))
+ flood.colorNode=mix(pool,ice,mask)
+ const updateWater=runoff(T,scene,w,flood)
  const states=[
- [0x338dcf,0xdbedfa,0xfff8ec,0xffe1a4,0xfff1d0,0xf7fbff,2.62,1.49,.56],
- [0x514d85,0xffb17e,0xffd5a9,0xff985a,0xffae6a,0xd2bbd5,1.7,.92,.15],
- [0x07102c,0x34446b,0x53678e,0x97c9f7,0x91b4ee,0x91a6da,.34,.4,.55]
+ [0x176ac4,0xffdda3,0xfff4df,0xffcf7a,0xffdf9c,0xbadfff,3.25,1.63,.44],
+ [0x453b88,0xff9562,0xffb582,0xff7b39,0xff9050,0xc6bbed,2.34,1.1,.17],
+ [0x101937,0x425580,0x7086af,0x97c9f7,0x91b4ee,0x91a6da,.69,.63,.55]
  ].map(s=>s.map((v,i)=>i<6?C(v):v))
  const lights=[skyColor.value,horizon.value,cloudLight.value,disk.value,sun.color,ambient.color]
  let initial=true,elevation=.46
@@ -99,12 +126,12 @@ export function createLight(scene,w,renderer,shadows){
   ambient.intensity+=(state[7]-ambient.intensity)*u
   sun.intensity+=(state[6]*(1-.6*fog.value)-sun.intensity)*u
   elevation+=(state[8]-elevation)*u
-  const v=sunDir.value;v.set(-.52,elevation,-.81).normalize()
+  const v=sunDir.value;v.set(-.46,elevation,-.87).normalize()
   sun.target.position.set(Math.round(p.x),w.height(p.x,p.z),Math.round(p.z)-14)
   sun.position.copy(sun.target.position).addScaledVector(v,105)
   sky.position.copy(camera.position)
-  scene.fog.color.copy(horizon.value);scene.fog.density=.0022-.00115*Math.min(1,Math.max(0,(p.y-w.height(p.x,p.z))/295))+fog.value*.01
+  scene.fog.color.copy(horizon.value).lerp(skyColor.value,.52);scene.fog.density=.00275-.00154*Math.min(1,Math.max(0,(p.y-w.height(p.x,p.z))/295))+fog.value*.01
   orb.position.copy(power);orb.intensity=power.intensity;orb.distance=power.distance;lamp.value.copy(orb.position);watts.value=orb.intensity
-  land(p,time)
+  land(p,time);updateWater()
  }}
 }

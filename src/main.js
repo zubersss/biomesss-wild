@@ -1,6 +1,10 @@
+import {expandPairs,COLS} from './grid.js'
 import * as T from 'three/webgpu'
+import {weatherPacks} from './weather.js'
 import {createLight} from './light.js'
 import {World} from './world.js'
+import {createLife} from './life.js'
+import {createPetals} from './petals.js'
 import {createHero} from './hero.js'
 import {createGuardian} from './guardian.js'
 import {createGrains} from './grains.js'
@@ -24,16 +28,19 @@ const note=t=>{clearTimeout(note.timer);$('notice').textContent=t;note.timer=set
 function fail(e){
  console.error(e);$('load').hidden=false
  $('load').querySelector('p').textContent=e?.message||String(e)
- if(!params.has('gl')&&!$('retry')){
+ if(params.get('gl')!=='1'&&!$('retry')){
   const b=document.createElement('button');b.id='retry';b.textContent='Try WebGL2';b.onclick=()=>{params.set('gl','1');location.search=params};$('load').appendChild(b)
  }
 }
 async function start(){
- const renderer=new T.WebGPURenderer({canvas:$('world'),antialias:false,forceWebGL:params.get('gl')==='1',powerPreference:'high-performance'})
+ const renderer=new T.WebGPURenderer({canvas:$('world'),antialias:params.get('aa')==='1',forceWebGL:params.get('gl')==='1',powerPreference:'high-performance'})
+ const packs=weatherPacks()
  await renderer.init()
+ renderer.toneMapping=T.ACESFilmicToneMapping
+ renderer.toneMappingExposure=1.08
  const scene=new T.Scene(),camera=new T.PerspectiveCamera(58,1,.13,2100)
  function fit(){
-  renderer.setPixelRatio(Math.min(devicePixelRatio,1.5))
+  renderer.setPixelRatio(Math.min(devicePixelRatio,1.5,Math.sqrt(2304000/(innerWidth*innerHeight))))
   renderer.setSize(innerWidth,innerHeight,false)
   camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix()
  }
@@ -41,27 +48,34 @@ async function start(){
  const world=new World(biome),p=heroData(),aim=new T.Vector3(),dir=new T.Vector3()
  const strata=createStrata(T,scene,world),rocks=createFracture(T,scene,world),dust=createDust(T,scene,world)
  world.attach(T,scene)
- const light=createLight(scene,world,renderer,params.get('shadow')!=='0')
+ const light=createLight(scene,world,renderer,params.get('shadow')!=='0',await packs)
  const meadow=createMeadow(T,scene,world)
+ const life=createLife(T,scene,world),petals=createPetals(T,scene,world)
  const hero=createHero(T,scene),guardian=createGuardian(T,scene,world)
  const capacity=params.get('million')==='1'?1e6:clamp(+params.get('grains')||196608,1024,1e6)
  const grains=await createGrains(T,renderer,scene,world,capacity)
  const visuals=createVisuals(T,scene)
- world.petals=(x,y,z,color,count)=>grains.emit(x,y,z,'petal',Math.min(220,count),4.6)
+ world.petals=petals.emit
  const field={mode:'idle',x:0,y:0,z:0,dx:0,dy:0,dz:-1,radius:20,strength:0}
- const g={world,scene,camera,renderer,p,aim,grains,visuals,guardian,meadow,field,rocks,strata,frame:0,radius:20,bench,note,
+ const g={world,scene,camera,renderer,p,aim,grains,visuals,guardian,life,meadow,field,rocks,strata,frame:0,radius:20,bench,note,
   key:'gather',guard:0,weather:0,shake:0,period:0,time:0,slow:0,paused:false,
   info:()=>[renderer.backend.isWebGPUBackend?'WebGPU':'WebGL2',grains.stats.capacity.toLocaleString()+' slots',g.fps+' fps',renderer.domElement.width+' × '+renderer.domElement.height].join('   ·   '),
   save(){
    if(bench||preview)return false
    try{localStorage.setItem(key,JSON.stringify({world:world.save(),plants:meadow.save(),period:g.period,strata:strata.save(),rocks:rocks.save()}));return true}catch{return false}
   },
-  reset(){world.reset();meadow.restore(null);g.resetMagic();strata.restore(null);rocks.restore(null);grains.clear?.();Object.assign(p,heroData());p.y=world.height(p.x,p.z);g.save();note('Valley restored')},
-  jump(){if(!p.flying&&p.y<Math.max(0,strata.floor(p.x,p.z,p.y))+.14)p.vy=7.6}}
- g.sound=createFoley(g)
+  reset(){guardian.hide();world.reset();life.reset();petals.clear();meadow.restore(null);g.resetMagic();strata.restore(null);rocks.restore(null);grains.clear?.();Object.assign(p,heroData());p.y=world.height(p.x,p.z);g.save();note('Valley restored')},
+  journey(x,z){
+   const home=x===512&&z===512
+   g.cancel();guardian.hide();petals.clear()
+   Object.assign(p,heroData(),{x,z,y:Math.max(world.water.level(x,z),world.height(x,z))+(home?0:x===552?13:14),
+    flying:!home,pitch:home?-.11:x===552?-.18:-.16,yaw:x===552?.52:.035})
+  },
+  jump(){if(!p.flying&&p.y<Math.max(world.water.level(p.x,p.z),strata.floor(p.x,p.z,p.y))+.14)p.vy=7.6}}
+ g.sound=createFoley(g);world.chime=g.sound.chime
  magic(g)
  if(!bench&&!preview){
-  try{const saved=JSON.parse(localStorage.getItem(key));if(saved?.world&&world.restore(saved.world)){meadow.restore(saved.plants);strata.restore(saved.strata);rocks.restore(saved.rocks);g.period=clamp(saved.period|0,0,2)}}catch{note('Could not read saved valley')}
+  try{const saved=JSON.parse(localStorage.getItem(key));if(saved?.world&&world.restore(saved.world)){meadow.restore(saved.plants);strata.restore(saved.world.cols?saved.strata:saved.strata?.map(([k,h])=>[expandPairs([k,0],513,COLS)[0],h]));rocks.restore(saved.rocks);g.period=clamp(saved.period|0,0,2)}}catch{note('Could not read saved valley')}
  }
  if(params.has('sky'))g.period=clamp(+params.get('sky')|0,0,2)
  if(shore)Object.assign(p,{x:565,z:517,yaw:.055,pitch:-.16})
@@ -70,28 +84,36 @@ async function start(){
  const input=controls(g)
  const move=(dt)=>{
   const n=Math.max(1,Math.hypot(g.side,g.forward)),fwd=g.forward/n,side=g.side/n
-  const c=Math.cos(p.yaw),s=Math.sin(p.yaw),speed=p.flying?38:8
+  const c=Math.cos(p.yaw),s=Math.sin(p.yaw),speed=p.flying?52:p.swimming?3.8:8
+  const pool=world.water.level(p.x,p.z),bed=strata.floor(p.x,p.z,p.y)
+  const swim=!p.flying&&pool-bed>.78&&p.y<pool+.2&&!world.water.frozen(p.x,p.z)
+  p.swimming=swim
   const forward=fwd*(p.flying?Math.cos(p.pitch):1)
   const drag=1-Math.exp(-dt*(p.flying?5:13))
   p.vx+=((forward*s+side*c)*speed-p.vx)*drag;p.vz+=((side*s-forward*c)*speed-p.vz)*drag
   if(p.flying)p.vy+=((g.up?34:Math.sin(p.pitch)*fwd*speed)-p.vy)*drag
+  else if(swim)p.vy+=((pool-.68-p.y)*36-p.vy*8)*dt
   else p.vy-=19.6*dt
-  p.x=clamp(p.x+dt*p.vx,1,1023);p.z=clamp(p.z+dt*p.vz,1,1023)
+  p.x=clamp(p.x+dt*p.vx,1,world.size-1);p.z=clamp(p.z+dt*p.vz,1,world.depth-1)
   p.y=Math.min(620,p.y+p.vy*dt)
   world.pushOut(p)
   const ceiling=strata.ceiling(p.x,p.z)
   if(p.y<=ceiling&&p.y+1.92>ceiling){p.y=ceiling-1.92;p.vy=Math.min(p.vy,0)}
-  const floor=Math.max(0,strata.floor(p.x,p.z,p.y))+(p.flying?.66:0)
+  const level=world.water.level(p.x,p.z)
+  const floor=Math.max(p.flying||world.water.frozen(p.x,p.z)?level:-Infinity,strata.floor(p.x,p.z,p.y))+(p.flying?.66:0)
+  if(level>floor&&p.y<level&&g.time>=(p.nextSplash||0)&&(p.vy<-2||Math.abs(p.vx)+Math.abs(p.vz)>1)){
+   world.ripple(p.x,p.z,Math.min(.8,.17+Math.abs(p.vy)*.03),1.3);p.nextSplash=g.time+.38
+  }
   if(p.y<floor){p.y=floor;p.vy=Math.max(0,p.vy)}
  }
  const bossRay=new T.Ray(),sphere=new T.Sphere(),contact=new T.Vector3()
  function project(){
   camera.rotation.set(p.pitch,-p.yaw,0,'YXZ')
   camera.getWorldDirection(dir)
-  const back=p.flying?6.8:4.35
+  const back=p.flying?6.8:4.72
   const x=p.x-dir.x*back,z=p.z-dir.z*back
-  const y=p.y+2.03-dir.y*back
-  camera.position.set(x,Math.max(strata.floor(x,z,y)+.48,y),z)
+  const y=p.y+2.2-dir.y*back
+  camera.position.set(x,Math.max(strata.floor(x,z,y)+1.32,y),z)
   if(g.shake>.002)camera.position.y+=Math.sin(g.time*85)*g.shake
   const origin=camera.position
   const wall=world.hit(origin,dir,270)
@@ -103,11 +125,11 @@ async function start(){
   for(let i=back+1;i<d;i+=.48+i*.003){
    const x=origin.x+dir.x*i,z=origin.z+dir.z*i
    const rayY=origin.y+dir.y*i
-   if(x<1||x>1023||z<1||z>1023||rayY<=Math.max(0,strata.floor(x,z,rayY))){d=i;break}
+   if(x<1||x>world.size-1||z<1||z>world.depth-1||rayY<=Math.max(world.water.level(x,z),strata.floor(x,z,rayY))){d=i;break}
   }
   if(d===670)d=back+45
   aim.copy(origin).addScaledVector(dir,d)
-  aim.x=clamp(aim.x,1,1023);aim.z=clamp(aim.z,1,1023)
+  aim.x=clamp(aim.x,1,world.size-1);aim.z=clamp(aim.z,1,world.depth-1)
  }
  const boss=document.createElement('div');boss.id='boss';$('hud').appendChild(boss)
  function draw(dt){
@@ -117,13 +139,16 @@ async function start(){
   g.time+=sim;g.shake*=Math.exp(-dt*7)
   g.updateMagic(sim)
   g.sound.step()
+  world.water.step(sim,field,grains.emit,meadow.damage)
   world.step(sim,field)
   rocks.step(sim,field)
   dust(sim,camera,field)
   guardian.step(sim,g.time,p,g.guard>0,visuals.burst)
   if(p.health<=0){p.health=100;p.x=512;p.z=512;p.y=world.height(512,512);note('You fell · back in the meadow')}
-  hero.step(dt,g.time,p,g.casting,catalog.get(g.key).color)
+  life.step(sim,g.time,p,field,g.period)
+  hero.step(dt,g.time,p,g.casting,catalog.get(g.key).color,g.key,world)
   meadow.step(sim,g.time,p,field)
+  petals.step(sim,g.time,p,field)
   grains.step(sim,g.time,p,field)
   visuals.step(sim,g.time,p,field,g.casting?g.key:'')
   light.step(dt,g.time,p,camera,g.period,g.weather,g.power)
@@ -166,7 +191,7 @@ async function start(){
  draw(1/30);window.wild=g
  $('load').hidden=true;$('hud').hidden=bench
  if(!bench)note(shore?'Hold Gather, then swipe up to throw across the water · Practice only':'Drag to look · Open Spells to choose a power')
- addEventListener('pagehide',()=>g.save())
+ addEventListener('pagehide',()=>{g.cancel();g.save()})
  addEventListener('visibilitychange',()=>{if(document.hidden&&!bench){g.cancel();g.save()}})
  requestAnimationFrame(loop);if(bench)runBench(g)
 }

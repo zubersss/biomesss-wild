@@ -12,7 +12,7 @@ const batch=16, extra=16+8*batch, size=extra+4;
 function groundType(world){
   return world.biome==='snow'?1:world.biome==='dunes'?0:world.biome==='jungle'?3:2;
 }
-const gpuCode=/* wgsl */`
+const gpuCode=({cols=513,rows=513})=>/* wgsl */`
 struct Source { origin:vec4f, shape:vec4f }
 struct Frame {
   center:vec4f, heading:vec4f, tick:vec4f, span:vec4f, sources:array<Source,16>, bed:vec4f
@@ -30,16 +30,16 @@ fn hash(i:u32)->u32{
 }
 fn rand(i:u32)->f32{return f32(hash(i)&0xffffffu)*.000000059604644775;}
 fn surface(p:vec2f)->vec3f{
-  let c=clamp(p*.5,vec2f(0),vec2f(511.9999));
+  let c=clamp(p*.5,vec2f(0),vec2f(${cols-1}.0,${rows-1}.0)-vec2f(.001));
   let d=fract(c);
-  let i=u32(c.x)+513u*u32(c.y);
-  let a=heights[i];let b=heights[i+1u];let c0=heights[i+513u];let e=heights[i+514u];
+  let i=u32(c.x)+${cols}u*u32(c.y);
+  let a=heights[i];let b=heights[i+1u];let c0=heights[i+${cols}u];let e=heights[i+${cols+1}u];
   return vec3f(mix(mix(a,b,d.x),mix(c0,e,d.x),d.y),.5*mix(b-a,e-c0,d.y),.5*mix(c0-a,e-b,d.x));
 }
 fn cellAt(p:vec2f)->u32{
-  if(any(p<vec2f(1.))||any(p>vec2f(1023.))){return 0u;}
+  if(any(p<vec2f(1.))||any(p>vec2f(${2*cols-3}.,${2*rows-3}.))){return 0u;}
   let cell=vec2u(p*.5+.5);
-  return cell.x+513u*cell.y;
+  return cell.x+${cols}u*cell.y;
 }
 fn clipSpeed(v:vec3f,limit:f32)->vec3f{
   return v*min(1.,limit*inverseSqrt(max(dot(v,v),.001)));
@@ -211,7 +211,7 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
   // A small reusable prefix stays on the ground between casts. Queue
   // rotation naturally replaces the old residue as new soil is lifted.
   if(i<min(1024u,arrayLength(&places)/64u)&&kind<=4u){life=max(life,.2);}
-  if(life<=0.||any(point.xz<vec2f(0))||any(point.xz>vec2f(1024))){
+  if(life<=0.||any(point.xz<vec2f(0))||any(point.xz>vec2f(${2*cols-2}.,${2*rows-2}.))){
     places[i]=vec4f(0,-1.e6,0,0);
     return;
   }
@@ -238,7 +238,7 @@ fn inspect(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_ind
 
 async function gpuBank(renderer,world,position,velocity){
   const backend=renderer.backend,d=backend.device,q=d.queue;
-  const code=d.createShaderModule({label:'Wild grain dynamics',code:gpuCode});
+  const code=d.createShaderModule({label:'Wild grain dynamics',code:gpuCode(world)});
   const layout=d.createBindGroupLayout({entries:['uniform','storage','storage','read-only-storage','storage','storage']
     .map((type,binding)=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type}}))});
   const pipe=d.createPipelineLayout({bindGroupLayouts:[layout]});
@@ -250,6 +250,7 @@ async function gpuBank(renderer,world,position,velocity){
   backend.createStorageAttribute(velocity);
   const U=GPUBufferUsage;
   const uniforms=d.createBuffer({size:4*size,usage:U.UNIFORM|U.COPY_DST});
+  let lastRebuild=-1;
   const surface=d.createBuffer({size:world.heights.byteLength,usage:U.STORAGE|U.COPY_DST});
   const counts=d.createBuffer({size:12,usage:U.STORAGE|U.COPY_SRC|U.COPY_DST});
   const read=d.createBuffer({size:12,usage:U.COPY_DST|U.MAP_READ});
@@ -271,7 +272,17 @@ async function gpuBank(renderer,world,position,velocity){
   return {
     step(frame,n,collect){
       if(version!==world.version){
-        q.writeBuffer(surface,0,world.heights);version=world.version;
+        if(version<0||world.renderedVersion>version||!world.changed?.size||world.changed.size>12000||world.rebuild!==lastRebuild){
+          q.writeBuffer(surface,0,world.heights);
+        }else{
+          const changes=Array.from(world.changed).sort((a,b)=>a-b);
+          for(let i=0;i<changes.length;){
+            const start=changes[i++];
+            while(i<changes.length&&changes[i]-changes[i-1]<256)i++;
+            q.writeBuffer(surface,start*4,world.heights,start,changes[i-1]+1-start);
+          }
+        }
+        version=world.version;lastRebuild=world.rebuild;
       }
       q.writeBuffer(uniforms,0,frame);
       run(move,n,collect);
@@ -298,7 +309,7 @@ function cpuBank(world,position,velocity){
   const p=position.array,v=velocity.array,cap=p.length/4;
   const records=new Uint32Array(4*PARCELS);
   function cell(x,z){
-    return x<1||z<1||x>1023||z>1023?0:Math.floor(x*.5+.5)+513*Math.floor(z*.5+.5);
+    return x<1||z<1||x>(world.size||1024)-1||z>(world.depth||1024)-1?0:Math.floor(x*.5+.5)+(world.cols||513)*Math.floor(z*.5+.5);
   }
   function sample(f,i){return f[extra]>=0&&((i>>2)&f[extra+2])===0;}
   const random=Math.random;
@@ -401,7 +412,7 @@ function cpuBank(world,position,velocity){
         if(kind===5||kind===7)life=Math.min(life,.16);
       }
       if(i/4<Math.min(1024,Math.floor(cap/64))&&kind<=4)life=Math.max(life,.2);
-      if(life<=0||p[i]<0||p[i+2]<0||p[i]>1024||p[i+2]>1024){p[i+1]=-1e6;p[i+3]=0;}
+      if(life<=0||p[i]<0||p[i+2]<0||p[i]>(world.size||1024)||p[i+2]>(world.depth||1024)){p[i+1]=-1e6;p[i+3]=0;}
       else p[i+3]=bound?-life:life;
     }
     position.needsUpdate=velocity.needsUpdate=true;

@@ -9,9 +9,18 @@ export const town=[
   {kind:'house',x:490,z:448,pad:5.25,level:9.04,yaw:-.22},
   {kind:'house',x:470,z:477,pad:5.6,level:8.54,yaw:.91},
 ];
+// Landmark bases occupy graded footprints. The last tower in older
+// saves is the player's summoned one, so migrate its indices on load.
+export const lookouts=[
+  {kind:'vane',x:1710,z:1300,pad:5,yaw:-.16,ink:0xea5325},
+  {kind:'vane',x:3270,z:3070,pad:5,yaw:.18,ink:0x22bca9},
+  {kind:'vane',x:1310,z:3410,pad:5,yaw:.37,ink:0xe0a633},
+  {kind:'vane',x:3524,z:872,pad:5,yaw:-.32,ink:0xb44b69},
+]
 const TAU=2*Math.PI,clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const wood=0x63412e,oak=0x966443,dark=0x392a28,glaze=0x27414c;
 const stone=[0xa29b90,0xbbb2a2,0xada898,0xb2a58e,0xa49b8d];
+const timber=new Set([wood,oak,dark,0x674638])
 const FIXED=0,BONDED=1,FREE=2,REST=3;
 // Sweeps are only needed when a fast projectile is near a standing house.
 // Limit the work per contact solve even if a whole tower was gathered.
@@ -79,7 +88,7 @@ function house(b,i){
   const w=6.3+(i%3)*.42,d=4.6+(i%2)*.57,h=3.62+(i%3)*.22;
   const wall=[0xffe3b4,0xe8c697,0xf4dfbb,0xe4c6a6][i%4];
   const snowy=b.owner.world.biome==='snow';
-  const roof=snowy?0xcbd9e0:[0x604940,0xa4462d,0x8b4830,0x4c646b][i%4];
+  const roof=snowy?0xcbd9e0:[0x34606b,0xce522a,0xb63929,0x28727b][i%4];
   const face=d*.5,peak=h+2.34;
   b.h=peak+.95;b.r=Math.hypot(w,d)*.5;
   // Stone footing, framed plaster bays and load-bearing corner posts.
@@ -177,10 +186,39 @@ function tower(b){
   part(b,11,-1.6,13,.38,.125,3.88,.125,wood);
   part(b,11,-.58,14.46,.38,2.08,.88,.08,0x9a3026);
 }
+// A wind-driven solar wheel. The twelve sails are built from the same
+// breakable solids as the tower, with local pivots retained after repair.
+function vane(b){
+  b.r=2.8;b.h=21;b.hub=14.4
+  const brass=0xf3b34f,slate=0x234753
+  for(let i=0;i<10;i++){
+    const r=4.65-.28*i
+    part(b,i,0,i+.49,0,r,1,r,i===1||i===8?brass:i%2?slate:0x396269,2)
+    for(const s of [-1,1])part(b,i,0,i+.5,s*(r*.5+.05),.48,1.01,.15,i%3?b.ink:brass)
+  }
+  part(b,9,0,12,0,1.15,5.8,1.15,slate,1)
+  part(b,10,0,b.hub,1,1.86,1.86,2.22,brass,1)
+  function blade(x,y,z,w,h,ink,roll){
+    const p=part(b,11,0,0,0,w,h,.32,ink)
+    p.bx=x;p.by=y;p.bz=z;p.roll=roll
+    b.blades.push(p);rotor(b,p)
+    p.home=[p.x,p.y,p.z,p.qx,p.qy,p.qz,p.qw]
+  }
+  for(let i=0;i<24;i++){
+    const a=TAU*i/24,c=Math.cos(a),s=Math.sin(a)
+    blade(6*c,6*s,1.77,.3,1.61,brass,a)
+    if(i%2)continue
+    blade(3.48*c,3.48*s,1.58,5.4,.29,brass,a)
+    blade(4.13*c-.44*s,4.13*s+.44*c,1.83,3.61,.88,i%4?b.ink:0xffe8b8,a+.24)
+    blade(6.73*c,6.73*s,1.82,1.19,.32,brass,a+.32)
+  }
+  blade(0,0,2.21,2.22,2.22,b.ink,.785)
+  blade(0,0,2.45,1.09,1.09,brass,0)
+}
 function rotor(b,p){
   const a=b.turn,x=p.bx*Math.cos(a)-p.by*Math.sin(a),y=p.bx*Math.sin(a)+p.by*Math.cos(a);
   p.x=b.x+x*b.c+p.bz*b.s;p.z=b.z-x*b.s+p.bz*b.c;
-  p.y=b.y+8.69+y;
+  p.y=b.y+(b.hub??8.69)+y;
   orient(p,b.yaw,0,p.roll+a);
   p.dirty=true;
 }
@@ -276,6 +314,8 @@ export class Structures {
     for(let i=0;i<town.length;i++){
       this._build(town[i],i);
     }
+    this.villageCount=this.parts.length
+    for(const site of lookouts)this._build({...site,level:this.world.base[site.x/2+site.z/2*this.world.cols]})
     this.spare=this.buildings[0].parts.length;
     this.next=new Int32Array(this.parts.length+this.spare);
     this._sync(true);
@@ -286,6 +326,7 @@ export class Structures {
     this.buildings.push(b);
     if(b.kind==='mill')mill(b);
     else if(b.kind==='tower')tower(b);
+    else if(b.kind==='vane')vane(b);
     else house(b,i);
     b.top=b.h;b.baseCount=b.parts.length;
     return b;
@@ -418,7 +459,7 @@ export class Structures {
     let n=0;
     for(const b of this.buildings){
       if(!b.top||Math.hypot(x-b.x,z-b.z)>r+b.r||y<b.y-.3||y>b.y+b.top+.3)continue;
-      const scale=b.kind==='house'?2:b.kind==='mill'?1.95:1.025;
+      const scale=b.kind==='house'?2:b.kind==='mill'?1.95:b.kind==='vane'?1:1.025;
       const level=clamp(Math.round((y-b.y)/scale),1,b.kind==='house'?2:b.kind==='mill'?5:11);
       n+=this._tip(b,level,dx,dz,false);
     }
@@ -554,7 +595,7 @@ export class Structures {
     let best=1,wall=null,stone=null;
     for(let j=0;j<this.buildings.length&&this.budget>0;j++){
       const b=this.buildings[j];if(!b.baseCount||b.cool>0)continue;
-      const reach=b.kind==='mill'?9:b.pad+1;
+      const reach=b.kind==='mill'||b.kind==='vane'?9:b.pad+1;
       if(Math.abs(p.x-b.x)>reach+Math.abs(u)||Math.abs(p.z-b.z)>reach+Math.abs(w)||
           p.y+Math.abs(v)<b.y-1||p.y-Math.abs(v)>b.y+b.top+3)continue;
       this.budget--;this.sweeps++;
@@ -592,12 +633,24 @@ export class Structures {
   // Both debris pools report water entry here. Merge simultaneous entries
   // before emitting the strongest wave at the start of the next frame.
   submerge(p,oldY,dt){
-    if(this.world.height(p.x,p.z)>=0)return;
-    const entry=oldY>=0;
+    const level=this.world.water?.level(p.x,p.z)??0
+    if(this.world.height(p.x,p.z)>=level)return;
+    if(this.world.water?.frozen(p.x,p.z)&&oldY>=level-.15){
+      if(p.vy<-9)this.world.water.splash(p.x,p.z,3+p.radius,1)
+      else {p.y=level;p.vy=Math.max(0,-p.vy*.18);return}
+    }
+    // Buoyancy follows displaced volume. Timber rides the waterline,
+    // while fragments of masonry lose speed but continue to sink.
+    if(timber.has(p.color)){
+      const draft=Math.min(1,(level-p.y)/Math.max(.08,p.radius))
+      p.vy+=dt*32*draft
+      p.vx+=dt*.39
+    }
+    const entry=oldY>=level;
     if(entry&&p.vy<-3&&this.splashDelay<=1e-6){
       const strength=Math.min(1,-p.vy*(.028+.03*p.radius));
       if(strength>this.splash){
-        const elapsed=Math.min(dt,p.y/p.vy);
+        const elapsed=Math.min(dt,(p.y-level)/p.vy);
         this.splash=strength;
         this.splashX=p.x-p.vx*elapsed;this.splashZ=p.z-p.vz*elapsed;
         this.splashRadius=Math.min(5,1+p.radius*1.4+strength);
@@ -666,7 +719,7 @@ export class Structures {
         }
         const oldY=p.y;
         p.x+=dt*p.vx;p.y+=dt*p.vy;p.z+=dt*p.vz;
-        if(p.y<0&&!p.held)this.submerge(p,oldY,dt);
+        if(!p.held&&p.y<(this.world.water?.level(p.x,p.z)??0))this.submerge(p,oldY,dt);
         p.angle+=dt*p.spin;rotate(p);p.dirty=true;p.support=false;
       }
       if((p.state===FREE&&!p.held&&!p.flight)||p.state===REST)this._contact(p,j);
@@ -714,9 +767,12 @@ export class Structures {
     for(let i=0;i<this.buildings.length;i++){
       const b=this.buildings[i];b.cool=Math.max(0,b.cool-dt);
     }
-    const mill=this.buildings[1];
-    if(mill.top){
-      mill.turn+=dt*.36;
+    for(const mill of this.buildings)if(mill.top&&mill.blades.length){
+      const wind=field&&(field.mode==='push'||field.mode==='whirl')?
+        Math.max(0,1-Math.hypot(field.x-mill.x,field.z-mill.z)/(field.radius+6))*field.strength:0
+      const free=mill.hub?.21:.36,target=free+wind*4.3
+      mill.omega=target+((mill.omega??free)-target)*Math.exp(-dt*1.3)
+      mill.turn+=dt*mill.omega;
       for(let i=0;i<mill.blades.length;i++){
         const p=mill.blades[i];if(p.state===FIXED)rotor(mill,p);
       }
@@ -738,20 +794,26 @@ export class Structures {
     }
     const s=this.summon;
     return {changed,arc:this.arc,cursor:this.cursor,strikes:this.strikes,summon:s?[s.x,s.z,s.y]:null,
-      buildings:this.buildings.map(b=>({turn:b.turn,top:b.top,cool:b.cool,fall:b.fall?{...b.fall}:null}))};
+      buildings:this.buildings.map(b=>({turn:b.turn,omega:b.omega,top:b.top,cool:b.cool,fall:b.fall?{...b.fall}:null}))};
   }
   restore(data){
     if(data?.summon?.length===3&&data.summon.every(Number.isFinite))this.raise(...data.summon);
-    if(!data||data.buildings?.length!==this.buildings.length||!Array.isArray(data.changed))return;
+    if(!data||!Array.isArray(data.buildings)||!Array.isArray(data.changed))return
+    const legacy=data.buildings.length===town.length+Number(!!this.summon)
+    if(!legacy&&data.buildings.length!==this.buildings.length)return
+    const shift=this.parts.length-this.villageCount-(this.summon?this.spare:0)
     for(const [index,record] of data.changed){
-      const p=this.parts[index];if(!p||!record)continue;
+      const p=this.parts[legacy&&index>=this.villageCount?index+shift:index];if(!p||!record)continue;
       for(const key of properties)if(Number.isFinite(record[key]))p[key]=record[key];
       if(p.state===REST)p.bed=this.world.height(p.x,p.z);
     }
     this.arc=data.arc||0;this.cursor=data.cursor||0;this.strikes=data.strikes||0;
     this._recount();
     for(let j=0;j<this.buildings.length;j++){
-      const b=this.buildings[j],saved=data.buildings[j];
+      const b=this.buildings[j]
+      if(legacy&&b.kind==='vane')continue
+      const saved=data.buildings[legacy&&b===this.summon?town.length:j]
+      b.omega=saved.omega
       b.turn=saved.turn;b.top=saved.top;b.cool=saved.cool||0;b.fall=saved.fall?{...saved.fall}:null;
       for(const p of b.parts)if(p.state!==FIXED){b.support[p.level]-=p.load;b.baseCount--;}
       for(const p of b.blades)if(p.state===FIXED)rotor(b,p);

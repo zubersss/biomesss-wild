@@ -206,6 +206,20 @@ function carve(T,biome,design){
       }
     }
   }
+  // Paired articulated display plumes unfold as an attack charges.
+  const crest=joints.find(b=>b.name==='head')||root;
+  const [height,span,drop]=({prairie:[1.33,.8,1.9],dunes:[.91,1.55,.52],jungle:[.63,1.04,2.46],snow:[1.13,1.8,1.19]})[biome];
+  for(const s of [-1,1]){
+    let parent=crest;
+    for(let j=0;j<3;j++){
+      const x=s*(.38+span*j*.48),y=height-drop*j*j*.10,z=1.05-j*.13;
+      const u=x+s*.48*span,v=height-drop*(j+1)**2*.10;
+      parent=bone(parent,x,y,z,'plume',s,j);
+      blade(parent,x,y,z,u,v,z-.13,.16,2);
+      blade(parent,x,y,z+.055,u,v,z-.078,.062,4);
+      gem(parent,u,v,z-.13,.086,j===2?.32:.114,.105,j===2?5:3,5);
+    }
+  }
   const geometry=new T.BufferGeometry();
   geometry.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
   geometry.setAttribute('color',new T.Float32BufferAttribute(colors,3));
@@ -225,7 +239,8 @@ function carve(T,biome,design){
     for(let i=1;i<joints.length;i++){
       const b=joints[i],s=b.side,k=b.order;
       switch(b.name){
-        case 'head':b.rotation.x=-.14*charge+.36*recoil+.066*beat;break;
+        case 'head':b.rotation.set(-.14*charge+.36*recoil+.066*beat,(1-charge)*.18*Math.sin(time*1.65),-.18*recoil);break;
+        case 'plume':b.rotation.set(.08*Math.sin(time*3.4-k),s*.12*beat,s*(.15*Math.sin(time*3-k)+.26*charge-.25*recoil));break;
         case 'wing':b.rotation.z=s*(.24*beat+.27*charge-.35*recoil);break;
         case 'pinion':b.rotation.z=s*(.23*Math.sin(time*3.27-.93)+.18*charge);break;
         case 'ribbon':b.rotation.z=.19*Math.sin(time*2.1+.46*k);b.rotation.x=.15*beat;break;
@@ -286,8 +301,8 @@ export function createGuardian(T,scene,world){
   function summon(p){
     load();hp=100;active=true;state='approach';age=clock=flash=turn=0;
     // Turn inwards only when a spawn is too close to the edge of the map.
-    const x=Math.max(12,Math.min(1012,p.x+Math.sin(p.yaw)*26));
-    const z=Math.max(12,Math.min(1012,p.z-Math.cos(p.yaw)*26));
+    const x=Math.max(12,Math.min((world.size||1024)-12,p.x+Math.sin(p.yaw)*26));
+    const z=Math.max(12,Math.min((world.depth||1024)-12,p.z-Math.cos(p.yaw)*26));
     heading=Math.atan2(x-p.x,p.z-z);
     anchor.set(x,0,z);
     position.set(x,Math.max(world.height(x,z)+7,p.y+6.3),z);
@@ -401,6 +416,6 @@ export function createGuardian(T,scene,world){
     }
     model.mesh.skeleton.dispose();model=null;
   }
-  return {name:design.name,position,summon,hit,step,dispose,
+  return {name:design.name,position,summon,hide,hit,step,dispose,
     get active(){return active;},get hp(){return hp;},get state(){return state;}};
 }

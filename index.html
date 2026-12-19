@@ -3,17 +3,18 @@
 <button id="menu" aria-label="Field journal"><svg viewBox="0 0 32 32"><path d="M4 26 14 6l6 12 3-6 6 14ZM10 16l4 2 4-2"/></svg><span></span></button>
 <div id="height"></div><div id="notice"></div><div id="aim"></div>
 <div id="stick"><i></i></div>
-<div id="dock">
 <button id="choose" aria-label="Choose spell"><svg viewBox="0 0 32 32"><path d="M16 1 21 11 31 16 21 21 16 31 11 21 1 16 11 11Z M16 9 23 16 16 23 9 16Z"/></svg><small>Spells</small></button>
-<button id="cast"><span id="rune"></span><strong></strong></button>
-<button id="fly" aria-label="Toggle flight"><svg viewBox="0 0 32 32"><path d="M4 22C8 10 16 6 29 4 25 17 18 24 9 24M4 29 21 12M13 20l8-1"/></svg></button>
-<button id="jump" aria-label="Jump or rise"><svg viewBox="0 0 32 32"><path d="M6 16 16 5 26 16 M16 6v21"/></svg></button>
+<div id="dock">
+<button id="cast" class="tc-pad"><span class="tc-charge"></span><span class="tc-padarrow"></span><span id="rune" class="tc-padknob"></span><strong></strong></button>
+<button id="fly" class="tc-btn tc-fly" aria-label="Toggle flight"></button>
+<button id="jump" class="tc-btn tc-jump" aria-label="Jump or rise"></button>
 </div>
-<label id="range"><output>20 m</output><input aria-label="Reach in metres" type="range" min="4" max="50" value="20"></label>
+<label id="range" class="tc-size"><output>20 m</output><input aria-label="Reach in metres" type="range" min="4" max="50" value="20"></label>
 <div id="sheet" hidden><div id="wheel"></div><div id="choices"></div></div>
 <div id="journal" hidden><section><button id="close" aria-label="Close">×</button><div class="eyebrow">BIOMESSS &nbsp; / &nbsp; WILD</div><h1>The field journal</h1>
-<nav id="places"></nav><p>Drag left to move, right to look. Tap the feather to fly. Hold the arrow to rise. Aim down and move to descend.</p>
-<p>Choose a spell, then hold its seal to cast. Swipe off the seal to send a whirlwind or throw a gathered mass. Let go softly for drift.</p>
+<nav id="places"></nav><nav id="journeys" aria-label="Travel within this biome"></nav><p>Drag left to move, right to look. Tap the wing to fly. Hold the arrow to rise. Aim down and move to descend.</p>
+<p>Tap a power on the arc. The dots switch pages. Hold the large pad to cast, slide to aim a throw, or release gently to drop what you gathered. Drag the right slider to change reach.</p>
+<p>Slide Flame for a fireball, Bloom for a trail or Slow time toward you to rewind. At 4 m Gather opens a black hole and Bloom raises giants. Double-tap the pad for alternate powers. Spells lists every move.</p>
 <p>Keyboard &nbsp; WASD · F flight · Space rise · E spells · Hold R to cast · Shift to throw</p>
 <nav><button id="day">Change sky</button><button id="expand">Full screen</button><button id="save">Save valley</button><button id="reset">Restore valley</button></nav>
 <nav><button id="trial">Phone test</button><button id="stress">1M stress test</button></nav><p id="info"></p></section></div></div>

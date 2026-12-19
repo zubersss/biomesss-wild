@@ -14,7 +14,7 @@ export function sweepThrow(world,strata,boss,start,dir,travel,r,out){
  // with the last clamped row of height samples.
  if(dx>0)end=Math.min(end,(world.size-x)/dx)
  if(dx<0)end=Math.min(end,-x/dx)
- if(dz>0)end=Math.min(end,(world.size-z)/dz)
+ if(dz>0)end=Math.min(end,((world.depth??world.size)-z)/dz)
  if(dz<0)end=Math.min(end,-z/dz)
  if(end<0)return 'exit'
  const wall=world.hit(start,dir,end+.0001,r)
@@ -37,29 +37,29 @@ export function sweepThrow(world,strata,boss,start,dir,travel,r,out){
  let previous=0
  for(let i=0;i<=steps;i++){
   let d=i*end/steps
-  if(!intersects(strata,x+dx*d,y+dy*d,z+dz*d,r)){previous=d;continue}
+  if(!intersects(world,strata,x+dx*d,y+dy*d,z+dz*d,r)){previous=d;continue}
   if(i)for(let j=0;j<6;j++){
    const t=(previous+d)*.5
-   if(intersects(strata,x+dx*t,y+dy*t,z+dz*t,r))d=t
+   if(intersects(world,strata,x+dx*t,y+dy*t,z+dz*t,r))d=t
    else previous=t
   }
   end=d
   const tx=x+dx*d,ty=y+dy*d,tz=z+dz*d
   const floor=strata.floor(tx,tz,ty)
   const ceiling=strata.ceiling(tx,tz)
-  kind=ty<=ceiling&&ty+r>=ceiling?'roof':floor<0?'water':'ground'
+  kind=ty<=ceiling&&ty+r>=ceiling?'roof':floor<(world.water?.level(tx,tz)??0)?'water':'ground'
   break
  }
  if(!kind)return end<travel?'exit':''
  out.x=x+dx*end;out.y=y+dy*end;out.z=z+dz*end
  if(kind==='wall'){
   out.x+=dx*r;out.y+=dy*r;out.z+=dz*r
- }else if(kind==='water')out.y=0
+ }else if(kind==='water')out.y=world.water?.level(out.x,out.z)??0
  else if(kind==='ground')out.y=strata.floor(out.x,out.z,out.y)
  else if(kind==='roof')out.y=strata.ceiling(out.x,out.z)
  return kind
 }
-function intersects(strata,x,y,z,r){
+function intersects(world,strata,x,y,z,r){
  const ceiling=strata.ceiling(x,z)
- return y-r<=Math.max(0,strata.floor(x,z,y))||(y<=ceiling&&y+r>=ceiling)
+ return y-r<=Math.max(world.water?.level(x,z)??0,strata.floor(x,z,y))||(y<=ceiling&&y+r>=ceiling)
 }

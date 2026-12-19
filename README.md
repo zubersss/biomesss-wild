@@ -2,26 +2,50 @@
 
 [Play Wild](https://zubersss.github.io/biomesss-wild/) · [Try one million grains](https://zubersss.github.io/biomesss-wild/?million=1) · [Run the Prairie and Dunes stress test](https://zubersss.github.io/biomesss-wild/?bench=all&million=1)
 
+Read the [review and implementation plan](ROADMAP.md). The published game links above follow the deployed version. Build this branch locally to try the changes.
+
 Wild is an independent mobile browser game and physics playground. The original Biomesss repository remains separate. Run `npm ci`, `npm run build`, then `npm run serve` and open [the local game](http://127.0.0.1:8139/). The build bundles its art, shaders and game code into a single HTML page. Run the tests with Node 24 and `npm test`. The optional browser checks use a locally installed Google Chrome via Playwright.
 
 ## Try the world
 
-- Drag on the left to move and on the right to look. The feather switches flight on and off. Rise with the arrow. To descend, look down and move forward. On a keyboard use WASD, F, Space, E and R.
-- Open Spells and select a school and action. Adjust the reach below the reticle. Hold the large seal to cast. Slide away from the seal before letting go to send a Whirl or throw a Gather. On a keyboard use Shift during release.
+- Drag on the left to move and on the right to look. The wing switches flight on and off. Rise with the arrow. To descend, look down and move forward. On a keyboard use WASD, F, Space, E and R.
+- Tap the icons above the pad to choose a power. Tap the selected icon again to cycle its actions. The dots change pages. The sword brings up blade actions and the sun selects Lantern or Sunshift. Open Spells for all 35 named actions. Drag the upright slider from 4 to 50 m. Hold the large pad to charge. Slide up to throw forward, sideways to redirect, or release gently to drift. Keyboard users hold R and release with Shift to throw.
+- Hold Gather over water, then throw onto dry ground. Use Water on a fresh crater, freeze the pool with Ice and strike it with heavy debris. A gust moves surface water. Try flying to the Jade wheel from the journal, directing a gust at the sails, then cutting its support.
+- Run through the flower beds at spawn. Stems bend, coloured petals fly and a wave travels through adjacent flowers. Use Bloom to restore a damaged field. Sound turns on with the first interaction and can be muted in the journal.
 - Pick Ember → Sunfall, aim at a slope, charge and release. Move near the rubble, then use Gravity → Gather and throw it toward a house. Try Blade → Sever halfway up the tower. Raise Keep places a replacement tower. Life → Revive repairs local terrain and buildings.
 - Space → Bore opens a passage in sufficiently thick ground. Try Rewind after an edit. Rift places two connected doors. Freefall creates a vertical loop. Portal images are stylized.
 - Select the biome name to open the journal. Each biome has one guardian. Time Blade → Riposte just before a shot lands. The journal also controls audio, sky and local saves. Each world uses its own browser storage key. The benchmarks never write your valley.
 - [Shoreline practice](https://zubersss.github.io/biomesss-wild/?shore=1) opens a fresh lakeside area without reading or writing your saved valley. Hold Gather and slide up off the seal to throw. Pickups sample droplets on water and loose material on land. A moving bundle checks its path for masonry, guardians, ground, tunnel roofs and the water surface. An impact scatters its held particles. Heavy fragments splash, slow underwater and sink. Reflections respond with ripples and foam. The lake still has a fixed water level.
 - A second crater can remove support under settled rubble. Affected fragments wake and settle again. Undisturbed fragments stay asleep. Use `node tools/shore.mjs` to test the actual touch interaction, release and save isolation on both renderers.
 
+## Master pad shortcuts
+
+| Selected action | Hold and slide | Double tap | At 4 m |
+| --- | --- | --- | --- |
+| Gather | Throw | Lift | Black hole |
+| Whirl | Moving whirlwind | | |
+| Flame | Fireball | Quench | |
+| Bloom | Overgrowth | Revive | Giant trees |
+| Slow time | Slide down to rewind | | |
+| Skystrike | | Ball lightning | |
+| Lantern | | Sunshift | |
+| Ice | | Frost nova | |
+| Rift | | Freefall | |
+
 ## Performance and scope
 
-- The default WebGPU pool contains 196,608 independent slots. `?million=1` requests a million. `?grains=500000` selects a custom limit. On WebGL2 or a failed GPU compute initialization the CPU handles up to 12,288 grains. Use `?gl=1`, `?fps=1`, `?shadow=0` or `?cold=1` to compare. The mobile pixel ratio is capped at 1.5.
+- The default WebGPU pool contains 196,608 independent slots. `?million=1` requests a million. `?grains=500000` selects a custom limit. On WebGL2 or a failed GPU compute initialization the CPU handles up to 12,288 grains. Use `?gl=1`, `?fps=1`, `?shadow=0` or `?cold=1` to compare. The pixel ratio is capped at 1.5 and the drawing buffer at 2,304,000 pixels. Add `?aa=1` to request multisampling.
 - The combined route samples both biomes at a target of 30 fps and reports actual frame intervals, p95, frames over 50 ms, live grains, moving grains, captured grains and submitted points. A slot can be submitted while inactive or outside the camera. A sparse subset also draws as flakes. `node tools/route.mjs million` runs the combined route in desktop Chrome. Results on a PC do not predict phone performance.
-- World edits use a 2 m height grid with an extra solid layer for passages. Cuts can destroy the roof. This has geometric limits on overlapping tunnels. Water is a reflecting level surface. Reflection rays sample sky, terrain and the lantern. The rest of the lighting uses a shadow map, ambient light, a point source and the canopy estimates in src/canopy.js.
+- Each biome covers 4,096 × 3,840 m. World edits use a 2 m height grid with an extra solid layer for passages. Cuts can destroy the roof. This has geometric limits on overlapping tunnels. The lake is a fixed reservoir. A bounded shallow-water layer carries rain and meltwater across edited ground, with 6,400 active samples and saved depth and ice. Reflection rays sample sky, terrain and the lantern. The rest of the lighting uses a shadow map, ambient light, a point source and the canopy estimates in src/canopy.js.
 - Up to 192 terrain fragments and the building pieces use heavier contact physics. Airborne grains collide with terrain and respond to powers. They do not solve all pairwise contacts. In sand and snow, up to 512 sampled paths transfer a bounded volume from real pickup cells to real landing cells. Edits, rubble and vegetation persist in local saves. Airborne grains and active spell timers are transient.
 - Rebuild the curved sunflower mesh using the Blender command in tools/sunflower.py. The offline canopy experiment in tools/Wild-canopy.ipynb is optional. The game makes no hosted model or compute API calls.
 - Tests include `node tools/grains-smoke.mjs`, `node tools/interaction.mjs`, `node tools/interaction.mjs gl` and `node tools/check.mjs million`. The Chrome checks launch a private test context with local assets.
+
+## Reproducing this branch
+
+Run `npm ci`, `npm run build` and `npm test`. For the new browser checks install a current Chromium headless shell and set `CHROME` to its executable if it is outside Playwright’s cache. Run `node tools/valleys.mjs gl` and `node tools/valleys.mjs gpu` for the two renderers. The tests serve the bundled file in an isolated context and keep screenshots in `captures/`. The GPU test requests Vulkan with SwiftShader for headless Linux. For fixed views use `node tools/look.mjs prairie gl=1 walk lake sky vane river`.
+
+The included compressed assets are enough to build. To reproduce them from the [original Biomesss revision](https://github.com/zubersss/biomesss/tree/69ff6e8d941d56e8a92328605e76dbd1223a944d), run `node tools/import-weather.mjs ../original` with that checkout present. The script copies `site/assets/aaa/waterpack_v1.bin.gz` and extracts the sculpt, detail and weather channels of `site/assets/clouds/cloudpack_v4.bin.gz`. The mobile icons and layout in `src/power-pad.js` and `src/game.css` were adapted from its `src/ui/touch.js` and `site/index.html`.
 
 Three.js is distributed under its MIT license. See [three-license.txt](https://zubersss.github.io/biomesss-wild/three-license.txt).
 

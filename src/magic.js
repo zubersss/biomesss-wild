@@ -7,6 +7,13 @@ const actions={gather:'gather',hole:'gather',whirl:'whirl',lift:'lift',crush:'cr
 const waits={sun:.78,fireball:.48,wave:.85}
 export function magic(g){
  const {p,world:w,meadow:m,field:f,grains,visuals:fx,guardian:boss,aim}=g
+ let carried=0,intakeX=0,intakeZ=0
+ function spill(x=intakeX,z=intakeZ){
+  if(!carried)return
+  const radius=Math.max(3,Math.sqrt(carried)*.82)
+  if(!w.water.pour(x,z,radius,carried))w.water.pour(intakeX,intakeZ,radius,carried)
+  w.ripple?.(x,z,.48,radius);carried=0
+ }
  let held='',age=0,releaseAt=0,send=false,travel=0,duration=0,flight=0,delay=0,undo=null
  let a=null,b=null,loop=false,reentry=0,storm=0,cloud=0,flash=0,torch=0,hot=0,arc=0,chain=0
  const ball=new T.Vector3(),arcDir=new T.Vector3(),lastArc=new T.Vector3()
@@ -22,13 +29,17 @@ export function magic(g){
  ctx.fillStyle=fade;ctx.fillRect(0,0,96,96);flare.material.map=new T.CanvasTexture(cv)
  lamp.add(flare);flare.scale.set(13,13,1);g.scene.add(lamp)
  const power=g.power={x:0,y:0,z:0,intensity:0,distance:0}
- function backup(){if(!g.bench)undo={land:w.save(),plants:m.save(),rocks:g.rocks.save(),strata:g.strata.save()}}
+ function backup(){if(!g.bench)undo={land:w.save(true),plants:m.save(),rocks:g.rocks.save(),strata:g.strata.save()}}
  function debris(q,r){
   const type=w.biome==='snow'?'snow':w.biome==='dunes'?'sand':'dust'
   grains.emit(q.x,q.y+.2,q.z,type,Math.round(550*r),11+r)
  }
  function impact(id,q,r,u){
-  const wet=ground(w,q)<0&&q.y<1
+  const level=w.water.level(q.x,q.z),wet=ground(w,q)<level&&q.y<level+1
+  const flame=['sun','fireball','wave','bolt','orb'].includes(id)
+  if(flame&&q.y<Math.max(level,ground(w,q))+r&&w.water.heat(q.x,q.z,r,u))fx.burst('mist',q,q,r,'#e4fcff')
+  w.water.splash(q.x,q.z,r,u)
+  w.disturb?.(q.x,q.z,r+10,u)
   fx.burst(wet?'splash':'explosion',q,q,r,wet?'#cdf5ff':'#ffab47')
   if(!wet){
    g.rocks.blast(q.x,q.y,q.z,r,u)
@@ -37,13 +48,13 @@ export function magic(g){
    w.dust(q.x,q.y,q.z,u)
    m.damage(q.x,q.y,q.z,r,u)
    debris(q,r)
-   if(['sun','fireball','wave','bolt','orb'].includes(id)){
+   if(flame&&!w.water.level(q.x,q.z)){
     hot=4;burn.copy(q);burn.y=Math.max(q.y,w.height(q.x,q.z))+.5
     grains.emit(q.x,q.y+1,q.z,'fire',3000,16)
    }
   }else{
    w.ripple?.(q.x,q.z,Math.max(.24,u),r)
-   grains.emit(q.x,0,q.z,'water',9000,17)
+   grains.emit(q.x,level,q.z,'water',9000,17)
   }
   boss.hit(q.x,q.y,q.z,r,u*38)
   g.shake=Math.max(g.shake,u*.19)
@@ -55,15 +66,16 @@ export function magic(g){
   if(waits[id])scheduled.push({id,q:q.clone(),r,u,t:waits[id]})
   else impact(id,q,r,u)
  }
- function cast(id,seconds=Infinity,throwIt=false){
+ function cast(id,seconds=Infinity,throwIt=false,variant=id){
   if(!catalog.has(id))return
-  g.key=id;held=id;age=0;releaseAt=seconds;send=throwIt;travel=delay=0;f.mode='idle'
+  spill(f.x,f.z)
+  g.key=id;held=variant;g.charge=age=0;releaseAt=seconds;send=throwIt;travel=delay=0;f.mode='idle'
   f.impact='';loaded=false
   if(!['slow','rewind','light','day','door','loop','mist','guard'].includes(id))backup()
   target.copy(aim)
   g.casting=true
  }
- function cancel(){held='';g.casting=false;travel=0;f.mode='idle';f.strength=0;f.impact=''}
+ function cancel(){spill();held='';g.casting=false;travel=0;f.mode='idle';f.strength=0;f.impact=''}
  function aimField(id,r){
   if(id==='hole'){
    target.copy(aim);target.y+=.7
@@ -75,12 +87,22 @@ export function magic(g){
   }else target.copy(aim)
   f.x=target.x;f.y=target.y;f.z=target.z
  }
- function release(flick=false){
+ function release(flick=false,gesture){
   if(!held)return
-  const id=held,u=.37+.63*rate(age/1.55),r=g.radius,q=target.copy(aim),c=catalog.get(id).color
+  const id=flick&&catalog.has(gesture?.id)?gesture.id:held,u=.37+.63*rate(age/1.55),r=g.radius,q=target.copy(aim),c=catalog.get(id).color
   held='';g.casting=false
   source.set(p.x,p.y+1.25,p.z)
   g.camera.getWorldDirection(dir)
+  if(flick&&gesture&&['gather','whirl','push','grow','fireball'].includes(id)){
+   const s=Math.sin(gesture.angle),c=Math.cos(gesture.angle),x=dir.x,z=dir.z
+   dir.x=c*x-s*z;dir.z=s*x+c*z
+   if(id==='grow'||id==='fireball'){
+    const d=source.distanceTo(q)
+    q.copy(source).addScaledVector(dir,d)
+    q.x=Math.max(1,Math.min(w.size-1,q.x));q.z=Math.max(1,Math.min(w.depth-1,q.z))
+    q.y=Math.max(w.height(q.x,q.z),w.water.level(q.x,q.z))
+   }
+  }
   f.dx=dir.x;f.dy=dir.y;f.dz=dir.z
   f.mode='idle';f.radius=r
   // On a short touch, release may arrive before the first simulation tick.
@@ -97,7 +119,7 @@ export function magic(g){
    loaded=loaded||g.rocks.captured>0||w.structures.captured>0
    f.mode=flick?'throw':'drift'
    travel=duration=flick?1.1:2.1
-   flight=flick?39+u*16:1.25
+   flight=flick?(39+u*16)*(.64+.36*(gesture?.strength??1)):1.25
    f.strength=1
    return
   }
@@ -144,7 +166,7 @@ export function magic(g){
    const cut=w.slice(q.x,q.y,q.z,size,dir.z,-dir.x)
    if(!cut){g.rocks.blast(q.x,q.y,q.z,size*.52,.48);g.strata.blast(q.x,q.y,q.z,size*.52);w.damage(q.x,q.y,q.z,size*.52,.48)}
    m.damage(q.x,q.y,q.z,size,1);debris(q,size);boss.hit(q.x,q.y,q.z,size,28)
-   if(id==='dash'){p.x+=dir.x*9;p.z+=dir.z*9;p.y=Math.max(p.y,w.height(p.x,p.z))}
+   if(id==='dash'){p.x=Math.max(1,Math.min(w.size-1,p.x+dir.x*9));p.z=Math.max(1,Math.min(w.depth-1,p.z+dir.z*9));p.y=Math.max(p.y,w.height(p.x,p.z))}
    return
   }
   if(id==='sun'||id==='fireball'||id==='wave'){launch(id,q,u,r*u*(id==='sun'?.93:.58));return}
@@ -154,12 +176,14 @@ export function magic(g){
   }
   if(id==='lance'){if(age<.15)launch(id,q,.34,2.6);return}
   if(id==='crush'){impact(id,q,r*.55,u);return}
-  if(id==='fire'){burn.copy(q);hot=6}
+  if(id==='fire'&&ground(w,q)>=w.water.level(q.x,q.z)){burn.copy(q);hot=6}
   if(id==='out'||id==='rain'){if(hot&&burn.distanceTo(q)<r){fx.burst('mist',burn,burn,6,'#ffffe9');hot=0}}
   if(id==='frost'){
    q.set(p.x,p.y+.5,p.z);f.radius=Math.min(50,r*1.5)
    boss.hit(q.x,q.y,q.z,f.radius,12);grains.emit(q.x,q.y,q.z,'ice',2800,15)
   }
+  if(id==='frost'||id==='ice')w.water.freeze(q.x,q.z,f.radius)
+  if(id==='out'||id==='rain')w.water.rain(q.x,q.z,f.radius,.12)
   if(id==='frost'||id==='ice'||id==='out'||id==='rain'){
    if(ground(w,q)<0&&q.y<2)w.ripple?.(q.x,q.z,u,f.radius)
    fx.burst(id==='ice'||id==='frost'?'ice':'splash',source,q,f.radius,c)
@@ -175,13 +199,19 @@ export function magic(g){
   if(held){
    age+=dt
    const u=rate(age/1.35)
+   g.charge=rate(age/1.55)
    g.camera.getWorldDirection(dir)
    let mode=actions[held]||'idle'
    aimField(held,r)
    if(held==='hole'){
     if((delay-=dt)<=0){delay=.16;fx.burst('rift',target,target,Math.min(4,r*.18),'#aa78ff')}
    }
-   if(held==='gather'&&f.y-Math.max(0,ground(w,f))<=r)loaded=true
+   if(held==='gather'&&f.y-Math.max(w.water.level(f.x,f.z),ground(w,f))<=r){
+    loaded=true
+    if(!carried){intakeX=f.x;intakeZ=f.z}
+    const room=Math.max(0,Math.min(180,r*r*.22)-carried)
+    if(room)carried+=w.water.take(f.x,f.z,Math.max(3,r*.55),Math.min(room,dt*r*1.83))
+   }
    f.mode=mode;f.dx=dir.x;f.dy=dir.y;f.dz=dir.z;f.radius=r;f.strength=.48+.52*u
    if(held==='light'){torch=45;lamp.position.copy(aim);lamp.position.y+=2.6;power.intensity=12+260*u*u;power.distance=9+112*u}
    if(held==='storm')storm=6
@@ -195,11 +225,16 @@ export function magic(g){
     if(contact!=='exit'){
      hits[contact]++
      f.x=target.x;f.y=target.y;f.z=target.z;f.impact=contact
-     impact('throw',target,Math.min(f.radius*.55,14),.8)
+     if(carried>2){
+      spill(target.x,target.z);fx.burst('splash',target,target,6,'#80caff')
+      grains.emit(target.x,target.y+.22,target.z,'water',4700,11)
+      boss.hit(target.x,target.y,target.z,6,12)
+     }else impact('throw',target,Math.min(f.radius*.55,14),.8)
     }
-    f.strength=travel=0
+    spill(f.x,f.z);f.strength=travel=0
    }else{
     f.x+=f.dx*dist;f.z+=f.dz*dist;f.y+=f.dy*dist
+    if(!travel)spill(f.x,f.z)
     if(f.mode==='whirl')f.y=Math.max(0,ground(w,f))
    }
   }else{f.mode='idle';f.strength=0}
@@ -221,12 +256,13 @@ export function magic(g){
    if(flash<0){
     flash=.64+Math.random()*.73
     const x=p.x+Math.sin(g.time*4)*r,z=p.z-Math.cos(g.time*3)*r
-    target.set(x,w.height(x,z),z);source.set(x,85,z);fx.burst('bolt',source,target,6,'#cbe3ff')
+    target.set(x,w.height(x,z),z);source.set(x,target.y+85,z);fx.burst('bolt',source,target,6,'#cbe3ff')
     boss.hit(x,target.y,z,10,10)
    }
   }
   if(hot>0){
    hot-=dt
+   if(w.water.level(burn.x,burn.z)>ground(w,burn))hot=0
    if(g.frame%3===0)grains.emit(burn.x,burn.y,burn.z,'fire',144,4)
   }
   if(rippleDelay<=0&&(f.mode==='whirl'||f.mode==='gather'||f.mode==='push'||f.mode==='rain')&&
@@ -259,5 +295,5 @@ export function magic(g){
    power.intensity=hot>0?24:0;power.x=burn.x;power.y=burn.y;power.z=burn.z;power.distance=14
   }
  }
- Object.assign(g,{cast,release,cancel,updateMagic:step,resetMagic(){cancel();a=b=undo=null;fx.portals(null,null,false);arc=storm=hot=cloud=torch=0;scheduled.length=0}})
+ Object.assign(g,{cast,release,cancel,updateMagic:step,resetMagic(){carried=0;cancel();a=b=undo=null;fx.portals(null,null,false);arc=storm=hot=cloud=torch=0;scheduled.length=0}})
 }

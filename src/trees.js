@@ -49,8 +49,8 @@ function grow(T,biome,lod){
   const vertices=[],colors=[],flex=[],indices=[],uv=[],g=new T.BufferGeometry();
   const rand=random(45639),leafRand=random(875);
   const bark=new T.Color(palm?0x986434:0x674833);
-  const high=new T.Color(pine?0x417968:palm?0x9bac47:jung?0x7cb84c:0xa3cb56);
-  const low=new T.Color(pine?0x163e39:jung?0x19643c:0x397439);
+  const high=new T.Color(pine?0x417968:palm?0x9bac47:jung?0x57ae69:0x84c27d);
+  const low=new T.Color(pine?0x163e39:jung?0x0b4941:0x18594d);
   function pt(x,y,z,col,light=1,bend=.1,u=.0625,v=.0625){
     vertices.push(x,y,z);flex.push(bend);uv.push(u,v);
     colors.push(col.r*light,col.g*light,col.b*light);
@@ -179,7 +179,7 @@ export function createTrees(T,scene,w,time,emit){
     if(y<.36||y>113||w.clearAt(x,z)||Math.abs(w.height(x+1,z)-y)>.94)return;
     if(Math.abs(x-512)<5&&z>473&&z<520)return;
     const k=.76+rand()*.87;
-    const color=new T.Color(1,.95+.12*rand(),.87+.22*rand());
+    const color=new T.Color(.84+.48*Math.sin(x*.047+z*.061)**2,.91+.18*rand(),.76+.42*rand());
     if(w.biome==='prairie'&&rand()<.10)color.setRGB(1.4,.71,.67);
     trees.push({x,y,z,k,color,yaw:rand()*tau,fall:0,dir:0,hp:1});
   }
@@ -191,6 +191,17 @@ export function createTrees(T,scene,w,time,emit){
     if(rand()<.37)plant(x+rand()*11-5,z+rand()*11-5);
   }
   if(!dunes)for(const [x,z] of [[501,503],[524,496],[531,499],[493,483],[517,476]])plant(x,z);
+  const legacyNatural=trees.length
+  // Independent stream after the legacy grove. Its saved indices stay valid.
+  for(let i=0;i<count*15;i++){
+    const x=6+rand()*(w.size-12),z=6+rand()*(w.depth-12)
+    if(x<1024&&z<1024)continue
+    if(Math.abs(w.height(x,z+2)-w.height(x,z-2))>2.3)continue
+    if(dunes&&w.height(x,z)>9)continue
+    if(!jungle&&Math.sin(x*.043+z*.016)+Math.sin(z*.052-x*.03)<-.24)continue
+    plant(x,z)
+    if(rand()<.35)plant(x+rand()*9-4,z+rand()*9-4)
+  }
   const batches=[],natural=trees.length,maxGiants=24;
   const sprays=!dunes&&w.biome!=='snow'?sprayMap(T):null;
   for(let i=0;i<3;i++){
@@ -207,7 +218,7 @@ export function createTrees(T,scene,w,time,emit){
     m.name=['Groves · branch tips','Groves · crowns','Groves · distant'][i];
     m.castShadow=m.receiveShadow=i===0;
     m.count=0;
-    m.boundingSphere=new T.Sphere(new T.Vector3(512,65,512),755);
+    m.boundingSphere=new T.Sphere(new T.Vector3(w.size/2,128,w.depth/2),Math.hypot(w.size,w.depth)*.53);
     scene.add(m);batches.push(m);
   }
   let lx=Infinity,ly=0,lz=0,revision=-1,dirty=true,prev=0;
@@ -227,7 +238,7 @@ export function createTrees(T,scene,w,time,emit){
     }
   }
   function giantTree(x,z,k){
-    if(trees.length>=natural+maxGiants||!(x>0&&x<1024&&z>0&&z<1024&&k>0&&k<=4))return;
+    if(trees.length>=natural+maxGiants||!(x>0&&x<w.size&&z>0&&z<w.depth&&k>0&&k<=4))return;
     const y=w.height(x,z);
     if(y<=.3||w.clearAt(x,z))return;
     trees.push({x,y,z,k,color:new T.Color(0xdbffca),yaw:x+z,fall:0,dir:0,hp:1});
@@ -248,7 +259,7 @@ export function createTrees(T,scene,w,time,emit){
       if(hp<1)damage.push(i,Math.max(0,hp));
       if(i>=natural)giants.push([x,z,k]);
     });
-    return {damage,giants};
+    return {natural,damage,giants};
   }
   function restore(saved){
     trees.length=natural;dirty=true;
@@ -256,7 +267,8 @@ export function createTrees(T,scene,w,time,emit){
     if(Array.isArray(saved?.giants))for(const a of saved.giants)if(Array.isArray(a))giantTree(a[0],a[1],a[2]);
     const damage=saved?.damage||[];
     for(let j=0;j<damage.length;j+=2){
-      const tr=trees[damage[j]],hp=damage[j+1];
+      const id=damage[j],old=saved.natural??legacyNatural;
+      const tr=trees[id<old?id:natural+id-old],hp=damage[j+1];
       if(tr&&Number.isInteger(damage[j])&&Number.isFinite(hp)&&hp>=0&&hp<=1){tr.hp=hp;tr.fall=hp?0:4;}
     }
   }

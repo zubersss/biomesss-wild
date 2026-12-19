@@ -2,7 +2,7 @@ import {attribute,cameraPosition,clamp,color,float,mix,positionWorld,sin,smooths
 import {grassTint} from './meadow.js';
 import {canopy} from './canopy.js';
 
-const N=513,L=64,S=L+1,tiles=8;
+const L=64,S=L+1;
 const sat=x=>Math.min(1,Math.max(0,x));
 
 // Three ranges of a single shared index buffer. The outer side of each
@@ -59,7 +59,8 @@ function surface(T,biome,noise,clock){
   const cuts=smoothstep(.22,.74,soil.z.add(ridge.mul(.32)));
   const grassy=biome==='prairie'||biome==='jungle';
   const cliff=smoothstep(grassy?.69:.41,grassy?1.59:.89,soil.y.add(patches.r.sub(.5).mul(.44)).add(crest));
-  const stone=mix(color(0x454950),color(0xa4a798),patches.r);
+  const strata=sin(y.mul(.49).add(hills.g.mul(13)).add(patches.r.mul(2))).mul(.072)
+  const stone=mix(color(0x384257),color(0xaea08e),patches.r.add(strata).add(hills.r.sub(.5).mul(.22)));
   const sand=mix(color(0xb58450),color(0xf5dca2),patches.r.mul(.34).add(hills.r.mul(.66)));
   let ground;
   if(biome==='dunes'){
@@ -72,8 +73,8 @@ function surface(T,biome,noise,clock){
     ground=ground.mul(field.x.mul(-.11).add(field.y).add(.98));
   }else{
     const jungle=biome==='jungle';
-    const greens=mix(color(jungle?0x23673e:0x518c40),color(jungle?0x78963f:0xa5a444),dry);
-    const light=mix(color(jungle?0x639c3a:0xa2d54d),color(jungle?0xbab343:0xf5cc69),dry);
+    const greens=mix(color(jungle?0x23673e:0x317860),color(jungle?0x78963f:0xb4a957),dry);
+    const light=mix(color(jungle?0x639c3a:0x9bcc71),color(jungle?0xbab343:0xffd77a),dry);
     // Match the phases that physically bend the near grasses. Long
     // shoulders keep moving beyond the last ring of separate blades.
     const wave=sin(p.x.mul(.26).add(p.y.mul(.146)).sub(clock.mul(1.48))
@@ -81,7 +82,12 @@ function surface(T,biome,noise,clock){
     const opening=wave.mul(.24).add(.29).mul(patches.r.add(.47));
     const cover=field.x.mul(.76).add(field.y);
     const grass=mix(greens,light,opening.mul(cover));
-    const turf=mix(grass,stone,cliff);
+    // Aerial colour wash stays registered with pollen() as petal meshes retire.
+    const hollow=sin(p.x.mul(.098).add(p.y.mul(.106))).add(sin(p.x.mul(.272).sub(p.y.mul(.126))).mul(.54));
+    const ribbons=sin(p.x.mul(.185).add(p.y.mul(.25)).add(hollow.mul(1.44)).add(1.571)).mul(.53).add(hollow.mul(.25));
+    const pigment=mix(color(0xe8614e),color(0xffeb97),smoothstep(-.72,.58,sin(p.x.mul(.104).add(p.y.mul(.143))).add(sin(p.x.mul(.18).sub(p.y.mul(.061)).add(1.571)))));
+    const petals=smoothstep(.27,.76,ribbons).mul(.43).mul(smoothstep(9,42,positionWorld.sub(cameraPosition).length()));
+    const turf=mix(mix(grass,pigment,petals),stone,cliff);
     const snow=smoothstep(92,133,y.add(hills.g.mul(21)));
     ground=mix(turf,color(0xdae4e1),snow.mul(cliff.oneMinus()));
   }
@@ -89,83 +95,104 @@ function surface(T,biome,noise,clock){
   const beach=mix(color(0x9b7953),sand,smoothstep(-.55,.8,y));
   const dirt=mix(color(0x533626),color(0x996537),grit.r);
   const albedo=mix(mix(beach,ground,shore),dirt,cuts);
-  m.colorNode=albedo.mul(float(.98).add(crest).add(ridge).add(pores));
+  // Project broad moving cloud shadows over the distant terrain. The
+  // nearby plants receive the directional shadow map instead.
+  const drift=texture(noise,p.sub(vec2(clock.mul(5.4),clock.mul(1.85))).div(710))
+  const shadows=smoothstep(.44,.68,drift.r).mul(smoothstep(32,115,positionWorld.sub(cameraPosition).length()))
+  m.colorNode=albedo.mul(float(.98).add(crest).add(ridge).add(pores)).mul(mix(color(0xffffff),color(0xb2c5ec),shadows));
   return m;
 }
 
 export function createTerrain(T,scene,world,noiseMap,heights){
-  const {indices,ranges}=terrainIndices(),index=new T.BufferAttribute(indices,1);
-  const clock=uniform(0),mat=surface(T,world.biome,noiseMap,clock);
-  const all=[],h=world.heights,last=h.slice(),packed=heights.image.data;
-  const dirty=new Uint8Array(tiles*tiles),tint=new Float32Array(h.length);
-  for(let i=0;i<h.length;i++)tint[i]=grassTint((i%N)*2,Math.floor(i/N)*2);
-  function encode(i){
-    const k=i*4,height=Math.min(65535,Math.max(0,Math.round((h[i]+64)*128)));
-    packed[k]=height>>>8;packed[k+1]=height&255;
-    packed[k+2]=Math.round(tint[i]*255);packed[k+3]=255;
+  const {indices,ranges}=terrainIndices()
+  // Compact the far tiles without dropping their 2 m seam vertices.
+  const far=ranges[2][0],ids=[...new Set(indices.slice(far))],remap=new Uint16Array(S*S)
+  ids.forEach((v,i)=>remap[v]=i)
+  const buffers=[new T.BufferAttribute(indices,1),new T.BufferAttribute(indices.slice(far).map(i=>remap[i]),1)]
+  const clock=uniform(0),mat=surface(T,world.biome,noiseMap,clock)
+  const N=world.cols||513,rows=world.rows||513,h=world.heights,packed=heights.image.data
+  const tiles=(N-1)/L,deep=(rows-1)/L,all=new Map(),pool=[[],[]],stride=heights.image.width
+  const last=world.changed?null:h.slice(),origin=uniform(new T.Vector2(-1,-1))
+  let ox=-1,oz=-1,version=-1,rebuild=-1
+  function encode(x,z){
+    const i=z*N+x,k=4*((z-oz)*stride+x-ox),height=Math.min(65535,Math.max(0,Math.round((h[i]+64)*128)))
+    packed[k]=height>>>8;packed[k+1]=height&255
+    packed[k+2]=Math.round(grassTint(x*2,z*2)*255);packed[k+3]=255
   }
   function fill(tile){
-    const {g,x,z}=tile,{position,normal,earth}=g.attributes;
-    let lo=Infinity,hi=-Infinity;
-    for(let j=0;j<S;j++)for(let i=0;i<S;i++){
-      const u=x+i,v=z+j,k=v*N+u,b=j*S+i;
-      const dx=(h[k+(u<N-1?1:0)]-h[k-(u>0?1:0)])*.25;
-      const dz=(h[k+(v<N-1?N:0)]-h[k-(v>0?N:0)])*.25;
-      const inv=1/Math.sqrt(dx*dx+dz*dz+1);
-      position.setXYZ(b,u*2,h[k],v*2);
-      normal.setXYZ(b,-dx*inv,inv,-dz*inv);
-      earth.setXYZ(b,tint[k],Math.sqrt(dx*dx+dz*dz),sat(Math.abs(h[k]-world.base[k])*.91));
-      lo=Math.min(lo,h[k]);hi=Math.max(hi,h[k]);
+    const {g,x,z,coarse}=tile,{position,normal,earth}=g.attributes
+    let lo=Infinity,hi=-Infinity
+    for(let b=0;b<position.count;b++){
+      const id=coarse?ids[b]:b,u=x+id%S,v=z+Math.floor(id/S),k=v*N+u
+      const dx=(h[k+(u<N-1?1:0)]-h[k-(u>0?1:0)])*.25
+      const dz=(h[k+(v<rows-1?N:0)]-h[k-(v>0?N:0)])*.25
+      const inv=1/Math.sqrt(dx*dx+dz*dz+1)
+      position.setXYZ(b,u*2,h[k],v*2);normal.setXYZ(b,-dx*inv,inv,-dz*inv)
+      earth.setXYZ(b,grassTint(u*2,v*2),Math.sqrt(dx*dx+dz*dz),sat(Math.abs(h[k]-world.base[k])*.91))
+      lo=Math.min(lo,h[k]);hi=Math.max(hi,h[k])
     }
-    position.needsUpdate=normal.needsUpdate=earth.needsUpdate=true;
-    g.boundingSphere.center.set(2*x+64,(lo+hi)*.5,2*z+64);
-    g.boundingSphere.radius=Math.sqrt(8192+(hi-lo)**2*.25);
-    tile.lo=lo;tile.hi=hi;
+    position.needsUpdate=normal.needsUpdate=earth.needsUpdate=true
+    g.boundingSphere.center.set(2*x+64,(lo+hi)*.5,2*z+64)
+    g.boundingSphere.radius=Math.sqrt(8192+(hi-lo)**2*.25)
+    tile.dirty=false
   }
-  for(let i=0;i<h.length;i++)encode(i);
-  heights.needsUpdate=true;
-  for(let j=0;j<tiles;j++)for(let i=0;i<tiles;i++){
-    const g=new T.BufferGeometry();
+  function acquire(coarse){
+    if(pool[coarse].length)return pool[coarse].pop()
+    const g=new T.BufferGeometry()
     for(const key of ['position','normal','earth'])
-      g.setAttribute(key,new T.BufferAttribute(new Float32Array(S*S*3),3));
-    g.setIndex(index);
-    g.boundingSphere=new T.Sphere();
-    const mesh=new T.Mesh(g,mat),tile={g,mesh,x:i*L,z:j*L,lod:-1};
-    mesh.name='Hills '+i+' '+j;mesh.receiveShadow=true;
-    scene.add(mesh);all.push(tile);fill(tile);
-  }
-  let version=world.version;
-  function sync(){
-    version=world.version;
-    dirty.fill(0);
-    // A changed border sample affects the neighbouring normals one
-    // cell away. Avoid uploading any position buffers outside that halo.
-    for(let k=0;k<h.length;k++){
-      if(h[k]===last[k])continue;
-      last[k]=h[k];encode(k);
-      const u=k%N,v=Math.floor(k/N);
-      for(let z=Math.max(0,(v-2)>>6);z<=Math.min(7,(v+1)>>6);z++)
-        for(let x=Math.max(0,(u-2)>>6);x<=Math.min(7,(u+1)>>6);x++)dirty[8*z+x]=1;
-    }
-    for(let k=0;k<all.length;k++)if(dirty[k])fill(all[k]);
-    heights.needsUpdate=true;
+      g.setAttribute(key,new T.BufferAttribute(new Float32Array((coarse?ids.length:S*S)*3),3))
+    g.setIndex(buffers[coarse]);g.boundingSphere=new T.Sphere()
+    const mesh=new T.Mesh(g,mat)
+    mesh.receiveShadow=true
+    return {mesh,g,coarse}
   }
   function update(p,time=performance.now()*.001){
-    clock.value=time;
-    if(version!==world.version)sync();
-    for(const tile of all){
-      const dx=Math.max(0,Math.abs(p.x-2*tile.x-64)-64);
-      const dz=Math.max(0,Math.abs(p.z-2*tile.z-64)-64);
-      const dy=Math.max(0,p.y-tile.hi,tile.lo-p.y);
-      const d2=dx*dx+dz*dz+dy*dy;
-      const near=tile.lod===0?92:78,mid=tile.lod===1?237:211;
-      const lod=d2<near*near?0:d2<mid*mid?1:2;
-      if(tile.lod!==lod){
-        tile.g.setDrawRange(ranges[lod][0],ranges[lod][1]);tile.lod=lod;
+    clock.value=time
+    // A sliding reflection window keeps a small texture upload even when
+    // a crater opens. Grains consume the same change list before this step.
+    const x=Math.max(0,Math.min(N-stride,Math.round((p.x-512)/128)*64))
+    const z=Math.max(0,Math.min(rows-stride,Math.round((p.z-512)/128)*64))
+    const reset=world.rebuild!==rebuild
+    if(x!==ox||z!==oz||reset){
+      ox=x;oz=z;origin.value.set(x*2,z*2)
+      for(let j=z;j<z+stride;j++)for(let i=x;i<x+stride;i++)encode(i,j)
+      heights.needsUpdate=true
+      if(reset)for(const tile of all.values())tile.dirty=true
+      rebuild=world.rebuild
+    }
+    if(version!==world.version){
+      function dirty(k){
+        const u=k%N,v=Math.floor(k/N)
+        if(u>=ox&&u<ox+stride&&v>=oz&&v<oz+stride){encode(u,v);heights.needsUpdate=true}
+        for(let j=Math.max(0,(v-2)>>6);j<=Math.min(deep-1,(v+1)>>6);j++)
+          for(let i=Math.max(0,(u-2)>>6);i<=Math.min(tiles-1,(u+1)>>6);i++){
+            const t=all.get(j*tiles+i);if(t)t.dirty=true
+          }
       }
+      if(last){for(let k=0;k<h.length;k++)if(h[k]!==last[k]){last[k]=h[k];dirty(k)}}
+      else{world.changed.forEach(dirty);world.changed.clear();world.renderedVersion=world.version}
+      version=world.version
+    }
+    const reach=900+Math.max(0,p.y)*1.17
+    for(let j=0;j<deep;j++)for(let i=0;i<tiles;i++){
+      const k=j*tiles+i,dx=Math.max(0,Math.abs(p.x-128*i-64)-64),dz=Math.max(0,Math.abs(p.z-128*j-64)-64)
+      const d2=dx*dx+dz*dz,visible=d2<reach*reach||!!last
+      let t=all.get(k)
+      const dist=d2+Math.max(0,p.y-130)**2
+      const lod=dist<(t?.lod===0?92:78)**2?0:dist<(t?.lod===1?237:211)**2?1:2
+      const coarse=+(lod===2&&!last)
+      if(t&&(!visible||t.coarse!==coarse)){scene.remove(t.mesh);pool[t.coarse].push(t);all.delete(k);t=null}
+      if(!visible)continue
+      if(!t){
+        t=acquire(coarse);t.x=i*L;t.z=j*L;t.mesh.name='Hills '+i+' '+j;t.dirty=true;t.lod=-1
+        scene.add(t.mesh);all.set(k,t)
+      }
+      if(t.dirty)fill(t)
+      if(t.lod!==lod){t.g.setDrawRange(coarse?0:ranges[lod][0],ranges[lod][1]);t.lod=lod}
     }
   }
-  update.dispose=()=>{for(const tile of all){scene.remove(tile.mesh);tile.g.dispose();}mat.dispose();};
-  update({x:512,y:8,z:512},0);
-  return update;
+  update.origin=origin
+  update.dispose=()=>{for(const tile of [...all.values(),...pool.flat()]){scene.remove(tile.mesh);tile.g.dispose()}mat.dispose()}
+  update({x:512,y:8,z:512},0)
+  return update
 }

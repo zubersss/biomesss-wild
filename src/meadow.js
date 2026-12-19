@@ -1,4 +1,5 @@
 import {attribute,uniform,vec2,vec3,mix,sin,smoothstep,texture,cameraPosition,normalViewGeometry,varying} from 'three/tsl';
+import {expandPairs} from './grid.js';
 import {createTrees} from './trees.js';
 import {sunflowers} from './sunflowers.js';
 
@@ -18,17 +19,46 @@ export function grassTint(x,z){
 }
 function pollen(x,z){
   const hollow=Math.sin(.098*x+.106*z)+.54*Math.sin(.272*x-.126*z);
-  return saturate(.31+.26*hollow+.27*Math.sin(.22*z+hollow+.073*x)+.14*Math.cos(.55*x-.17*z));
+  // Ribbons follow folds of the valley. Broad quiet areas separate the colour banks.
+  const swale=Math.cos(x*.185+z*.25+1.44*hollow);
+  const garden=Math.max(0,1-Math.abs(508-z+1.3*Math.sin(x*.62))*.35)*saturate(2-Math.abs(x-512)*.2);
+  return saturate(.18+.25*hollow+.53*swale+.10*Math.cos(.55*x-.17*z)+garden*.96);
 }
 
 // Signed horizontal bend and the remaining fraction of stems and petals.
 // Updated only during a disturbance or recovery. A single vertex lookup
 // lets different distances and newly streamed detail inherit the same cut.
 export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
-  const n=512,data=new Uint8Array(n*n*4),active=new Uint32Array(n*n),listed=new Uint8Array(n*n);
-  const growth=new Uint8Array(n*n);
+  const n=(w.cols||513)-1,rows=(w.rows||513)-1
+  const data=new Uint8Array(n*rows*4),active=[],listed=new Uint8Array(n*rows),edited=new Set()
+  const window=n===512?data:new Uint8Array(512*512*4)
+  let ox=0,oz=0
+  const growth=new Uint8Array(n*rows);
   for(let k=0;k<data.length;k+=4){data[k]=data[k+1]=128;data[k+2]=data[k+3]=255;}
-  const map=new T.DataTexture(data,n,n);
+  const map=new T.DataTexture(window,512,512)
+  map.wrapS=map.wrapT=T.RepeatWrapping
+  function sync(k){
+    const x=k%n,z=k/n|0
+    if(x<ox||x>=ox+512||z<oz||z>=oz+512)return
+    const m=4*((x&511)+512*(z&511))
+    for(let i=0;i<4;i++)window[m+i]=data[k*4+i]
+  }
+  function follow(p){
+    if(window===data)return
+    const x=Math.min(n-512,Math.max(0,Math.round((p.x-512)/128)*64))
+    const z=Math.min(rows-512,Math.max(0,Math.round((p.z-512)/128)*64))
+    if(ox===x&&oz===z)return
+    ox=x;oz=z;refresh()
+  }
+  function refresh(){
+    if(window!==data)for(let j=oz;j<oz+512;j++){
+      const k=4*(j*n+ox),base=(j&511)*2048,shift=(ox&511)*4
+      window.set(data.subarray(k,k+2048-shift),base+shift)
+      if(shift)window.set(data.subarray(k+2048-shift,k+2048),base)
+    }
+    map.needsUpdate=true
+  }
+  refresh()
   map.magFilter=map.minFilter=T.LinearFilter;map.needsUpdate=true;
   let count=0,elapsed=0;
   function brush(x,z,r,force,mode,dx=0,dz=0){
@@ -37,19 +67,20 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
     const whirl=mode==='whirl',wind=whirl||mode==='push';
     const bloom=mode==='bloom'||mode==='giant';
     const remove=mode==='gather'||mode==='lift'||mode==='fire'||mode==='damage'||bloom;
-    if(!wind&&!remove&&mode!=='crush'&&mode!=='throw')return;
+    if(!wind&&mode!=='wake'&&!remove&&mode!=='crush'&&mode!=='throw')return;
     const reach=Math.max(2,r),gain=Math.min(1,force);
-    for(let j=Math.max(0,Math.floor((z-reach)/2));j<=Math.min(n-1,(z+reach)/2);j++){
+    for(let j=Math.max(0,Math.floor((z-reach)/2));j<=Math.min(rows-1,(z+reach)/2);j++){
       for(let i=Math.max(0,Math.floor((x-reach)/2));i<=Math.min(n-1,(x+reach)/2);i++){
         const a=i*2+1,b=j*2+1,u=a-x,v=b-z,d=Math.sqrt(u*u+v*v),k=j*n+i,m=4*k;
         const weight=saturate((1-d/reach)*2.15)*gain;
         if(weight<.02)continue;
+        if(mode!=='wake')edited.add(k);
         if(bloom){
           data[m+2]=data[m+3]=255;
-          growth[k]=Math.max(growth[k],mode==='giant'?2:1);
+          growth[k]=Math.max(growth[k],mode==='giant'?2:1);sync(k);
           continue;
         }
-        if(wind||mode==='crush'||mode==='throw'){
+        if(wind||mode==='wake'||mode==='crush'||mode==='throw'){
           const vx=whirl?-v:(dx||dz)?dx:u,vz=whirl?u:(dx||dz)?dz:v;
           const len=126*weight/Math.max(.001,Math.sqrt(vx*vx+vz*vz));
           data[m]=Math.round(128+vx*len);data[m+1]=Math.round(128+vz*len);
@@ -66,6 +97,7 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
             }
           }
         }
+        sync(k)
       }
     }
     map.needsUpdate=true;
@@ -80,6 +112,7 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
         const d=Math.sqrt(dx*dx+dz*dz),q=Math.max(0,1-elapsed*(3.4-.019*d));
         if(d<4||q===0){listed[k]=0;active[j]=active[--count];data[m]=data[m+1]=128;}
         else{data[m]=Math.round(128+dx*q);data[m+1]=Math.round(128+dz*q);}
+        sync(k)
       }
       map.needsUpdate=true;
     }
@@ -89,7 +122,7 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
   }
   function save(){
     const changes=[];
-    for(let i=0;i<growth.length;i++){
+    for(const i of edited){
       const k=i*4;
       if(data[k+2]!==255||data[k+3]!==255||growth[i])
         changes.push(i,data[k+2]+256*data[k+3]+65536*growth[i]);
@@ -97,21 +130,21 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
     return changes;
   }
   function restore(changes=[]){
-    count=0;growth.fill(0);listed.fill(0);
+    count=0;edited.clear();growth.fill(0);listed.fill(0);
     for(let k=0;k<data.length;k+=4){data[k]=data[k+1]=128;data[k+2]=data[k+3]=255;}
     for(let i=0;i<changes.length;i+=2){
       const index=changes[i],val=changes[i+1];
       if(!Number.isInteger(index)||index<0||index>=growth.length||!Number.isInteger(val)||val<0||val>196607)continue;
-      data[4*index+2]=val&255;data[4*index+3]=(val>>8)&255;growth[index]=val>>16;
+      data[4*index+2]=val&255;data[4*index+3]=(val>>8)&255;growth[index]=val>>16;edited.add(index);
     }
-    map.needsUpdate=true;
+    refresh();
   }
-  return {map,brush,step,save,restore,growth};
+  return {map,follow,brush,step,save,restore,growth,wave:uniform(new T.Vector4(0,0,-20,0)),remaining:k=>data[4*k+3]};
 }
 
-const blooms=[0xff5539,0xff9d53,0xffdc44,0xfff2de,0xb4a4ff,0xff7690];
+const blooms=[0xff354a,0xff6344,0xffbd26,0xfff1c1,0xa1afff,0xfb6ba7];
 function flowerColor(x,z){
-  const phase=Math.sin(x*.068+z*.131)+Math.cos(.17*x-.049*z)+.36*Math.sin(z*.47+x*.24);
+  const phase=Math.sin(x*.104+z*.143)+Math.cos(.18*x-.061*z)+.32*Math.sin(z*.43+x*.12);
   return blooms[Math.max(0,Math.min(5,Math.floor(3+phase*1.38)))];
 }
 
@@ -152,7 +185,7 @@ function plant(T,flower,lod){
         faces.push(k,k+1,k+2,k+1,k+2,k+3);
       }
     }
-    const n=[8,5,4][lod],radius=[.207,.333,1.35][lod];
+    const n=[8,5,4][lod],radius=[.186,.287,.57][lod];
     const petal=(a,r,y,shade,t=1)=>pt(.065+r*Math.cos(a)*radius,h+radius*(y+.43*r*Math.sin(a)),
       .014+r*Math.sin(a)*radius,shade,t,1-t);
     const heart=petal(0,0,.24,1,0);
@@ -182,26 +215,36 @@ function surface(T,time,roots,flower,lo,hi){
   const root=attribute('plantRoot','vec4'),bed=attribute('plantBed','vec4'),ink=attribute('ink','vec3');
   const p=attribute('position','vec3'),xz=root.xz;
   const dist=root.xyz.sub(cameraPosition).length();
-  const fade=smoothstep(hi*.74,hi,dist).oneMinus().mul(lo?smoothstep(lo*.56,lo,dist):1);
+  const fade=smoothstep(hi*.74,hi,dist).oneMinus().mul(lo?smoothstep(lo*.56,lo,dist):smoothstep(.64,1.71,xz.sub(cameraPosition.xz).length()));
   const effect=texture(roots.map,xz.div(1024)).level(0);
   const lean=effect.xy.mul(255).sub(128).div(126);
   const wave=sin(xz.x.mul(.26).add(xz.y.mul(.146)).sub(time.mul(1.48))
     .add(sin(xz.y.mul(.35).add(xz.x.mul(.12)).sub(time.mul(.64)))));
-  const gust=wave.mul(.15).add(.20);
+  const curl=sin(xz.y.mul(1.02).sub(time.mul(2.43)).add(xz.x.mul(.47)).add(wave));
+  const crest=smoothstep(.31,1,wave.add(curl.mul(.19)));
+  // A radial compression wave follows a traveller crossing a bed or a
+  // life spell. Both LODs agree on world phase and arrival time.
+  const offset=xz.sub(roots.wave.xy),range=offset.length()
+  const age=time.sub(roots.wave.z).max(0)
+  const pulse=smoothstep(0,2.85,range.sub(age.mul(8.6)).abs()).oneMinus()
+    .mul(smoothstep(0,2.5,age).oneMinus()).mul(roots.wave.w)
+  const gust=wave.mul(.14).add(.17).add(crest.mul(.25)).add(curl.mul(.047));
   const rot=vec2(p.x.mul(bed.x).sub(p.z.mul(bed.y)),p.x.mul(bed.y).add(p.z.mul(bed.x)));
-  const bend=lean.add(vec2(gust,gust.mul(.47))).mul(p.y.mul(p.y)).mul(flower?.54:1);
+  const bend=lean.add(offset.div(range.max(1)).mul(pulse).mul(.67)).add(vec2(gust,gust.mul(.38).add(curl.mul(.13)))).mul(p.y.mul(p.y)).mul(flower?.54:1);
   const drop=lean.dot(lean).mul(.72).oneMinus();
   const bloom=flower?mix(1,effect.w,ink.y.add(ink.z)):1;
   const height=root.w.mul(fade).mul(effect.z).mul(bloom);
   const side=rot.add(bend);
   m.positionNode=root.xyz.add(vec3(side.x,p.y.mul(drop),side.y).mul(height));
-  const pigment=mix(vec3(.067,.369,.052),vec3(.53,.406,.087),bed.z);
-  let tint=pigment.mul(ink.x).mul(bed.w).mul(wave.mul(.183).add(1.04));
+  const pigment=mix(vec3(.029,.255,.129),vec3(.46,.385,.10),bed.z);
+  const tip=smoothstep(.31,1.03,p.y);
+  const straw=mix(pigment.mul(vec3(.56,.67,.95)),pigment.add(vec3(.079,.11,.018)),tip);
+  let tint=straw.mul(ink.x).mul(bed.w).mul(wave.mul(.12).add(.96)).add(vec3(.18,.155,.045).mul(crest.mul(tip)));
   if(flower){
-    tint=mix(tint,attribute('petal','vec3').mul(ink.x),ink.y);
+    tint=mix(tint,attribute('petal','vec3').mul(ink.x).mul(1.49),ink.y);
     tint=mix(tint,vec3(.44,.143,.021),ink.z);
   }
-  m.colorNode=varying(tint);
+  m.colorNode=varying(tint.add(vec3(.28,.19,.05).mul(tip).mul(pulse)));
   m.normalNode=normalViewGeometry;
   return m;
 }
@@ -229,17 +272,18 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
   function sample(i,j){
     const key=((i%n+n)%n)+n*((j%n+n)%n),seed=flower?79:37;
     const x=(i+.08+.84*hash(i,j,seed))*spacing,z=(j+.08+.84*hash(i,j,seed+1))*spacing;
-    const y=x<1||z<1||x>1023||z>1023?-1:w.height(x,z);
+    const y=x<1||z<1||x>=w.size-1||z>=w.depth-1?-1:w.height(x,z);
     const dry=grassTint(x,z),r=hash(i,j,seed+3);
-    const growth=roots.growth[(x>>1)+512*(z>>1)];
-    let size=.69+.49*r-.18*dry;
-    if(y<.27||w.clearAt(x,z)||y>103||Math.abs(w.height(x+1,z)-y)>.83)size=0;
+    const growth=roots.growth[(x>>1)+(w.cols-1)*(z>>1)];
+    let size=.71+.46*r-.16*dry;
+    if(!flower)size*=.76+.10*pollen(x,z);
+    if(y<.27||w.clearAt(x,z)||y>103||Math.abs(w.height(x+1,z)-y)>.83||Math.abs(w.height(x,z+1)-y)>.83)size=0;
     if(!growth&&w.biome==='dunes')size*=y<4&&r<.55?.38:0;
     if(!growth&&w.biome==='snow')size*=y<26&&r<.27?.47:0;
     if(flower){
-      if(!growth&&hash(i,j,99)>pollen(x,z)*(index===2?.95:.75))size=0;
+      if(!growth&&hash(i,j,99)>pollen(x,z)*(index===2?.70:1.14))size=0;
       if(!growth&&(w.biome==='dunes'||w.biome==='snow'))size=0;
-      size*=growth===2?1.84:1.23;
+      size*=growth===2?1.84:1.09;
     }
     let k=slots[key];
     if(!size){
@@ -298,7 +342,7 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
 }
 
 export function createMeadow(T,scene,world){
-  let bursts=0;
+  let bursts=0,trail=0,lastChime=-1;
   function emit(x,y,z,color,count){if(bursts++<2)world.petals?.(x,y,z,color,count);}
   const roots=createRoots(T,world,emit),time=uniform(0),trees=createTrees(T,scene,world,time,emit);
   const layers=[];
@@ -307,15 +351,34 @@ export function createMeadow(T,scene,world){
   add(false,0,thin?52:92,thin?.78:.41,0,16);
   add(false,1,thin?60:108,thin?1.96:1.1,16,52);
   if(!thin)add(false,2,96,3.6,52,156);
-  add(true,0,40,1.21,0,19);
-  add(true,1,68,2.15,19,62);
-  if(!thin)add(true,2,116,9,62,490);
+  add(true,0,60,.72,0,19);
+  add(true,1,86,1.55,19,62);
+  if(!thin)add(true,2,144,7.4,62,490);
   if(world.biome==='prairie')layers.push(sunflowers(T,scene,world,time,roots));
   const counts={get trees(){return trees.count;},plants:layers.length};
   return {
     counts,
     step(dt,t,p,f){
-      time.value=t;roots.step(dt,f);
+      time.value=t;roots.follow(p);roots.step(dt,f);
+      const speed=Math.hypot(p.vx||0,p.vz||0);
+      if(speed>1.2&&p.y-world.height(p.x,p.z)<2.8&&!p.swimming){
+        trail+=speed*dt;
+        if(trail>.68){
+          trail%=.68;
+          roots.brush(p.x,p.z,3.8,.83,'wake');
+          const x=p.x+p.vx/speed,z=p.z+p.vz/speed,y=world.height(x,z);
+          const k=(x>>1)+(world.cols-1)*(z>>1);
+          const density=roots.growth[k]?1:thin?0:pollen(x,z);
+          if(y>.36&&density>.24&&!world.clearAt(x,z)&&roots.remaining(k)>80){
+            const ink=flowerColor(x,z)
+            world.drift?.(x,y+.86,z,ink,Math.ceil(density*10),p.vx,p.vz)
+            if(density>.52&&t>lastChime+.39){
+              lastChime=t;world.chime?.(blooms.indexOf(ink))
+              if(t-roots.wave.value.z>1.17)roots.wave.value.set(x,z,t,.83)
+            }
+          }
+        }
+      }
       for(const ring of layers)ring.step(p);
       trees.step(dt,t,p,f);
       bursts=0;
@@ -325,14 +388,16 @@ export function createMeadow(T,scene,world){
       trees.damage(x,y,z,radius,force);
     },
     bloom(x,z,radius,giant=false){
+      roots.wave.value.set(x,z,time.value,1)
       roots.brush(x,z,radius,1,giant?'giant':'bloom');
       for(const ring of layers)ring.refresh?.(x,z,radius+2);
       trees.bloom(x,z,radius,giant);
     },
-    save(){return {biome:world.biome,roots:roots.save(),trees:trees.save()};},
+    save(){return {biome:world.biome,cols:world.cols,roots:roots.save(),trees:trees.save()};},
     restore(state){
+      roots.wave.value.w=0
       const data=state?.biome===world.biome?state:null;
-      roots.restore(data?.roots);trees.restore(data?.trees);
+      roots.restore(data&&!data.cols?expandPairs(data.roots,512,world.cols-1):data?.roots);trees.restore(data?.trees);
       for(const ring of layers)ring.refresh?.();
     },
     dispose(){

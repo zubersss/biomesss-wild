@@ -3,13 +3,13 @@
 // On landing we debit and credit exactly the same volume in one update.
 // A save or an overwritten airborne grain cannot strand missing soil.
 export const PARCELS=512;
-const N=513,HEIGHT_STEP=4096;
-const neighbours=[-1,1,-N,N];
+const HEIGHT_STEP=4096;
 export function createSettling(world,capacity,stats){
+  const N=world.cols||513,rows=world.rows||513,neighbours=[-1,1,-N,N];
   const snow=world.biome==='snow';
   const material=snow?1:world.biome==='dunes'?0:-1;
   const h=world.heights,base=world.base;
-  if(material<0||h?.length!==N*N||base?.length!==N*N)return null;
+  if(material<0||h?.length!==N*rows||base?.length!==N*rows)return null;
   const shift=Math.max(0,Math.ceil(Math.log2(capacity/PARCELS)));
   const stride=1<<shift,slots=Math.ceil(capacity/stride);
   const seen=new Uint32Array(slots);
@@ -19,7 +19,7 @@ export function createSettling(world,capacity,stats){
   const slope=snow?1.81:1.24;
   function allowed(i){
     const x=i%N,z=Math.floor(i/N);
-    return x>0&&x<N-1&&z>0&&z<N-1&&h[i]>.07&&!world.clearAt?.(2*x,2*z);
+    return x>0&&x<N-1&&z>0&&z<rows-1&&h[i]>.07&&!world.clearAt?.(2*x,2*z);
   }
   function move(from,to,units){
     if(!units||from===to||!allowed(to))return 0;
@@ -33,7 +33,7 @@ export function createSettling(world,capacity,stats){
     // Crossing a float32 exponent boundary can lose a low bit. Skip such
     // a transfer rather than rounding a pile up a little on each sample.
     if(h[from]-a!==rise||b-h[to]!==rise)return 0;
-    h[from]=a;h[to]=b;
+    h[from]=a;h[to]=b;world.mark?.(from);world.mark?.(to);
     return q;
   }
   function commit(records){
