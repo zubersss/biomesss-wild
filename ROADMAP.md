@@ -48,3 +48,7 @@ Use the same camera at spawn, in the flower beds, at the North fork and in front
 2. Improve the water solver where steep slopes meet the 2 m grid. Test narrow channels, shore ice, boundaries and repeated large storms. Add a budget for connected basins before expanding the active sample cap.
 3. Refine the transitions between flower geometry and distant pigment. Steep banks and high flight still expose the coarse mesh. Test the optional antialiasing mode against sustained device speed.
 4. Add persistent herd ranges, stable identities, scene-specific village work and longer behavioural arcs. Capture hand, boot and wing motion from several angles before increasing mesh density.
+
+## Regional art pass
+
+The first small-screen comparison showed the same green-and-red field across much of Jungle, bare flat sand around the Dunes start and dark undifferentiated pine cones in Snow. Jungle now uses a taller canopy, vines, darker grass, scattered pink and gold blooms and denser air. Dunes uses wind ripples, scrub colonies and low drifting dust. Snow uses layered snow shelves on the firs, cooler reflected light and a local flurry that reacts to wind. The village plan is shared across all four biomes, so landmarks, houses and resident routines still need more regional variation.

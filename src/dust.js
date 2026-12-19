@@ -15,17 +15,25 @@ export function createDust(T,scene,w){
  const mesh=new T.InstancedMesh(new T.PlaneGeometry(),mat,n)
  mesh.frustumCulled=false;mesh.visible=false;scene.add(mesh)
  const body=new T.Object3D(),pool=Array.from({length:n},()=>({age:0,end:0}))
- let cursor=0,budget=16
+ let cursor=0,budget=16,wind=0
  w.dust=(x,y,z,power)=>{
   const q=Math.max(.08,Math.min(1,power))
   for(let k=0;k<2+q*6&&budget>0;k++,budget--){
    const p=pool[cursor++%n],angle=6.28*rng(),s=(2+6*q)*rng()
-   p.x=x;p.y=y+.36;p.z=z;p.age=0;p.end=1.5+rng()*2.5
+   p.drifting=false;p.x=x;p.y=y+.36;p.z=z;p.age=0;p.end=1.5+rng()*2.5
    p.dx=Math.cos(angle)*s;p.dy=q*(2+3*rng());p.dz=Math.sin(angle)*s;p.r=.5+q*(2+5*rng());p.angle=angle
   }
  }
  return (dt,camera,f)=>{
   budget=16;let i=0
+  if(w.biome==='dunes'&&(wind-=dt)<0){
+   wind=.16+rng()*.28
+   const x=camera.position.x+rng()*49-35,z=camera.position.z+rng()*54-27,y=w.height(x,z)
+   if(y>0&&Math.abs(camera.position.y-y)<17){
+    const b=pool[cursor++%n]
+    Object.assign(b,{x,y:y+.27,z,dx:11,dy:.49,dz:3.2,age:0,end:2+rng()*3,r:1.52+rng()*1.7,angle:0,drifting:true})
+   }
+  }
   for(const p of pool){
    if(p.age>=p.end)continue
    p.age+=dt
@@ -33,8 +41,9 @@ export function createDust(T,scene,w){
    if(f.mode==='whirl'&&d<f.radius){p.dx-=dz*dt*4;p.dz+=dx*dt*4;p.dy+=dt*4}
    p.x+=(p.dx+1.6)*dt;p.dy-=dt*1.55;p.y=Math.max(w.height(p.x,p.z)+.14,p.y+dt*p.dy);p.z+=p.dz*dt
    p.dx*=1-dt*1.5;p.dz*=1-dt*1.5
-   body.position.set(p.x,p.y,p.z);body.quaternion.copy(camera.quaternion);body.rotateZ(p.angle+u*.55)
+   body.position.set(p.x,p.y,p.z);body.quaternion.copy(camera.quaternion);body.rotateZ(p.drifting?.04:p.angle+u*.55)
    body.scale.setScalar(p.r*(.38+.86*Math.sin(Math.PI*u))*Math.min(1,(1-u)*3))
+   if(p.drifting){body.scale.x*=2.73;body.scale.y*=.31}
    body.updateMatrix();mesh.setMatrixAt(i++,body.matrix)
   }
   mesh.count=i;mesh.visible=i>0;if(i)mesh.instanceMatrix.needsUpdate=true

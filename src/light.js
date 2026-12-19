@@ -111,6 +111,9 @@ export function createLight(scene,w,renderer,shadows,packs){
  flood.colorNode=mix(pool,ice,mask)
  const updateWater=runoff(T,scene,w,flood)
  const states=[
+ w.biome==='snow'?[0x3f70a4,0xf7ddec,0xf0faff,0xffce98,0xffd597,0xc7dfff,2.73,1.78,.32]:
+ w.biome==='dunes'?[0x247bb4,0xffc684,0xffe3b8,0xffaf53,0xffcc88,0xdac7ed,3.63,1.68,.52]:
+ w.biome==='jungle'?[0x276786,0xc6eee1,0xffefcc,0xffcf76,0xffe09d,0xa5d8cc,3.49,1.31,.66]:
  [0x176ac4,0xffdda3,0xfff4df,0xffcf7a,0xffdf9c,0xbadfff,3.25,1.63,.44],
  [0x453b88,0xff9562,0xffb582,0xff7b39,0xff9050,0xc6bbed,2.34,1.1,.17],
  [0x101937,0x425580,0x7086af,0x97c9f7,0x91b4ee,0x91a6da,.69,.63,.55]
@@ -130,7 +133,7 @@ export function createLight(scene,w,renderer,shadows,packs){
   sun.target.position.set(Math.round(p.x),w.height(p.x,p.z),Math.round(p.z)-14)
   sun.position.copy(sun.target.position).addScaledVector(v,105)
   sky.position.copy(camera.position)
-  scene.fog.color.copy(horizon.value).lerp(skyColor.value,.52);scene.fog.density=.00275-.00154*Math.min(1,Math.max(0,(p.y-w.height(p.x,p.z))/295))+fog.value*.01
+  scene.fog.color.copy(horizon.value).lerp(skyColor.value,.52);scene.fog.density=.00275-.00154*Math.min(1,Math.max(0,(p.y-w.height(p.x,p.z))/295))+fog.value*.01+(w.biome==='jungle'?.0018:w.biome==='snow'?.001:0)
   orb.position.copy(power);orb.intensity=power.intensity;orb.distance=power.distance;lamp.value.copy(orb.position);watts.value=orb.intensity
   land(p,time);updateWater()
  }}

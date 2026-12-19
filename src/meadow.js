@@ -210,7 +210,7 @@ function plant(T,flower,lod){
   return mesh;
 }
 
-function surface(T,time,roots,flower,lo,hi){
+function surface(T,time,roots,flower,lo,hi,biome){
   const m=new T.MeshLambertNodeMaterial({side:T.DoubleSide});
   const root=attribute('plantRoot','vec4'),bed=attribute('plantBed','vec4'),ink=attribute('ink','vec3');
   const p=attribute('position','vec3'),xz=root.xz;
@@ -236,7 +236,10 @@ function surface(T,time,roots,flower,lo,hi){
   const height=root.w.mul(fade).mul(effect.z).mul(bloom);
   const side=rot.add(bend);
   m.positionNode=root.xyz.add(vec3(side.x,p.y.mul(drop),side.y).mul(height));
-  const pigment=mix(vec3(.029,.255,.129),vec3(.46,.385,.10),bed.z);
+  const pigment=biome==='dunes'?mix(vec3(.215,.097,.037),vec3(.46,.35,.09),bed.z):
+    biome==='snow'?mix(vec3(.23,.28,.37),vec3(.68,.52,.31),bed.z):
+    biome==='jungle'?mix(vec3(.01,.135,.095),vec3(.07,.32,.11),bed.z):
+    mix(vec3(.029,.255,.129),vec3(.46,.385,.10),bed.z);
   const tip=smoothstep(.31,1.03,p.y);
   const straw=mix(pigment.mul(vec3(.56,.67,.95)),pigment.add(vec3(.079,.11,.018)),tip);
   let tint=straw.mul(ink.x).mul(bed.w).mul(wave.mul(.12).add(.96)).add(vec3(.18,.155,.045).mul(crest.mul(tip)));
@@ -253,7 +256,7 @@ function surface(T,time,roots,flower,lo,hi){
 // width. Only the entering strips are sampled on a move. The entire square
 // fades within the covered radius, so a replaced slot is already invisible.
 function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
-  const g=plant(T,flower,index),m=surface(T,time,roots,flower,lo,hi);
+  const g=plant(T,flower,index),m=surface(T,time,roots,flower,lo,hi,w.biome);
   const attr=(name,size)=>{
     const a=new T.InstancedBufferAttribute(new Float32Array(n*n*size),size);
     g.setAttribute(name,a);a.setUsage(T.DynamicDrawUsage);return a;
@@ -278,10 +281,14 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
     let size=.71+.46*r-.16*dry;
     if(!flower)size*=.76+.10*pollen(x,z);
     if(y<.27||w.clearAt(x,z)||y>103||Math.abs(w.height(x+1,z)-y)>.83||Math.abs(w.height(x,z+1)-y)>.83)size=0;
-    if(!growth&&w.biome==='dunes')size*=y<4&&r<.55?.38:0;
+    if(!growth&&w.biome==='dunes'){
+      const colony=pollen(x,z)
+      size*=y<4&&r<.55?.46:colony>.46&&r>.31?.42+.47*colony:0
+    }
+    if(w.biome==='jungle'&&!flower)size*=1.24;
     if(!growth&&w.biome==='snow')size*=y<26&&r<.27?.47:0;
     if(flower){
-      if(!growth&&hash(i,j,99)>pollen(x,z)*(index===2?.70:1.14))size=0;
+      if(!growth&&hash(i,j,99)>pollen(x,z)*(w.biome==='jungle'?.29:index===2?.70:1.14))size=0;
       if(!growth&&(w.biome==='dunes'||w.biome==='snow'))size=0;
       size*=growth===2?1.84:1.09;
     }
@@ -299,7 +306,7 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
     }
     if(k<0){k=g.instanceCount++;slots[key]=k;owner[k]=key;}
     if(flower){
-      tint.setHex(flowerColor(x,z));petal.setXYZ(k,tint.r,tint.g,tint.b);
+      tint.setHex(w.biome==='jungle'?(r<.15?0xffd255:0xe6276d):flowerColor(x,z));petal.setXYZ(k,tint.r,tint.g,tint.b);
     }
     const a=tau*hash(i,j,seed+2);
     root.setXYZW(k,x,y,z,size);bed.setXYZW(k,Math.cos(a),Math.sin(a),dry,.83+.31*r);

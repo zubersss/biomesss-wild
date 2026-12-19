@@ -64,8 +64,11 @@ function surface(T,biome,noise,clock){
   const sand=mix(color(0xb58450),color(0xf5dca2),patches.r.mul(.34).add(hills.r.mul(.66)));
   let ground;
   if(biome==='dunes'){
-    const beds=sin(y.mul(1.75).add(hills.r.mul(9))).mul(.115).add(.85);
-    ground=mix(sand.mul(beds),color(0xaa5531),cliff);
+    const dune=sin(p.x.mul(.51).add(p.y.mul(.29)).add(patches.g.mul(2)))
+    const ripples=sin(p.x.mul(5.3).add(p.y.mul(12.7)).add(dune.mul(4)).add(patches.r.mul(8)))
+    const near=smoothstep(8,34,positionWorld.sub(cameraPosition).length()).oneMinus()
+    const beds=sin(y.mul(1.75).add(hills.r.mul(9))).mul(.115).add(.85).add(ripples.mul(near).mul(.14));
+    ground=mix(sand.mul(beds).mul(mix(color(0xffaf82),color(0xffebce),hills.g)),color(0xaa5531),cliff);
     ground=ground.mul(field.x.mul(.085).add(field.y).add(.94));
   }else if(biome==='snow'){
     const snow=mix(color(0xbcd0df),color(0xfffaf3),hills.r);
@@ -86,7 +89,7 @@ function surface(T,biome,noise,clock){
     const hollow=sin(p.x.mul(.098).add(p.y.mul(.106))).add(sin(p.x.mul(.272).sub(p.y.mul(.126))).mul(.54));
     const ribbons=sin(p.x.mul(.185).add(p.y.mul(.25)).add(hollow.mul(1.44)).add(1.571)).mul(.53).add(hollow.mul(.25));
     const pigment=mix(color(0xe8614e),color(0xffeb97),smoothstep(-.72,.58,sin(p.x.mul(.104).add(p.y.mul(.143))).add(sin(p.x.mul(.18).sub(p.y.mul(.061)).add(1.571)))));
-    const petals=smoothstep(.27,.76,ribbons).mul(.43).mul(smoothstep(9,42,positionWorld.sub(cameraPosition).length()));
+    const petals=smoothstep(.27,.76,ribbons).mul(jungle?.13:.43).mul(smoothstep(9,42,positionWorld.sub(cameraPosition).length()));
     const turf=mix(mix(grass,pigment,petals),stone,cliff);
     const snow=smoothstep(92,133,y.add(hills.g.mul(21)));
     ground=mix(turf,color(0xdae4e1),snow.mul(cliff.oneMinus()));

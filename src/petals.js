@@ -7,7 +7,7 @@ export function createPetals(T,scene,w){
  const m=new T.MeshLambertMaterial({side:T.DoubleSide,emissive:0x431907,emissiveIntensity:.33})
  const mesh=new T.InstancedMesh(g,m,limit),o=new T.Object3D(),ink=new T.Color()
  mesh.frustumCulled=false;mesh.count=0;mesh.name='Drifting petals';scene.add(mesh)
- let seed=271
+ let seed=271,fall=0
  const random=()=>((seed=Math.imul(seed,1664525)+1013904223)>>>0)/4294967296
  function emit(x,y,z,color,n,vx=0,vz=0){
   for(let i=0;i<n&&items.length<limit;i++){
@@ -18,6 +18,18 @@ export function createPetals(T,scene,w){
  }
  w.drift=emit
  return {emit,clear(){items.length=0;mesh.count=0},step(dt,t,p,f){
+  // A loose flurry shares the petal batch and force field. Flakes are
+  // atmospheric detail, separate from the movable snow on the ground.
+  if(w.biome==='snow'){
+   fall+=dt*37
+   let n=items.length?Math.floor(fall):160
+   fall%=1
+   while(n-->0&&items.length<230){
+    const x=p.x+random()*27-15,z=p.z+random()*26-13
+    items.push({x,z,y:p.y+(items.length<160?random()*10:9+random()),vx:1,vy:-1.5,vz:.37,a:random()*6.28,
+     scale:.013+random()*.035,age:7.2,color:0xf1fdff})
+   }
+  }
   let j=0
   for(let i=items.length-1;i>=0;i--){
    const b=items[i],dx=b.x-f.x,dz=b.z-f.z,dist=Math.hypot(dx,dz,b.y-f.y)

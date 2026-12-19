@@ -49,8 +49,8 @@ function grow(T,biome,lod){
   const vertices=[],colors=[],flex=[],indices=[],uv=[],g=new T.BufferGeometry();
   const rand=random(45639),leafRand=random(875);
   const bark=new T.Color(palm?0x986434:0x674833);
-  const high=new T.Color(pine?0x417968:palm?0x9bac47:jung?0x57ae69:0x84c27d);
-  const low=new T.Color(pine?0x163e39:jung?0x0b4941:0x18594d);
+  const high=new T.Color(pine?0xd2eeff:palm?0x9bac47:jung?0x7ec251:0x84c27d);
+  const low=new T.Color(pine?0x224153:jung?0x083c3b:0x18594d);
   function pt(x,y,z,col,light=1,bend=.1,u=.0625,v=.0625){
     vertices.push(x,y,z);flex.push(bend);uv.push(u,v);
     colors.push(col.r*light,col.g*light,col.b*light);
@@ -93,7 +93,22 @@ function grow(T,biome,lod){
       }
       return;
     }
-    const n=lod===2?4:lod?6:9,ry=r*(pine?.85:palm?.24:.71);
+    if(pine){
+      // Drooping fir boughs have a separate snow shelf and a dark skirt.
+      const n=lod===2?5:lod?9:16
+      const tip=pt(x,y+r*1.14,z,high,1.12,.54)
+      for(let j=0;j<n;j++){
+        const t=tau*j/n+a,rad=r*(.78+.2*leafRand()),dx=Math.cos(t)*rad,dz=Math.sin(t)*rad
+        const h=y-r*(.18+.18*leafRand())
+        const k=pt(x+dx*.83,h+.31*r,z+dz*.83,high,.74+.35*leafRand(),.78)
+        pt(x+dx,h,z+dz,low,1.1,.97)
+        pt(x+dx*.37,h+.07*r,z+dz*.37,low,.54,.3)
+        const l=j===n-1?tip+1:k+3
+        indices.push(tip,l,k,k,l,k+1,k+1,l,l+1,k+1,l+1,k+2,k+2,l+1,l+2)
+      }
+      return
+    }
+    const n=lod===2?4:lod?6:9,ry=r*(palm?.24:.71);
     const bottom=pt(x,y-.76*ry,z,low,.78),top=pt(x,y+ry,z,high,1.09,.68);
     const rings=lod===2?1:lod?2:3;
     for(let b=0;b<rings;b++){
@@ -132,7 +147,7 @@ function grow(T,biome,lod){
   }
   const V=T.Vector3;
   const foot=new V(0,-.24,0),fork=new V(.12,palm?4.1:2.23,.09);
-  const tip=new V(.57,pine?8.7:palm?6.7:6.3,-.08);
+  const tip=new V(.57,pine?8.7:palm?6.7:jung?11:6.3,-.08);
   limb(foot,fork,.44,.24);
   limb(fork,tip,.26,.068);
   if(!lod)for(let j=0;j<5;j++){
@@ -143,7 +158,7 @@ function grow(T,biome,lod){
   for(let j=0;j<groups;j++){
     const t=j/groups,a=j*2.4;
     const p=fork.clone().lerp(tip,palm?.91:.04+.87*t);
-    const d=(palm?1.45:pine?.32:2.98)*(1-.68*t)*(.79+.4*rand());
+    const d=(palm?1.45:pine?.32:jung?3.82:2.98)*(1-.68*t)*(.79+.4*rand());
     const end=p.clone().add(new V(Math.cos(a)*d,pine?.4:palm?.16:1.3+.91*rand(),Math.sin(a)*d));
     if(lod===0){
       const bend=p.clone().lerp(end,.52);
@@ -153,6 +168,23 @@ function grow(T,biome,lod){
     const r=pine?2.38-1.64*t:palm?1.22:(1.65+.41*rand())*(1-.18*t);
     if(lod===2&&j%2)continue;
     crown(end.x,end.y,end.z,r*(lod===2?1.14:1),a);
+  }
+  if(jung&&!lod){
+    // Hooked vines hang from the canopy. Free tips carry the most wind.
+    for(let j=0;j<12;j++){
+      const a=j*2.4,x=Math.sin(a)*(1.4+j%3*.5),z=Math.cos(a)*1.86,y=7.2+2*Math.sin(j)
+      const n=4+j%5
+      let k
+      for(let i=0;i<=n;i++){
+        const u=x+.16*Math.sin(i*.83+j)
+        k=pt(u-.037,y-i*.64,z,low,1.15,i/n)
+        pt(u+.037,y-i*.64,z,low,1.24,i/n)
+        if(i)indices.push(k-2,k-1,k,k,k-1,k+1)
+      }
+      const q=pt(x,y-n*.64,z,low,1,1)
+      pt(x-.24,y-n*.64-.36,z+.1,high,.85,1);pt(x+.026,y-n*.64-.57,z+.31,high,.8,1)
+      indices.push(q,q+1,q+2)
+    }
   }
   g.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
   g.setAttribute('color',new T.Float32BufferAttribute(colors,3));
