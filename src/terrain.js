@@ -1,6 +1,7 @@
 import {attribute,cameraPosition,clamp,color,float,mix,positionWorld,sin,smoothstep,texture,uniform,varying,vec2} from 'three/tsl';
 import {grassTint} from './meadow.js';
 import {canopy} from './canopy.js';
+import {terrainBeam} from './ground-light.js';
 
 const L=64,S=L+1;
 const sat=x=>Math.min(1,Math.max(0,x));
@@ -96,7 +97,7 @@ export function ridgeSlope(h,n,rows,x,z,dx,dz){
   return Math.min(1,rise)
 }
 
-function surface(T,biome,noise,clock,sunSlope,sunMask){
+function surface(T,biome,noise,clock,sunSlope,sunMask,rough){
   const m=new T.MeshLambertNodeMaterial();
   const shaft=sunMask?varying(sunMask):float(1)
   // Filter indirect diffuse only. Sun, moon, fire and spell lights
@@ -107,7 +108,8 @@ function surface(T,biome,noise,clock,sunSlope,sunMask){
       const horizons=attribute('ridges','vec2')
       const edge=mix(horizons.x,horizons.y,sunSlope.y)
       const shadow=smoothstep(.012,.17,edge.sub(sunSlope.x))
-      super.direct({...input,lightColor:input.lightColor.mul(shadow.mul(-.81).add(1)).mul(shaft)},builder)
+      const light=input.lightColor.mul(shadow.mul(-.81).add(1)).mul(shaft)
+      super.direct({...input,lightColor:rough?light.mul(terrainBeam(input.lightDirection,loose,cliff)):light},builder)
     }
     indirect(builder){
       super.indirect(builder);
@@ -121,8 +123,11 @@ function surface(T,biome,noise,clock,sunSlope,sunMask){
   const p=positionWorld.xz,y=positionWorld.y,soil=attribute('earth','vec3');
   const field=fieldLight(biome);
   const hills=texture(noise,p.mul(1/327).add(vec2(.096,.214)));
-  const patches=texture(noise,p.mul(1/47).add(hills.rg.mul(.14)));
-  const grit=texture(noise,p.mul(vec2(.27,.41)).add(patches.rg.mul(.11)));
+  // Skew the two detail domains in different directions with elevation
+  // to keep the stone grain visible even on vertical cuts. No new taps.
+  const ledge=rough?y:float(0)
+  const patches=texture(noise,p.add(vec2(.56,-.39).mul(ledge)).mul(1/47).add(hills.rg.mul(.14)));
+  const grit=texture(noise,p.add(vec2(-.52,.74).mul(ledge)).mul(vec2(.27,.41)).add(patches.rg.mul(.11)));
   const dry=clamp(soil.x.add(patches.r.sub(.5).mul(.27)),0,1);
   const ridge=patches.g.sub(.5).mul(.21).add(grit.g.sub(.5).mul(.19));
   const pores=grit.b.sub(.5).mul(.19);
@@ -137,7 +142,9 @@ function surface(T,biome,noise,clock,sunSlope,sunMask){
   const bedding=y.mul(.52).add(hills.r.mul(8)).add(hills.g.mul(3.5)).add(patches.r.mul(2.6)).add(grit.g.mul(.27))
   const seam=sin(bedding.mul(3.3)).mul(.5).add(.5)
   const strata=sin(bedding).mul(.046).add(smoothstep(.05,.24,seam).sub(.8).mul(.086).mul(relief))
-  const stone=mix(color(0x454641),color(0xb1a993),patches.r.add(strata).add(hills.r.sub(.5).mul(.22)).clamp(0,1));
+  const layers=rough?sin(bedding.mul(.34).add(patches.g.mul(.94))).mul(.092):float(0)
+  const mineral=patches.r.add(strata).add(layers).add(hills.r.sub(.5).mul(.22)).clamp(0,1)
+  const stone=mix(color(0x454641),color(0xb1a993),mineral);
   const sand=mix(color(0xb58450),color(0xf5dca2),patches.r.mul(.34).add(hills.r.mul(.66)));
   let ground;
   if(biome==='dunes'){
@@ -145,7 +152,8 @@ function surface(T,biome,noise,clock,sunSlope,sunMask){
     const ripples=sin(p.x.mul(5.3).add(p.y.mul(12.7)).add(dune.mul(4)).add(patches.r.mul(8)))
     const near=smoothstep(8,34,positionWorld.sub(cameraPosition).length()).oneMinus()
     const beds=sin(y.mul(1.75).add(hills.r.mul(9))).mul(.115).add(.85).add(ripples.mul(near).mul(.14));
-    ground=mix(sand.mul(beds).mul(mix(color(0xffaf82),color(0xffebce),hills.g)),color(0xaa5531),cliff);
+    const sandstone=rough?mix(color(0x673c30),color(0xcf8555),mineral):color(0xaa5531)
+    ground=mix(sand.mul(beds).mul(mix(color(0xffaf82),color(0xffebce),hills.g)),sandstone,cliff);
     ground=ground.mul(field.x.mul(.085).add(field.y).add(.94));
   }else if(biome==='snow'){
     const snow=mix(color(0xbcd0df),color(0xfffaf3),hills.r);
@@ -176,6 +184,9 @@ function surface(T,biome,noise,clock,sunSlope,sunMask){
     ground=mix(turf,color(0xdae4e1),snow.mul(cliff.oneMinus()));
   }
   const shore=smoothstep(.34,2.8,y.add(patches.g.mul(.55)));
+  // Sand and snow stay at the fine end. Keep low vegetation softer
+  // than fresh earth or talus. Reuse the colour masks as cut faces move.
+  const loose=grassy?shore.mul(.52).max(cuts):cuts
   const beach=mix(color(0x9b7953),sand,smoothstep(-.55,.8,y));
   const dirt=mix(mix(color(0x533626),color(0x996537),grit.r),stone,cliff.mul(.84));
   const albedo=mix(mix(beach,ground,shore),dirt,cuts);
@@ -189,7 +200,7 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
   const far=ranges[2][0],ids=[...new Set(indices.slice(far))],remap=new Uint16Array(S*S)
   ids.forEach((v,i)=>remap[v]=i)
   const buffers=[new T.BufferAttribute(indices,1),new T.BufferAttribute(indices.slice(far).map(i=>remap[i]),1)]
-  const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope,sunMask)
+  const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope,sunMask,scene.userData.relief!==false)
   const N=world.cols||513,rows=world.rows||513,h=world.heights,packed=heights.image.data
   const tiles=(N-1)/L,deep=(rows-1)/L,all=new Map(),pool=[[],[]],stride=heights.image.width
   world.groundStep=(x,z)=>{

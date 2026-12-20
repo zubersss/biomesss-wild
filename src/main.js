@@ -58,6 +58,7 @@ async function start(){
  world.strata=strata
  scene.userData.craft=params.get('craft')!=='0'
  scene.userData.treeCull=params.get('treecull')!=='0'
+ scene.userData.relief=params.get('relief')!=='0'
  world.attach(T,scene)
  const phone=matchMedia('(pointer: coarse)').matches
  const light=createLight(scene,world,renderer,params.get('shadow')!=='0',await packs,{
@@ -149,7 +150,7 @@ async function start(){
   world.water.step(sim,field,grains.emit,meadow.scorch)
   world.step(sim,field)
   rocks.step(sim,field)
-  dust(sim,camera,field)
+  dust(sim,camera,field,g.time,g.weather)
   guardian.step(sim,g.time,p,g.guard>0,visuals.burst)
   if(p.health<=0){g.journey(512,512);g.guard=1.5;note('You fell · back in the meadow')}
   life.step(sim,g.time,p,field,g.period)

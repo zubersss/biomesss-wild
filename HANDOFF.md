@@ -12,6 +12,12 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 ## Integrated
 
+### Rock faces and impact dust
+
+- [Dunes from 300 m](https://zubersss.github.io/biomesss-wild/nightfall/?place=dunes&demo=1&alt=300) and [the same view with relief disabled](https://zubersss.github.io/biomesss-wild/nightfall/?place=dunes&demo=1&alt=300&relief=0) isolate the terrain changes. Two detail coordinates now follow height in different directions. The sandstone exposes bedding as slopes steepen. The same three noise samples feed the materials.
+- A scalar response from offline surface tracing modulates direct sun and moonlight. The existing sky, local lights, cloud shadow and shadow maps are preserved. The model assumes diffuse facets and limits grazing contrast. On six independent 3072² grids with a 320-sample horizon, the normalized response RMS errors for fine, loose and broken material fell from 0.073, 0.272 and 0.438 to 0.002, 0.066 and 0.144. These are errors against idealized rough terrain for elevation sines of at least 0.16. The extra shader arithmetic still needs phone timing.
+- Impact clouds follow the same simulated time and weather as the grain solver. A throw imparts one directional impulse and Whirl sets a rotating uplift. The 384³ velocity study supplied two calibrated impact strengths for each of four materials. The faster-wind cases may be affected by the finite domain, so the survival curves use 1.6 m/s reference wind.
+
 ### Flight and storm performance
 
 - Compare the [300 m Prairie view](https://zubersss.github.io/biomesss-wild/nightfall/?demo=1&alt=300) with the [full stand](https://zubersss.github.io/biomesss-wild/nightfall/?demo=1&alt=300&treecull=0). The renderer can now skip off-camera distant trees during high flight. It keeps nearby trees, contact shade and tree physics active. Near water, reflection cameras retain the full stand.
@@ -25,7 +31,7 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 - Bore can cross a foundation while the roof of a passage is intact. Ground edits check the bearing points, damaged walls admit the player and a moving section can strike a second building. A burst of impacts produces one directed splash per brief interval. Large terrain edits share a compact dependency mask for the normals, diffuse horizon and directional ridge samples.
 - The village still uses three instanced draws. The block batch has one packed 512 × 256 surface atlas with mips. Try `craft=0` to isolate material detail. Keep updates merge pending attribute ranges so the rotating mill cannot discard a newly summoned tower before the renderer consumes it.
 - Deer regroup, swifts rest at dusk and fish scatter around splashes. The sound graph starts on input, with three ambient noise layers and seven effect slots. The tests check audible signal levels and the pause and mute controls. Benchmarks keep sound disabled.
-- The water columns use 0.15, 1 and 4 metre depths selected from a 76-case A100 sweep. The four ripple slots integrate group velocity and dispersion as the water depth changes. The shader warms up with one degenerate triangle behind the loading curtain. The dust pool fades with the simulated mass remaining at five ages, from the four-seed 256³ study. Lightning, flying debris, impacts and currents share their physical locations with the sound system. These are reduced models for the phone.
+- The water columns use 0.15, 1 and 4 metre depths selected from a 76-case A100 sweep. The four ripple slots integrate group velocity and dispersion as the water depth changes. The shader warms up with one degenerate triangle behind the loading curtain. The dust pool fades with the simulated mass remaining at five ages, from the four-seed 384³ study. Lightning, flying debris, impacts and currents share their physical locations with the sound system. These are reduced models for the phone.
 
 ### Natural light and motion, Dec 20
 
@@ -56,6 +62,9 @@ node tools/nightfall.mjs gpu
 node tools/nightfall.mjs gl
 node tools/flight-smoke.mjs gpu
 node tools/flight-smoke.mjs gl
+node tools/relief-smoke.mjs gpu
+node tools/relief-smoke.mjs gl
+python tools/relief-reference.py --quick
 node tools/shore.mjs
 node tools/grains-smoke.mjs
 node tools/route.mjs

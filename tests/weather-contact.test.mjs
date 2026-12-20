@@ -2,7 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import * as T from 'three/webgpu'
 import {uniform} from 'three/tsl'
-import {suspended} from '../src/dust.js'
+import {suspended,createDust} from '../src/dust.js'
 import {columnFlux,waterColumn} from '../src/water-column.js'
 import {createRipples} from '../src/ripples.js'
 import {runoff,watershed} from '../src/watershed.js'
@@ -19,6 +19,68 @@ test('Suspended fines settle by material, with faster removal in rain',()=>{
  }
  assert.ok(suspended(2,'prairie',0)>suspended(2,'snow',0))
  assert.ok(suspended(2,'snow',0)>suspended(2,'dunes',0))
+})
+
+test('Impact strength interpolates the 384³ low-wind mass samples, including the four second tail',()=>{
+ for(const [biome,wet,light,hard] of [
+  ['prairie',0,.497,.4397],['dunes',0,.205,.1566],['snow',0,.3485,.3293],['jungle',1,.0586,.0437]
+ ]){
+  assert.ok(Math.abs(suspended(2,biome,wet,.42)-light)<1e-9)
+  assert.ok(Math.abs(suspended(2,biome,wet,1)-hard)<1e-9)
+  assert.ok(Math.abs(suspended(2,biome,wet,.71)-(light+hard)*.5)<1e-9)
+ }
+ assert.ok(Math.abs(suspended(4,'prairie',0,.42)-.2469)<1e-9)
+ assert.ok(Math.abs(suspended(4,'dunes',0,1)-.0526)<1e-9)
+})
+
+function plume(){
+ const w={biome:'prairie',height:()=>0},camera=new T.PerspectiveCamera(),scene=new T.Scene()
+ const prev=globalThis.document
+ let step
+ try{
+  globalThis.document={createElement:()=>({getContext:()=>({createRadialGradient:()=>({addColorStop(){}}),fillRect(){}})})}
+  step=createDust(T,scene,w)
+ }finally{
+  if(prev===undefined)delete globalThis.document
+  else globalThis.document=prev
+ }
+ const mesh=scene.children[0],a=mesh.instanceMatrix.array
+ const field={mode:'idle',strength:1,x:50,y:3,z:50,radius:10,dx:-1,dy:0,dz:0}
+ w.dust(50,3,50,1)
+ return {mesh,w,field,advance(mode,n,hz=30){
+  field.mode=mode
+  for(let i=0;i<n;i++)step(1/hz,camera,field)
+  return [a[12],a[13],a[14]]
+ }}
+}
+
+test('Gather redirects a plume once on a lateral throw, then its velocity relaxes towards the wind',()=>{
+ const toss=plume(),soft=plume()
+ toss.advance('gather',18);soft.advance('gather',18)
+ const [x]=toss.advance('throw',10),[drift]=soft.advance('drift',10)
+ assert.ok(x<drift-7)
+ const [a]=toss.advance('throw',30),[b]=toss.advance('throw',30)
+ assert.ok(a<x&&b-a>a-x&&a>22)
+ assert.ok(soft.advance('idle',60)[0]>drift)
+})
+
+test('Motion is stable across frame sizes, clears at prewarm, and respects the terrain',()=>{
+ const low=plume(),high=plume()
+ const a=low.advance('idle',40,20),b=high.advance('idle',120,60)
+ assert.ok(a.every((v,j)=>Math.abs(v-b[j])<.07))
+ low.w.height=()=>7
+ assert.ok(low.advance('crush',5)[1]>=7.13)
+ low.advance('idle',1,.1)
+ assert.equal(low.mesh.count,0);assert.equal(low.mesh.visible,false)
+})
+
+test('Whirl carries dust from positive X towards positive Z and up with the grains',()=>{
+ const vortex=plume(),idle=plume()
+ vortex.field.x-=4
+ const [,height,z]=vortex.advance('whirl',7),[,rest,still]=idle.advance('idle',7)
+ assert.ok(z>still+1&&height>rest)
+ const [,apex]=idle.advance('idle',30)
+ assert.ok(idle.advance('idle',75)[1]<apex)
 })
 
 test('Photon response remains finite and deeper beds lose red first',()=>{
