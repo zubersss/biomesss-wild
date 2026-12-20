@@ -1,5 +1,6 @@
 import {attribute, uint, uniformArray, varying, storage, instanceIndex, uniform, vec2, mix,
-  vec4, modelViewMatrix, cameraProjectionMatrix, positionGeometry} from 'three/tsl';
+  vec3, vec4, modelViewMatrix, cameraProjectionMatrix, positionGeometry, modelViewProjection,
+  Fn, If, varyingProperty} from 'three/tsl';
 import {createSettling,PARCELS} from './grain-settle.js';
 
 // Positions and remaining seconds (negative while bound), velocities and
@@ -629,6 +630,7 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
   const centerLight=uniform(new THREE.Vector4()),daylight=uniform(1);
   const torch=uniform(new THREE.Vector4()),warm=uniform(new THREE.Color(0xffa75c));
   const sun=scene.children.find(child=>child.isDirectionalLight);
+  const cull=scene.userData.grainCull!==false;
   function particleColor(pos,motion){
     const k=uint(motion.w),seed=motion.w.fract();
     const paint=mix(shade.element(k),palette.element(k),seed);
@@ -637,13 +639,28 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
     const near=q.dot(q).oneMinus().clamp(0,1);
     const facing=q.y.sub(q.x.mul(.41)).add(q.z.mul(.28)).mul(.88).sub(.37);
     const directional=facing.mul(near).add(1).clamp(.28,1.14);
-    const ambient=movement.mul(.39).add(.52).mul(daylight).mul(directional);
+    // Both switches are uniform over the entire draw. At zero field
+    // scale q=0, so the original directional factor is exactly 1-.37.
+    const facingLight=cull?centerLight.w.equal(0).select(.63,directional):directional;
+    const ambient=movement.mul(.39).add(.52).mul(daylight).mul(facingLight);
     const offset=pos.sub(torch.xyz);
     const reflected=warm.mul(torch.w.div(offset.dot(offset).add(6)).clamp(0,1.8));
-    const lit=paint.mul(reflected.add(ambient));
+    const glow=cull?torch.w.equal(0).select(vec3(0),reflected):reflected;
+    const lit=paint.mul(glow.add(ambient));
     return k.equal(7).select(paint.mul(1.62),lit);
   }
-  material.colorNode=varying(particleColor(positionGeometry,attribute('grainMotion','vec4')));
+  const motion=attribute('grainMotion','vec4');
+  // Reuse Three's projected position. The particle bank parks expired
+  // entries at y=-1e6 on both backends. Leave hardware clipping, depth
+  // and draw order unchanged, skipping only the unused vertex lighting.
+  material.colorNode=varying(cull?Fn(()=>{
+    const clip=modelViewProjection,tint=vec3(0).toVar();
+    const inFrame=clip.xy.abs().lessThanEqual(clip.w.mul(1.01)).all();
+    If(inFrame.and(positionGeometry.y.notEqual(-1e6)),()=>{
+      tint.assign(particleColor(positionGeometry,motion));
+    });
+    return tint;
+  })():particleColor(positionGeometry,motion));
   const points=new THREE.Points(geometry,material);
   points.name='Wild grains';points.frustumCulled=false;points.visible=false;points.userData.noMirror=true;scene.add(points);
   // Give a sparse sample of the *same* grains finite silhouettes up close.
@@ -668,8 +685,26 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
     const shift=axis.mul(positionGeometry.y).add(cross.mul(positionGeometry.x))
       .mul(scale).add(modelViewMatrix.mul(vec4(b.xyz,0)).xy.mul(positionGeometry.y.mul(.0025)));
     const center=modelViewMatrix.mul(vec4(a.xyz,1));
-    m.vertexNode=cameraProjectionMatrix.mul(center.add(vec4(shift,0,0)));
-    m.colorNode=varying(particleColor(a.xyz,b).mul(positionGeometry.y.mul(.24).add(1.09)));
+    const project=cameraProjectionMatrix.mul(center.add(vec4(shift,0,0)));
+    const color=particleColor(a.xyz,b).mul(positionGeometry.y.mul(.24).add(1.09));
+    if(cull){
+      // All four corners share view depth. Keep silhouettes straddling
+      // the viewport even if their centre is just outside the picture.
+      const tint=varyingProperty('vec3','grainTint');
+      m.vertexNode=Fn(()=>{
+        const clip=vec4(2,2,2,1).toVar();
+        tint.assign(vec3(0));
+        If(a.w.notEqual(0).and(center.z.lessThan(0)),()=>{
+          clip.assign(project);
+          tint.assign(color);
+        });
+        return clip;
+      })();
+      m.colorNode=tint;
+    }else{
+      m.vertexNode=project;
+      m.colorNode=varying(color);
+    }
     flakes=new THREE.Mesh(g,m);flakes.frustumCulled=false;flakes.visible=false;
     flakes.name='Near grain silhouettes';flakes.userData.noMirror=true;scene.add(flakes);
   }

@@ -1,4 +1,5 @@
 import {moveBody,rigidBed,snare} from './throw.js';
+import {beamDensity,logDensity,immersed,driftWake} from './buoyancy.js';
 import {masonry} from './masonry.js'
 
 // One static instance buffer per primitive, shared by the entire village.
@@ -133,7 +134,7 @@ function boxHit(p,x,y,z,u,v,w,limit,pad){
 }
 function part(b,level,x,y,z,w,h,d,color,load=0,ry=0,rx=0,rz=0,shape=box){
   const p={shape,level,load,color,w,h,d,
-    mass:clamp(w*h*d*(timber.has(color)?.56:2.3),.085,26),
+    mass:clamp(w*h*d*(timber.has(color)?beamDensity:2.3),.085,26),
     x:b.x+x*b.c+z*b.s,y:b.y+y,z:b.z+z*b.c-x*b.s,
     id:b.owner.counts[shape]++,state:FIXED,health:1,vx:0,vy:0,vz:0,spin:0,rest:0,bed:0,
     radius:clamp(Math.cbrt(w*h*d)*.43,.15,.72),dirty:true,held:0,flight:0,
@@ -881,8 +882,9 @@ export class Structures {
   // before emitting the strongest wave at the start of the next frame.
   submerge(p,oldY,dt,reach=0){
     const water=this.world.water,level=water?.level(p.x,p.z)??0;
-    if(this.world.height(p.x,p.z)>=level)return;
-    if(water?.frozen?.(p.x,p.z)&&oldY>=level-.15){
+    const bed=this.world.height(p.x,p.z);
+    if(bed>=level)return;
+    if(water?.frozen?.(p.x,p.z)&&oldY>=level-Math.max(.15,reach*.25)){
       const weight=clamp(Math.cbrt(p.mass??1),.6,2.4);
       if(-p.vy*weight>9&&water.splash)water.splash(p.x,p.z,3+p.radius,1,p.vx,p.vz);
       else{
@@ -892,30 +894,49 @@ export class Structures {
         return;
       }
     }
+    // React as soon as an edge gets wet. Only the centre crossing makes
+    // a wave, so a rolling edge cannot repeatedly spray the same water.
+    const height=reach||p.radius;
+    const draft=immersed(p,level-p.y,height);
+    if(!draft)return;
+    if(oldY>=level&&p.y<level&&p.vy<-3)this._wave(p,level,dt,1);
     const floating=p.wood||timber.has(p.color);
-    // Ice is tested at the lower face. Water entry uses the centre once
-    // so that a rotating broad slab cannot repeatedly generate splashes.
-    if(!floating&&p.y>=level)return;
-    const entry=oldY>=level&&p.y<level;
-    if(entry&&p.vy<-3)this._wave(p,level,dt,1);
-    const height=Math.max(.08,reach||p.radius);
-    const draft=clamp((level-p.y+height)/(2*height),0,1);
+    const density=p.wood?logDensity:floating?beamDensity:2.3;
     const flow=this.flow;
     flow.x=flow.z=0;
     water?.current?.(p.x,p.z,flow);
-    const drag=(entry?.55:1)*Math.exp(-dt*(floating?5.8:3.8));
-    const couple=floating?1:.13;
-    p.vx=p.vx*drag+flow.x*couple*(1-drag);
-    p.vz=p.vz*drag+flow.z*couple*(1-drag);
-    p.vy*=drag;p.spin*=drag;
-    // Gravity is applied before the next movement. Add buoyancy after
-    // drag so the two forces balance at 58% immersion at any frame rate.
-    if(floating){
-      p.vy+=dt*26*draft;
-      p.buoyant=1;
+    // Entry resistance depends on the volume actually plunged into the
+    // water this step. A grazing edge cannot lose half its speed in one tick.
+    let entry=0;
+    if(p.vy<-1&&oldY>level-height){
+      entry=Math.max(0,draft-immersed(p,level-oldY,height))*Math.min(.66,(-p.vy-1)*.062);
     }
-    // Floating timber can go dormant when the current and bobbing cease.
-    if(floating&&Math.abs(draft-15/26)<.10&&Math.abs(oldY-p.y)<.12*dt&&Math.hypot(flow.x,flow.z)<.09)p.support=true;
+    const drag=Math.exp(-entry-dt*draft*(floating?10:2.65));
+    const couple=floating?1:.13;
+    const dx=p.vx-flow.x*couple,dz=p.vz-flow.z*couple;
+    p.vx-=dx*(1-drag);p.vz-=dz*(1-drag);
+    if(p.wood){
+      // Water exerts less drag along the shaft than broadside. Project
+      // relative momentum onto its current axis. At rest with the current
+      // the correction vanishes, regardless of which way the log points.
+      const x=2*(p.qx*p.qy-p.qz*p.qw),z=2*(p.qy*p.qz+p.qx*p.qw);
+      const along=(x*dx+z*dz)*(1-drag)*.46;
+      p.vx+=along*x;p.vz+=along*z;
+    }
+    p.vy*=drag;p.spin*=drag;
+    // Let a compressed throw enter as one bundle before individual
+    // fragments collide. End its reduced-gravity flight shortly afterwards.
+    if(draft>=.5&&p.flight>0)p.flight=Math.min(p.flight,.12);
+    // Gravity is applied before the next movement. Add buoyancy after
+    // drag so equilibrium displacement does not depend on frame rate.
+    p.vy+=dt*15*draft/density;
+    if(floating){
+      // A grounded timber in a shallow film must not wake on every
+      // flow probe. It floats again once water can support its weight.
+      p.buoyant=Number(draft>density-.06||p.y>bed+height+.015);
+      if(Math.abs(draft-density)<.012&&Math.abs(oldY-p.y)<.06*dt&&
+        flow.x*flow.x+flow.z*flow.z<.09*.09)p.support=true;
+    }
   }
   _recount(){
     this.moving=this.captured=this.flying=this.chilled=0;
@@ -1048,7 +1069,7 @@ export class Structures {
         this.world.ripple?.(x,z,u,r);
         this.world.debrisParticles?.(x,level+.07,z,'water',Math.round(70+680*u),4+9*u);
       }
-      this.splashDelay=.1;this.splash=0;
+      this.splashDelay=.1+.07*u;this.splash=0;
     }
     // Check each stone's actual resting place, even far from its original
     // building. Comparing the old bed preserves piles on unchanged ground.
@@ -1069,14 +1090,9 @@ export class Structures {
       for(let i=0;i<this.parts.length;i++){
         const p=this.parts[i];
         if(p.state!==REST||(!changed&&!p.buoyant))continue;
-        const afloat=timber.has(p.color)&&water&&!water.frozen?.(p.x,p.z);
-        const level=afloat?water.level(p.x,p.z):0;
-        const draft=afloat?(level-p.y)/Math.max(.08,bottom(p)):0;
-        let displaced=afloat&&(draft>.32||(p.buoyant&&draft<-.04));
-        if(afloat&&p.buoyant&&water.current){
-          water.current(p.x,p.z,this.flow);
-          displaced||=Math.hypot(this.flow.x,this.flow.z)>.14;
-        }
+        const displaced=timber.has(p.color)&&water&&
+          (water.frozen?.(p.x,p.z)?p.buoyant:
+            driftWake(p,water,water.level(p.x,p.z),p.bed,bottom(p),this.flow));
         if(displaced||(changed&&Math.abs(rigidBed(this.world,p)-p.bed)>.01)){
           p.state=FREE;p.rest=0;this.moving++;
         }

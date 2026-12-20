@@ -68,8 +68,56 @@ try{
       const peak=w.heights.reduce((s,h)=>Math.max(s,h),8);
       bank.clear();
       const cleared=await bank.census();
-      bank.dispose();r.dispose();
-      return {start,end,lit,chips,moved:settled.movedM3,peak,delta,cleared:cleared.live};
+      bank.dispose();
+      // Identical streams, including a block behind the camera, one to
+      // the side, an expired block, and visible grains near the lamp.
+      const target=new THREE.RenderTarget(448,256);
+      r.setRenderTarget(target);
+      camera.aspect=448/256;camera.updateProjectionMatrix();
+      const baseline=[],mismatches=[];
+      const draws=[];
+      for(const enabled of [false,true]){
+        scene.userData.grainCull=enabled;
+        const original=Math.random;
+        let seed=359;
+        Math.random=()=>((seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296);
+        const test=await createGrains(THREE,r,scene,w,1000000);
+        Math.random=original;seed=359;
+        const q=test.stats.capacity/4;
+        const render=async i=>{
+          r.render(scene,camera);
+          const data=await r.readRenderTargetPixelsAsync(target,0,0,448,256);
+          if(!enabled){baseline[i]=data;return;}
+          let count=0;
+          for(let j=0;j<data.length;j++)if(data[j]!==baseline[i][j])count++;
+          mismatches.push(count);
+        };
+        scene.userData.orb=null;
+        test.emit(512,12,512,'sand',q,5);
+        test.emit(512,12,600,'leaf',q,2);
+        test.emit(770,12,511,'wood',q,2);
+        test.emit(512,10,513,'fire',q,4);
+        for(let step=0;step<74;step++)test.step(1/30,step/30,p,null);
+        await render(0);
+        if(test.stats.gpu){
+          const timer=[];
+          for(let j=0;j<7;j++){
+            const t=performance.now();
+            for(let k=0;k<8;k++)r.render(scene,camera);
+            await r.backend.device.queue.onSubmittedWorkDone();
+            timer.push((performance.now()-t)/8);
+          }
+          draws.push(timer.sort((a,b)=>a-b)[3]);
+          scene.getObjectByName('Wild grains').visible=false;
+          await render(1);
+        }
+        scene.userData.orb={position:new THREE.Vector3(510,12,511),intensity:38,color:new THREE.Color(0xf8c069)};
+        for(let j=0;j<6;j++)test.step(1/30,3+j/30,p,f);
+        await render(2);
+        test.dispose();
+      }
+      target.dispose();r.dispose();
+      return {start,end,lit,chips,moved:settled.movedM3,peak,delta,cleared:cleared.live,mismatches,draws};
     },forceWebGL);
     console.log(value);
     const cap=forceWebGL?12288:1000000;
@@ -85,6 +133,7 @@ try{
     assert.ok(value.moved>1&&value.peak>8);
     assert.equal(value.delta,0);
     assert.equal(value.cleared,0);
+    assert.ok(value.mismatches.every(n=>n===0),'Particle images diverged');
     assert.deepEqual(errors,[]);
   }
 }finally{await browser.close();}

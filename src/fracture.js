@@ -1,4 +1,5 @@
 import {moveBody,rigidBed,snare} from './throw.js';
+import {driftWake,logDensity} from './buoyancy.js';
 
 // Stone and timber share one rigid pool. Each material has its own
 // compact instanced draw, allocated up front and submitted only when used.
@@ -166,7 +167,7 @@ export function createFracture(T,scene,w){
     p.x=x;p.y=y;p.z=z;p.vx=vx;p.vy=vy;p.vz=vz;
     p.rx=p.rz=clamp(radius,.075,.7);p.ry=clamp(length*.5,.25,2);
     p.radius=Math.max(.12,Math.cbrt(p.rx*p.rz*p.ry));
-    p.mass=Math.max(.045,Math.PI*2*p.rx*p.rz*p.ry*.57);
+    p.mass=Math.max(.045,Math.PI*2*p.rx*p.rz*p.ry*logDensity);
     p.brightness=(charred?.21:1)*(.94+.11*Math.cos(serial*2.7));
     q.setFromUnitVectors(up,axis.set(Math.cos(a),0,Math.sin(a)));
     p.qx=q.x;p.qy=q.y;p.qz=q.z;p.qw=q.w;
@@ -399,11 +400,9 @@ export function createFracture(T,scene,w){
       driftDelay=.1;
       const water=w.water;
       if(water)for(let i=0;i<count;i++){
-        const p=parts[i];if(!p.wood||!p.asleep||water.frozen?.(p.x,p.z))continue;
-        const level=water.level(p.x,p.z);
-        if(level<=w.height(p.x,p.z)&&!p.buoyant)continue;
-        flow.x=flow.z=0;water.current?.(p.x,p.z,flow);
-        if(Math.abs(p.y-level)>p.rx*.30||Math.hypot(flow.x,flow.z)>.13){
+        const p=parts[i];if(!p.wood||!p.asleep)continue;
+        if(water.frozen?.(p.x,p.z)?p.buoyant:
+          driftWake(p,water,water.level(p.x,p.z),p.bed,supportRadius(p),flow)){
           p.asleep=p.rest=0;moving++;
         }
       }
@@ -449,7 +448,13 @@ export function createFracture(T,scene,w){
         p.wood=row[keys.length]||0;p.buoyant=0;
         for(let j=0;j<keys.length;j++)p[keys[j]]=row[j];
         if(!p.asleep)moving++;
-        else p.bed=rigidBed(w,p);
+        else{
+          p.bed=rigidBed(w,p);
+          // The persisted rows predate the water model. Reconstruct the
+          // floating state instead of changing the save format.
+          if(p.wood&&w.water&&!w.water.frozen?.(p.x,p.z)&&p.y>p.bed+supportRadius(p)+.015&&
+             w.water.level(p.x,p.z)>p.bed)p.buoyant=1;
+        }
         if(p.held)captured++;
         count++;
       }

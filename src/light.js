@@ -10,6 +10,7 @@ import {attribute,Fn,vec3,vec2,uniform,positionWorld,cameraPosition,normalize,mi
 import {createTerrain} from './terrain.js'
 import {createRipples} from './ripples.js'
 import {waterColumn} from './water-column.js'
+import {createCaustics} from './caustics.js'
 function noise(){
  const n=512, a=new Uint8Array(n*n*4)
  let seed=157
@@ -29,7 +30,7 @@ function noise(){
  t.wrapS=t.wrapT=T.RepeatWrapping;t.minFilter=T.LinearMipmapLinearFilter;t.magFilter=T.LinearFilter;t.generateMipmaps=true;t.needsUpdate=true;return t
 }
 const C=h=>new T.Color(h)
-export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=true,atmosphere=true,cloudshade=true,leaflight=true}={}){
+export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=true,atmosphere=true,cloudshade=true,leaflight=true,caustics=true,waterlight=true}={}){
  const noiseMap=noise(),heights=new T.DataTexture(new Uint8Array(513*513*4),513,513)
  // Both packed height bytes enter the decoder linearly. Let the hardware
  // interpolate them together so reflections don't step from cell to cell.
@@ -73,6 +74,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  sky.userData.noMirror=true
  // Trace reflected rays against the editable height field at increasing distances.
  const ripples=createRipples(w),column=waterColumn(T,uniform,w.biome)
+ const focus=createCaustics(T,uniform)
  w.ripple=(x,z,strength,radius)=>{
   if(ripples.impact(x,z,strength,radius))w.foley?.splash(x,z,strength,radius)
  }
@@ -103,15 +105,27 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
    })
    distance.mulAssign(1.44)
   })
-  // Air-water dielectric with a small unresolved capillary wave lobe.
-  const grazing=clamp(dot(dir,normal).add(1),0,1)
-  const fresnel=grazing.pow(5).mul(.79).add(grazing.mul(.16)).add(.021)
+  // Keep the facet direction for the mirror. Weight its brightness by
+  // the amount of sky that can escape the surrounding waves.
+  const mu=dot(dir,normal).negate().clamp().toVar(),grazing=mu.oneMinus()
+  const c=focus.reflection
+  const fresnel=waterlight?
+   grazing.mul(grazing).div(c.x.add(mu.mul(c.y.add(mu.mul(c.z.add(mu.mul(c.w))))))).add(.02037319):
+   grazing.pow(5).mul(.79).add(grazing.mul(.16)).add(.021)
   const toLamp=lamp.sub(pos), shine=dot(ray,normalize(toLamp)).max(0).pow(128).mul(watts).div(toLamp.dot(toLamp).add(2))
-  const shift=sunDir.xz.div(sunDir.y.max(.28)).mul(depth.min(3.5)).mul(.48)
-  const focus=fft(travel.add(shift).div(11)).w
-  const bright=focus.mul(focus.mul(1.15).add(1.85)).clamp(.28,2.85)
   const bed=mix(column.near,column.mid,smoothstep(.15,1,depth))
-  const shallows=bed.mul(mix(1,bright,fade.mul(.55).mul(beam).mul(day)))
+  const bright=float(1).toVar()
+  // A thrown block and its wake refract the pattern in the same
+  // coordinates as the surface waves. Skip buried and distant caustics.
+  const strength=fade.mul(smoothstep(.02,.28,depth))
+  If(depth.lessThan(4).and(strength.greaterThan(0)).and(focus.gain.x.greaterThan(.0001)),()=>{
+   const shift=focus.shift.xy.add(wave.xy.mul(focus.shift.z)).mul(depth)
+   const contrast=fft(travel.add(shift).div(14)).w.sub(.5)
+   const c=focus.gain
+   const curve=c.x.add(depth.mul(c.y.add(depth.mul(c.z.add(depth.mul(c.w))))))
+   bright.addAssign(contrast.mul(curve).mul(strength).max(-.86))
+  })
+  const shallows=bed.mul(bright)
   const deep=mix(shallows,column.deep,smoothstep(1,4,depth))
   const alignment=dot(ray,sunDir).clamp(0,1)
   const glint=atmosphereLight?atmosphereLight.glint(alignment,fog):alignment.pow(164).mul(1.8)
@@ -181,6 +195,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
   // and the measured cooler sky. The ground returns a soft earth bounce.
   sun.color.setRGB(1,e[1]/e[0],e[2]/e[0]).lerp(moon,n)
   column.update(v.y,fog.value,sun.color,n)
+  focus.update(v,fog.value,caustics?e[7]:0,n)
   ambient.color.setRGB(.36+.64*e[3]/e[5],.36+.64*e[4]/e[5],1).lerp(starlight,n).lerp(overcast,fog.value*.58)
   ambient.groundColor.setRGB(.31-.18*n,.267-.113*n,.185+.035*n)
   ambient.intensity=(fill+.16*n)*diffuse.value+key*scattered*v.y

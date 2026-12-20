@@ -12,6 +12,15 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 ## Integrated
 
+### Driftwood and light in the shallows
+
+- [Driftwood](https://zubersss.github.io/biomesss-wild/nightfall/?driftwood=1) drops four logs into the lake. Watch them settle, hold Gather, then flick to throw. This practice scene ignores existing progress and cannot overwrite it. The ordinary shore and other starting views stay separate.
+- Water entry uses displaced volume. For split logs this is a circular segment integrated down the tilted shaft. For beams it is the submerged fraction of a rotated box. Irregular slabs use an ellipsoid approximation. Entry drag builds with immersion, logs catch more current broadside than end-on and a released cluster has a short window to penetrate before the pieces collide. Saved floating logs recover their buoyancy without a new save format.
+- The original focus pattern was poorly aligned with wave slopes. The new scalar pattern comes from projecting sunlight through each of the 32 wave frames. The A100 sweep tested 560 cases with seven sun elevations and ten depths. At one metre the mean correlation to the numerical reference across 112 held-out cases went from −0.189 to 0.968 at matching coordinates. A further 240 cases checked the time between frames. These are optical model comparisons. The shape still represents a reference bed at one metre, with a depth-dependent contrast and refracted displacement.
+- The shader samples the same 14 m wave field for normals and focused light. Surface impulses distort it. It fades under storm cover, at night, below four metres and during high flight. The build substitutes the new scalar for the old alpha channel inside the existing texture. The mirror term estimates how much sky is visible after one or two wave contacts. It uses weather-dependent coefficients from periodic height surfaces reconstructed from the packed normals. The detailed study ran offline.
+- Compare [the daytime bank](https://zubersss.github.io/biomesss-wild/nightfall/?shore=1) against [no light focusing](https://zubersss.github.io/biomesss-wild/nightfall/?shore=1&caustics=0) or [the old sky weighting](https://zubersss.github.io/biomesss-wild/nightfall/?shore=1&waterlight=0). The reflection render target is still controlled by `mirror=0`.
+- `graincull=1` is an experiment. It skips shading expired and off-camera grains without trimming the simulation. The mixed test rendered identical pixels on both backends, including near silhouettes on WebGPU. In two desktop GPU runs this did not improve median time, so it is off by default.
+
 ### Storm, shelter and wet ground
 
 - [After rain in the Dunes](https://zubersss.github.io/biomesss-wild/nightfall/?place=dunes&afterrain=1) starts with wet ground that dries during play. [Disable the film](https://zubersss.github.io/biomesss-wild/nightfall/?place=dunes&afterrain=1&wetground=0) to compare the same ground. Both are unsaved practice views. In ordinary play, cast Storm. Water and Quench continue to affect a local patch through runoff, and Mist leaves the soil dry.
@@ -81,6 +90,12 @@ python tools/wet-reference.py --quick
 python tools/wet-reference.py --quick --holdout
 python tools/relief-reference.py --quick
 node tools/shore.mjs
+node tools/shore.mjs driftwood
+node tools/refraction-smoke.mjs gl
+node tools/refraction-smoke.mjs gpu
+node tools/refraction-smoke.mjs gl waterlight
+node tools/refraction-smoke.mjs gpu waterlight
+python tools/caustic-reference.py --quick
 node tools/grains-smoke.mjs
 node tools/route.mjs
 node tools/route.mjs million

@@ -63,6 +63,8 @@ Run `npm ci`, `npm run build` and `npm test`. For the new browser checks install
 
 The included compressed assets are enough to build. To reproduce them from the [original Biomesss revision](https://github.com/zubersss/biomesss/tree/69ff6e8d941d56e8a92328605e76dbd1223a944d), run `node tools/import-weather.mjs ../original` with that checkout present. The script copies `site/assets/aaa/waterpack_v1.bin.gz` and extracts the sculpt, detail and weather channels of `site/assets/clouds/cloudpack_v4.bin.gz`. The mobile icons and layout in `src/power-pad.js` and `src/game.css` were adapted from its `src/ui/touch.js` and `site/index.html`.
 
+To regenerate the precomputed wave focus, run `python tools/caustic-reference.py --bake assets/wave-focus.gz` with NumPy installed after importing the weather data. The build inserts this channel into the existing water texture. [Nightfall's handoff](HANDOFF.md) lists the optical checks and interactive water tests.
+
 Three.js is distributed under its MIT license. See [three-license.txt](https://zubersss.github.io/biomesss-wild/nightfall/three-license.txt).
 
 ## Streaming experiment
