@@ -14,6 +14,10 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 ### Natural light and motion, Dec 20
 
+- [Prairie](https://zubersss.github.io/biomesss-wild/nightfall/?demo=1&sky=0) and [constant leaf response](https://zubersss.github.io/biomesss-wild/nightfall/?demo=1&sky=0&leaflight=0) compare the same start. `src/leaf-transport.js` uses 9 angles from a 19-angle, 8-density A100 study of green grass, dry blades, broad leaves and needles. The shader uses the scattered fraction after subtracting direct gaps. The grove shadow opacity includes transmitted light. `tools/leaf-study.py` reproduces this subset independently. These are idealized plant optics.
+- The three independent CUDA convergence tests used 65,536, 262,144 and 524,288 grains for 3, 4 and 6 seconds respectively. All three favored keeping the production update. In the first comparison at 30 Hz the centered trial increased mean absolute impact time error from 12.85 to 16.70 ms. The test uses mathematical slopes rather than full game terrain.
+- Ground return measurements are available separately for living, wet, sandy, snowy, charred and freshly exposed soil. These use paired samples for each canopy and view bin. They are pending visual checks on material transitions. A separate impact study divides a timestep at the estimated collision. Check landing, final position, rebound and settling together before applying a change.
+
 - [Daylight shore](https://zubersss.github.io/biomesss-wild/nightfall/?shore=1&sky=0) and [sunset](https://zubersss.github.io/biomesss-wild/nightfall/?shore=1&sky=1) use the same practice camera. Use `cloudshade=0` to isolate the cost of the projected clouds and `mirror=0` for the lightweight water view. The ground reads one sample each of the sky front and cloud body per vertex. Its shadow is an approximation at 811 m, with diffuse light preserved.
 - `src/daylight.js` holds ten atmospheric integrations and eight rows of cloud transmission selected from a 22-angle, 20-depth A100 sweep. The latter used two seeds, 4,194,304 photons per condition and a 640-interaction limit. Maximum between-seed difference was 0.00138 and maximum reported residual was 0.00002. `tools/natural-light.py` reproduces the model with an independent sampling order. Both Python studies support `--quick` for local checks.
 - Grass, bark, flowers, the traveller's cloth and water use softer colors. Weather and local forces animate the cloth. Crown shadows follow edited terrain. The milder rock seams are tied to elevation. Aurora veils come from active effects.
@@ -37,6 +41,8 @@ node tools/nightfall.mjs gpu
 node tools/nightfall.mjs gl
 node tools/shore.mjs
 node tools/grains-smoke.mjs
+node tools/route.mjs
+node tools/route.mjs million
 ```
 
 The remaining performance check needs a real phone. Compare the default, reduced reflections and the optional million-grain run. Check p95 motion and hitches before increasing the mobile default. The browser renderer uses a hybrid of baked, traced, mirrored and rasterized lighting. It does not trace full scenes or solve collisions between every grain.

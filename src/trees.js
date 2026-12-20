@@ -303,7 +303,7 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     if(i!==2){
       if(sprays){
         mat.map=sprays;mat.alphaTest=i?.26:.4;
-        thinLeaves(T,mat,tip.mul(tip));
+        thinLeaves(T,mat,tip.mul(tip),scene.userData.leaf?.crown);
       }
       const phase=positionLocal.x.mul(.26).add(positionLocal.z.mul(.146));
       const gust=sin(phase.sub(time.mul(1.48)));

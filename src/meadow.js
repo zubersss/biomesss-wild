@@ -273,7 +273,7 @@ function plant(T,flower,lod){
   return mesh;
 }
 
-function surface(T,time,roots,flower,lo,hi,biome){
+function surface(T,time,roots,flower,lo,hi,biome,leafLight){
   const m=new T.MeshLambertNodeMaterial({side:T.DoubleSide});
   const root=attribute('plantRoot','vec4'),bed=attribute('plantBed','vec4'),ink=attribute('ink','vec3');
   const local=attribute('position','vec3'),xz=root.xz;
@@ -342,7 +342,10 @@ function surface(T,time,roots,flower,lo,hi,biome){
   const wet=roots.weather.mul(-.16).add(1);
   const pale=mix(tint,tint.mul(.8).add(vec3(.022,.025,.029)),roots.moon.mul(.68));
   m.colorNode=varying(mix(pale.add(vec3(.093,.07,.025).mul(tip).mul(pulse)).mul(wet),rime,cold.mul(.83)));
-  if(lo<20)thinLeaves(T,m,(flower?ink.y:tip).mul(cold.oneMinus()));
+  if(lo<20){
+    const light=leafLight&&!flower?varying(mix(leafLight.fresh,leafLight.straw,bed.z)):null;
+    thinLeaves(T,m,(flower?ink.y:tip).mul(cold.oneMinus()),light);
+  }
   m.normalNode=normalViewGeometry;
   return m;
 }
@@ -351,7 +354,7 @@ function surface(T,time,roots,flower,lo,hi,biome){
 // width. Only the entering strips are sampled on a move. The entire square
 // fades within the covered radius, so a replaced slot is already invisible.
 function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
-  const g=plant(T,flower,index),m=surface(T,time,roots,flower,lo,hi,w.biome);
+  const g=plant(T,flower,index),m=surface(T,time,roots,flower,lo,hi,w.biome,scene.userData.leaf);
   const attr=(name,size)=>{
     const a=new T.InstancedBufferAttribute(new Float32Array(n*n*size),size);
     g.setAttribute(name,a);return a;

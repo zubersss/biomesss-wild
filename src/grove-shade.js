@@ -124,6 +124,7 @@ export function groveShade(T,parent,scene,w,height){
   const len=hypot(x,z)||1,u=x/len,v=z/len
   const elev=(sun.position.y-sun.target.position.y)/len
   const day=scene.userData.daylight??1,weather=scene.userData.weather||0
+  const shadeGain=scene.userData.leaf?.shade??(1-weather*.68)
   // The padded projection can survive small camera turns. A changed LOD
   // or physical edit always refreshes the receiver regardless of angle.
   const turned=view?.changed&&(!view.angles||abs(lastAngle.dot(view.angles))<.99982||lastEye.distanceToSquared(view.eye)>16)
@@ -152,7 +153,7 @@ export function groveShade(T,parent,scene,w,height){
    }
    const rX=k*(abs(v)*half+abs(u)*span),rZ=k*(abs(u)*half+abs(v)*span)
    scale=1/k
-   shade=(.12+.38*day)*opacity*(1-weather*.68)*saturate((limit-n)/1376)
+   shade=(.12+.38*day)*opacity*shadeGain*saturate((limit-n)/1376)
    footprint(max(0,cx-rX),max(0,cz-rZ),min(w.size,cx+rX),min(w.depth,cz+rZ))
   }
   g.instanceCount=n;m.visible=n>0

@@ -3,6 +3,7 @@ import {createReflection} from './reflection.js'
 import {skylight} from './skylight.js'
 import {cloudMarch,cloudShadow} from './weather.js'
 import {daylight} from './daylight.js'
+import {createLeafLight} from './leaf-transport.js'
 import {runoff} from './watershed.js'
 import * as T from 'three/webgpu'
 import {attribute,Fn,vec3,vec2,uniform,positionWorld,cameraPosition,normalize,mix,smoothstep,texture,dot,reflect,clamp,float,texture3D,If,Loop,Break} from 'three/tsl'
@@ -27,7 +28,7 @@ function noise(){
  t.wrapS=t.wrapT=T.RepeatWrapping;t.minFilter=T.LinearMipmapLinearFilter;t.magFilter=T.LinearFilter;t.generateMipmaps=true;t.needsUpdate=true;return t
 }
 const C=h=>new T.Color(h)
-export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=true,atmosphere=true,cloudshade=true}={}){
+export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=true,atmosphere=true,cloudshade=true,leaflight=true}={}){
  const noiseMap=noise(),heights=new T.DataTexture(new Uint8Array(513*513*4),513,513)
  // Both packed height bytes enter the decoder linearly. Let the hardware
  // interpolate them together so reflections don't step from cell to cell.
@@ -44,6 +45,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  const night=uniform(0),ribbons=uniform(0),vault=firmament(noiseMap,t,night,ribbons,sunDir),lightsAtNight=lamps(scene,w)
  const land=createTerrain(T,scene,w,noiseMap,heights,cloudshade?cloudShadow(packs,positionWorld,t,sunDir,fog):null)
  const energy=new Float32Array(8),beam=uniform(1),diffuse=uniform(1)
+ const leaf=scene.userData.leaf=leaflight?createLeafLight(T,uniform,w.biome):null
  const orb=new T.PointLight(0xffb15d,0,85,1.5);scene.add(orb)
  scene.userData.orb=orb
  const reflection=mirror?createReflection(scene,w,renderer,sun.shadow,phone):null
@@ -171,6 +173,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
   const e=daylight(v.y,fog.value,energy)
   const n=night.value,scattered=e[6]-e[7]
   beam.value=e[7];diffuse.value=.32+.68*e[6]
+  leaf?.update(v.y,e[7])
   // White balance relative to the observer, retaining the warm beam
   // and the measured cooler sky. The ground returns a soft earth bounce.
   sun.color.setRGB(1,e[1]/e[0],e[2]/e[0]).lerp(moon,n)

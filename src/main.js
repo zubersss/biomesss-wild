@@ -54,7 +54,8 @@ async function start(){
  world.attach(T,scene)
  const phone=matchMedia('(pointer: coarse)').matches
  const light=createLight(scene,world,renderer,params.get('shadow')!=='0',await packs,{
-  phone,mirror:params.get('mirror')!=='0',atmosphere:params.get('air')!=='0',cloudshade:params.get('cloudshade')!=='0'
+  phone,mirror:params.get('mirror')!=='0',atmosphere:params.get('air')!=='0',
+  cloudshade:params.get('cloudshade')!=='0',leaflight:params.get('leaflight')!=='0'
  })
  const meadow=createMeadow(T,scene,world)
  const life=createLife(T,scene,world),petals=createPetals(T,scene,world)
