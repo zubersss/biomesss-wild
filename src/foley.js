@@ -4,9 +4,9 @@ const {hypot,min,max,sin,cos}=Math
 const clamp=n=>min(1,max(0,n))
 const ignore=()=>{}
 const surfaces={
- // air cutoff, footfall cutoff, dry rustle, dry decay
- prairie:[650,2300,.21,.22],jungle:[880,3050,.22,.28],
- snow:[360,980,.24,.29],dunes:[485,1660,.18,.33]
+ // air cutoff, footfall cutoff, dry rustle, dry decay, wet damping
+ prairie:[650,2300,.21,.22,.3],jungle:[880,3050,.22,.28,.24],
+ snow:[360,980,.24,.29,0],dunes:[485,1660,.18,.33,.39]
 }
 
 export function createFoley(g,host=globalThis.window){
@@ -151,8 +151,12 @@ export function createFoley(g,host=globalThis.window){
   stride=landing?0:stride%1
   if(water.liquid(x,z)&&water.level(x,z)>p.y)return // world.ripple handles wading
   const level=terrain[2]*(landing?1.9:.54+.46*clamp(speed/8))
-  const decay=min(terrain[3],.36*length/max(1,speed))
-  hit(6,x,p.y,z,level,(ice?5100:terrain[1])*(.86+.28*random()),ice?1500:460,decay,.009,true)
+  // Damp soil loses the high, loose-grain rustle and stops sooner.
+  // The ground stays damp after the rain itself has passed.
+  const damp=ice?0:terrain[4]*clamp(g.wetness||0)
+  const decay=min(terrain[3],.36*length/max(1,speed))*(1-.53*damp)
+  const cutoff=(ice?5100:terrain[1])*(.86+.28*random())*(1-damp)
+  hit(6,x,p.y,z,level,cutoff,ice?1500:460-240*damp,decay,.009+.009*damp,true)
  }
  function step(){
   if(!ready())return
@@ -164,16 +168,19 @@ export function createFoley(g,host=globalThis.window){
   const force=(f.mode==='whirl'||f.mode==='gather'||f.mode==='push'||f.mode==='throw'||f.mode==='crush'||f.mode==='lift')?
    clamp(f.strength)/hypot(1,d/max(16,f.radius)):0
   const movement=clamp(hypot(p.vx,p.vy,p.vz)*.024)
-  const weather=f.mode==='rain'?clamp(f.strength)/hypot(1,d/max(16,f.radius)):g.weather*.33
+  // A storm surrounds the listener even while a second spell controls
+  // the field. A local Rain cast fades with distance. Mist stirs air only.
+  const rain=g.rain>0?clamp(g.rain):f.mode==='rain'?clamp(f.strength)/hypot(1,d/max(16,f.radius)):0
+  const mist=clamp((g.weather||0)-rain)
   const swell=sin(g.time*.57)+.5*sin(g.time*1.34)
-  air.gain.setTargetAtTime(.074+.016*swell+.24*force+.185*movement,t,.17)
-  air.filter.frequency.setTargetAtTime(terrain[0]+swell*68+force*590+weather*660+movement*420,t,.16)
-  pressure.gain.setTargetAtTime(.41*force+.26*weather,t,.17)
+  air.gain.setTargetAtTime(.074+.016*swell+.24*force+.185*movement+.014*mist,t,.17)
+  air.filter.frequency.setTargetAtTime(terrain[0]+swell*68+force*590+rain*660+mist*118+movement*420,t,.16)
+  pressure.gain.setTargetAtTime(.41*force+.26*rain,t,.17)
   pressure.filter.frequency.setTargetAtTime(f.mode==='gather'?138:240+42*sin(g.time*4),t,.15)
   pressure.pan?.setTargetAtTime(.81*force*(dx*cos(p.yaw)+dz*sin(p.yaw))/(d+1),t,.12)
-  spray.gain.setTargetAtTime(.29*weather+shore*(.22+.044*swell),t,.31)
-  spray.filter.frequency.setTargetAtTime(1970+weather*2580+shore*940,t,.24)
-  spray.pan?.setTargetAtTime(bank*(1-weather),t,.22)
+  spray.gain.setTargetAtTime(.29*rain+shore*(.22+.044*swell),t,.31)
+  spray.filter.frequency.setTargetAtTime(1970+rain*2580+shore*940,t,.24)
+  spray.pan?.setTargetAtTime(bank*(1-rain),t,.22)
  }
  function mute(){quiet=!quiet;volume();return quiet}
  function volume(){

@@ -2,6 +2,7 @@ import {attribute,cameraPosition,clamp,color,float,mix,positionWorld,sin,smooths
 import {grassTint} from './meadow.js';
 import {canopy} from './canopy.js';
 import {terrainBeam} from './ground-light.js';
+import {reflectRain} from './rain-film.js';
 
 const L=64,S=L+1;
 const sat=x=>Math.min(1,Math.max(0,x));
@@ -97,7 +98,7 @@ export function ridgeSlope(h,n,rows,x,z,dx,dz){
   return Math.min(1,rise)
 }
 
-function surface(T,biome,noise,clock,sunSlope,sunMask,rough){
+function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film){
   const m=new T.MeshLambertNodeMaterial();
   const shaft=sunMask?varying(sunMask):float(1)
   // Filter indirect diffuse only. Sun, moon, fire and spell lights
@@ -115,6 +116,15 @@ function surface(T,biome,noise,clock,sunSlope,sunMask,rough){
       super.indirect(builder);
       const sky=attribute('horizon','vec4');
       builder.context.reflectedLight.indirectDiffuse.mulAssign(sky.rgb.add(sky.w));
+      if(film){
+        // The existing geology masks follow the exposed surface after a cut.
+        // Grass catches much less rain than bare soil. Keep the high snow dry.
+        const catchment=grassy?shore.mul(.68).oneMinus().max(cuts).max(cliff).mul(snowcap.oneMinus()):float(1)
+        const retention=catchment.mul(smoothstep(.02,.38,y)).mul(cliff.mul(-.39).add(1))
+          .mul(patches.g.mul(-.48).add(1.16).clamp(.6,1))
+        const absorption=mix(float(.34).add(loose.mul(.11)),.26,cliff)
+        reflectRain(builder.context.reflectedLight,film,sky.w,loose,cliff,absorption,retention)
+      }
     }
   }
   m.setupLightingModel=()=>new HorizonLight(false);
@@ -146,7 +156,7 @@ function surface(T,biome,noise,clock,sunSlope,sunMask,rough){
   const mineral=patches.r.add(strata).add(layers).add(hills.r.sub(.5).mul(.22)).clamp(0,1)
   const stone=mix(color(0x454641),color(0xb1a993),mineral);
   const sand=mix(color(0xb58450),color(0xf5dca2),patches.r.mul(.34).add(hills.r.mul(.66)));
-  let ground;
+  let ground,snowcap;
   if(biome==='dunes'){
     const dune=sin(p.x.mul(.51).add(p.y.mul(.29)).add(patches.g.mul(2)))
     const ripples=sin(p.x.mul(5.3).add(p.y.mul(12.7)).add(dune.mul(4)).add(patches.r.mul(8)))
@@ -180,8 +190,8 @@ function surface(T,biome,noise,clock,sunSlope,sunMask,rough){
     const petals=smoothstep(.25,.82,ribbons.add(clumps)).mul(jungle?.11:.24)
       .mul(patches.g.mul(1.36).add(.27)).mul(smoothstep(12,51,distance));
     const turf=mix(mix(grass,pigment,petals),stone,cliff);
-    const snow=smoothstep(92,133,y.add(hills.g.mul(21)));
-    ground=mix(turf,color(0xdae4e1),snow.mul(cliff.oneMinus()));
+    snowcap=smoothstep(92,133,y.add(hills.g.mul(21))).mul(cliff.oneMinus());
+    ground=mix(turf,color(0xdae4e1),snowcap);
   }
   const shore=smoothstep(.34,2.8,y.add(patches.g.mul(.55)));
   // Sand and snow stay at the fine end. Keep low vegetation softer
@@ -200,7 +210,8 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
   const far=ranges[2][0],ids=[...new Set(indices.slice(far))],remap=new Uint16Array(S*S)
   ids.forEach((v,i)=>remap[v]=i)
   const buffers=[new T.BufferAttribute(indices,1),new T.BufferAttribute(indices.slice(far).map(i=>remap[i]),1)]
-  const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope,sunMask,scene.userData.relief!==false)
+  const film=world.biome!=='snow'&&scene.userData.wetground!==false?{water:uniform(0),sky:uniform(new T.Color())}:null
+  const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope,sunMask,scene.userData.relief!==false,film)
   const N=world.cols||513,rows=world.rows||513,h=world.heights,packed=heights.image.data
   const tiles=(N-1)/L,deep=(rows-1)/L,all=new Map(),pool=[[],[]],stride=heights.image.width
   world.groundStep=(x,z)=>{
@@ -377,6 +388,7 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
   }
   update.origin=origin
   update.sunSlope=sunSlope.value
+  update.film=film
   update.dispose=()=>{for(const tile of [...all.values(),...pool.flat()]){scene.remove(tile.mesh);tile.g.dispose()}mat.dispose()}
   update({x:512,y:8,z:512},0)
   return update

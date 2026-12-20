@@ -18,6 +18,7 @@ export function magic(g){
  }
  let held='',age=0,releaseAt=0,send=false,travel=0,duration=0,flight=0,delay=0,undo=null
  let latch=false,a=null,b=null,loop=false,reentry=0,storm=0,cloud=0,flash=0,torch=0,hot=0,arc=0,chain=0
+ const shower=g.shower={x:0,z:0,radius:0,strength:0}
  const ball=new T.Vector3(),arcDir=new T.Vector3(),lastArc=new T.Vector3()
  const source=new T.Vector3(),target=new T.Vector3(),burn=new T.Vector3(),dir=new T.Vector3()
  const scheduled=[]
@@ -165,7 +166,7 @@ export function magic(g){
   if(id==='day'){g.period=(g.period+1)%3;return}
   if(id==='guard'){g.guard=1.5;fx.burst('guard',source,source,2,c);return}
   if(id==='mist'){cloud=9;fx.burst('mist',source,q,r,c);return}
-  if(id==='storm'){storm=9+age;flash=0;return}
+  if(id==='storm'){storm=9+age;shower.radius=r;flash=0;return}
   if(id==='slow'){g.slow=g.slow>0?0:8;return}
   if(id==='rewind'){
    if(undo){grains.clear?.();w.restore(undo.land);m.restore(undo.plants);g.nature.restore(undo.nature);g.period=undo.period;g.rocks.restore(undo.rocks);g.strata.restore(undo.strata);undo=null;scheduled.length=0;hot=storm=0;fx.burst('heal',q,q,r,c);g.note('Last change undone')}
@@ -226,7 +227,7 @@ export function magic(g){
  }
  function step(dt){
   const r=g.radius
-  f.impact='';rippleDelay-=dt
+  f.impact='';f.downpour=false;rippleDelay-=dt
   g.guard=Math.max(0,g.guard-dt);g.slow=Math.max(0,g.slow-dt)
   if(held){
    age+=dt
@@ -246,7 +247,7 @@ export function magic(g){
    }
    f.mode=mode;f.dx=dir.x;f.dy=dir.y;f.dz=dir.z;f.radius=r;f.strength=.48+.52*u
    if(held==='light'){torch=45;lamp.position.copy(aim);lamp.position.y+=2.6;power.intensity=12+260*u*u;power.distance=9+112*u}
-   if(held==='storm')storm=6
+   if(held==='storm'){storm=6;shower.radius=r;f.downpour=true}
    if(held==='lance'&&(delay-=dt)<=0){source.set(p.x,p.y+1.4,p.z);launch('lance',aim,.3,2.6);delay=.42}
    if(age>=releaseAt)release(send)
   }else if(travel>0){
@@ -284,10 +285,15 @@ export function magic(g){
   }
   if(storm>0){
    storm-=dt;flash-=dt
-   if(f.mode==='idle'){f.mode='rain';f.x=p.x;f.y=p.y+2;f.z=p.z;f.radius=r;f.strength=.9}
-   if(flash<0){
+   if(storm>0&&f.mode==='idle'){
+    f.mode='rain';f.downpour=true;f.x=p.x;f.y=p.y+2;f.z=p.z
+    f.radius=shower.radius;f.strength=.9*rate(storm*.22)
+   }
+   // Preserve the storm footprint while another power owns the field.
+   shower.x=f.downpour?f.x:p.x;shower.z=f.downpour?f.z:p.z
+   if(storm>0&&flash<0){
     flash=.64+Math.random()*.73
-    const x=p.x+Math.sin(g.time*4)*r,z=p.z-Math.cos(g.time*3)*r
+    const x=p.x+Math.sin(g.time*4)*shower.radius,z=p.z-Math.cos(g.time*3)*shower.radius
     target.set(x,0,z);target.y=surface(w,target);discharge(target,10);source.set(x,target.y+85,z);fx.burst('bolt',source,target,6,'#cbe3ff')
     w.flash?.(target.x,target.y,target.z)
     boss.hit(x,target.y,z,10,10)
@@ -308,7 +314,8 @@ export function magic(g){
   }
   g.nature.step(dt,g.time,p,f,g.period,g)
   if(cloud>0)cloud-=dt
-  g.weather=rate(Math.max(storm*.22,cloud*.4))
+  g.rain=shower.strength=rate(storm*.22)
+  g.weather=Math.max(g.rain,rate(cloud*.4))
   reentry-=dt
   if(latch&&clearGate(p,a)&&clearGate(p,b))latch=false
   if(a&&b&&!latch&&reentry<=0){

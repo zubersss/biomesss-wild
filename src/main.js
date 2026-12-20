@@ -19,6 +19,7 @@ import {createFracture} from './fracture.js'
 import {createStrata} from './strata.js'
 import {createDust} from './dust.js'
 import {createFoley} from './foley.js'
+import {rainFilm} from './rain-film.js'
 
 const params=new URLSearchParams(location.search)
 const biome=['prairie','jungle','dunes','snow'].includes(params.get('place'))?params.get('place'):'prairie'
@@ -27,7 +28,8 @@ const bench=params.get('bench')==='all',key='nightfall.1.'+biome
 const garden=!bench&&biome==='prairie'&&params.get('garden')==='1'
 const shore=!bench&&params.get('shore')==='1'
 const breach=!bench&&!shore&&!garden&&biome==='prairie'&&params.get('breach')==='1'
-const preview=garden||shore||breach||params.has('demo')
+const afterRain=!bench&&params.get('afterrain')==='1'
+const preview=garden||shore||breach||afterRain||params.has('demo')
 const heroData=()=>({x:512,y:0,z:512,vx:0,vy:0,vz:0,yaw:.035,pitch:-.11,flying:false,swimming:false,nextSplash:0,health:100})
 const note=t=>{clearTimeout(note.timer);$('notice').textContent=t;note.timer=setTimeout(()=>{$('notice').textContent=''},3400)}
 function fail(e){
@@ -59,6 +61,7 @@ async function start(){
  scene.userData.craft=params.get('craft')!=='0'
  scene.userData.treeCull=params.get('treecull')!=='0'
  scene.userData.relief=params.get('relief')!=='0'
+ scene.userData.wetground=params.get('wetground')!=='0'
  world.attach(T,scene)
  const phone=matchMedia('(pointer: coarse)').matches
  const light=createLight(scene,world,renderer,params.get('shadow')!=='0',await packs,{
@@ -81,13 +84,13 @@ async function start(){
  const field={mode:'idle',x:0,y:0,z:0,dx:0,dy:0,dz:-1,radius:20,strength:0}
  const nature=createNature(T,scene,world,meadow)
  const g={nature,world,scene,camera,renderer,p,aim,grains,visuals,guardian,life,meadow,field,rocks,strata,light,frame:0,radius:20,bench,preview,note,
-  key:'gather',guard:0,weather:0,shake:0,period:0,time:0,slow:0,paused:false,
+  key:'gather',guard:0,weather:0,rain:0,wetness:afterRain?1:0,shake:0,period:0,time:0,slow:0,paused:false,
   info:()=>[renderer.backend.isWebGPUBackend?'WebGPU':'WebGL2',grains.stats.capacity.toLocaleString()+' slots',g.fps+' fps',renderer.domElement.width+' × '+renderer.domElement.height].join('   ·   '),
   save(){
    if(bench||preview)return false
    try{localStorage.setItem(key,JSON.stringify({world:world.save(),plants:meadow.save(),nature:nature.save(),period:g.period,strata:strata.save(),rocks:rocks.save()}));return true}catch{return false}
   },
-  reset(){guardian.hide();world.reset();life.reset();petals.clear();meadow.restore(null);g.resetMagic();g.period=0;g.weather=g.shake=g.guard=g.slow=0;strata.restore(null);rocks.restore(null);grains.clear?.();Object.assign(p,heroData());p.y=world.height(p.x,p.z);g.save();note('Valley restored')},
+  reset(){guardian.hide();world.reset();life.reset();petals.clear();meadow.restore(null);g.resetMagic();g.period=0;g.weather=g.rain=g.wetness=g.shake=g.guard=g.slow=0;strata.restore(null);rocks.restore(null);grains.clear?.();Object.assign(p,heroData());p.y=world.height(p.x,p.z);g.save();note('Valley restored')},
   journey(x,z){
    const home=x===512&&z===512
    g.cancel();guardian.hide();petals.clear()
@@ -146,16 +149,17 @@ async function start(){
   const sim=dt*(g.slow>0?.24:1)
   g.time+=sim;g.shake*=Math.exp(-dt*7)
   g.updateMagic(sim)
+  g.wetness=biome==='snow'?0:rainFilm(g.wetness,g.rain,light.night,sim)
   g.sound.step()
-  world.water.step(sim,field,grains.emit,meadow.scorch)
+  world.water.step(sim,field,grains.emit,meadow.scorch,g.shower)
   world.step(sim,field)
   rocks.step(sim,field)
   dust(sim,camera,field,g.time,g.weather)
   guardian.step(sim,g.time,p,g.guard>0,visuals.burst)
   if(p.health<=0){g.journey(512,512);g.guard=1.5;note('You fell · back in the meadow')}
-  life.step(sim,g.time,p,field,g.period)
+  life.step(sim,g.time,p,field,g.period,g.rain)
   hero.step(dt,g.time,p,g.casting,catalog.get(g.key).color,g.activeSpell||g.key,world,strata,field,g.weather)
-  light.step(dt,g.time,p,camera,g.period,g.weather,g.power,g.nature,prime)
+  light.step(dt,g.time,p,camera,g.period,g.weather,g.power,g.nature,prime,g.wetness)
   meadow.night(light.night)
   meadow.step(sim,g.time,p,field,camera)
   petals.step(sim,g.time,p,field)
@@ -228,7 +232,8 @@ async function start(){
  draw(1/30);window.wild=g
  $('load').hidden=true;$('hud').hidden=bench||breach
  if(!bench&&!breach)note(garden?'Moon garden · Try a gust across the water · Practice only':
-  shore?'Hold Gather, then swipe up to throw across the water · Practice only':'Drag to look · Open Spells to choose a power')
+  shore?'Hold Gather, then swipe up to throw across the water · Practice only':
+  afterRain?'After the storm · Practice only':'Drag to look · Open Spells to choose a power')
  addEventListener('pagehide',()=>{g.cancel();g.save()})
  addEventListener('visibilitychange',()=>{if(document.hidden&&!bench){g.cancel();g.save()}})
  requestAnimationFrame(loop);if(bench)runBench(g)

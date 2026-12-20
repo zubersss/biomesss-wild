@@ -12,6 +12,14 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 ## Integrated
 
+### Storm, shelter and wet ground
+
+- [After rain in the Dunes](https://zubersss.github.io/biomesss-wild/nightfall/?place=dunes&afterrain=1) starts with wet ground that dries during play. [Disable the film](https://zubersss.github.io/biomesss-wild/nightfall/?place=dunes&afterrain=1&wetground=0) to compare the same ground. Both are unsaved practice views. In ordinary play, cast Storm. Water and Quench continue to affect a local patch through runoff, and Mist leaves the soil dry.
+- Precipitation drives a shared surface film even while a second power controls particles. It dries more slowly after sunset. Sand, dirt and rock reflect a broad sky lobe according to viewing angle and the terrain horizon. Steep slopes drain quickly and grass catches less. Snow and the separate lake and ice shaders keep their previous appearance. The film is an optical approximation over the region. Local drainage and individual raindrops are outside this model.
+- The A100 job traced visible facets over 24 height fields with two headings and ten viewing angles. We fitted four nonnegative coefficients per material using the six finest 3072² grids. Holdout mode uses longer rays, different grids, angles and slopes. The game uses the coefficients in the existing terrain draw with no added texture reads or passes. The CPU quick check validates the flat-film and occlusion limits. Its small field and coarse rays are unsuitable for fitting.
+- Swifts land in stages and deer move together to windbreaks. Flooding, a nearby lightning strike and powers can dislodge them. Mist no longer triggers rain noise. Wet steps on soil and sand are quieter and shorter. The sound system still uses three ambient loops and the same voice pool.
+- Storm used to pour Water at the centre every tenth of a second, enough to drown the grass. A tap now delivers about 10 cm there before flow and absorption. Water and Quench retain their original rates. The storm follows the player after release, keeps the selected radius when another power takes over and tapers off. A stationary 50 m replay at (514, 498) dropped average runoff triangles from 4,085 to 1,775 in Prairie and 4,932 to 1,787 in Dunes. Those are mesh counts for that particular nine-second storm.
+
 ### Rock faces and impact dust
 
 - [Dunes from 300 m](https://zubersss.github.io/biomesss-wild/nightfall/?place=dunes&demo=1&alt=300) and [the same view with relief disabled](https://zubersss.github.io/biomesss-wild/nightfall/?place=dunes&demo=1&alt=300&relief=0) isolate the terrain changes. Two detail coordinates now follow height in different directions. The sandstone exposes bedding as slopes steepen. The same three noise samples feed the materials.
@@ -64,6 +72,13 @@ node tools/flight-smoke.mjs gpu
 node tools/flight-smoke.mjs gl
 node tools/relief-smoke.mjs gpu
 node tools/relief-smoke.mjs gl
+node tools/relief-smoke.mjs gpu rain
+node tools/relief-smoke.mjs gl rain
+node tools/storm-smoke.mjs gpu
+node tools/storm-smoke.mjs gl
+node tools/storm-budget.mjs
+python tools/wet-reference.py --quick
+python tools/wet-reference.py --quick --holdout
 python tools/relief-reference.py --quick
 node tools/shore.mjs
 node tools/grains-smoke.mjs

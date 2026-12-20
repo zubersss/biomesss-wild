@@ -267,7 +267,7 @@ function pose(a,w,t,dt,night){
    if(s>0)r.beads[0].b.rotation.x=-shoulder.rotation.x-elbow.rotation.x-r.chest.rotation.x+.27*step+.04*breathe
   }
  }else{
-  const grazing=!focus&&!a.panic&&!a.swimming&&a.air<.02?(1-moving)*(night?.94:clamp(.54+.76*Math.sin(.91*t+a.id*2.3),0,1)):0
+  const grazing=!focus&&!a.panic&&!a.swimming&&a.air<.02?(1-moving)*(a.sheltering?.28:night?.94:clamp(.54+.76*Math.sin(.91*t+a.id*2.3),0,1)):0
   a.graze+=(grazing-a.graze)*(1-Math.exp(-dt*3.2))
   r.back.rotation.set(.045*step+.11*bound*Math.sin(a.phase),.034*step,.035*breathe)
   r.neck.rotation.set(.39+1.99*a.graze+.04*breathe-.19*Number(!!a.panic),a.gaze*.76,.07*sway)
@@ -284,6 +284,8 @@ export function createLife(T,scene,w){
  const actors=[],habitats=new Map(),batch=inhabitants(T,scene,w.biome)
  const shoal=createShoal(w,batch)
  let hx=-500,hz=-500,seed=1,sector,splashAt=0
+ const refuges=[{},{}]
+ let rainFor=0,storm=false,flashX=0,flashZ=0,flashTime=0
  const random=()=>((seed=Math.imul(seed,1664525)+1013904223)>>>0)/4294967296
  const inside=(x,z)=>x>=2&&z>=2&&x<=w.size-2&&z<=w.depth-2
  const surface=(x,z)=>Math.max(w.height(x,z),w.water.level(x,z))
@@ -306,11 +308,12 @@ export function createLife(T,scene,w){
  function add(kind,x,z,id){
   const a={kind,x,z,id,homeX:x,homeZ:z,y:surface(x,z),vx:0,vz:0,vy:0,turn:id*2,phase:id,
    time:0,panic:0,tx:x,tz:z,rig:batch.rigs[kind][id],gaze:0,graze:0,air:0,bank:0,curious:0,glide:0,
-   roost:false,fold:0,rest:0,impulse:0,following:false}
+   roost:false,fold:0,rest:0,impulse:0,following:false,sheltering:false,depart:0}
   actors.push(a);return a
  }
  function reset(){
   shoal.reset()
+  rainFor=flashTime=0;storm=false
   actors.length=0;hx=hz=-500;splashAt=0;habitats.clear();sector=undefined;batch.begin();batch.end()
   for(const [i,[x,z]] of [[498,479],[507,470],[484,474],[482,456],[512,476]].entries())add('resident',x,z,i)
  }
@@ -319,6 +322,7 @@ export function createLife(T,scene,w){
  // A round trip preserves positions, headings and neighbours. Paused animals
  // forget expired stimuli and recheck water and terrain on re-entry.
  function populate(p,t){
+  for(const g of refuges){g.safe=false;g.until=0}
   if(sector!==undefined){
    habitats.set(sector,{animals:actors.slice(5),left:t})
    if(habitats.size>8)habitats.delete(habitats.keys().next().value)
@@ -332,7 +336,7 @@ export function createLife(T,scene,w){
    habitats.delete(sector)
    for(const a of visited.animals){
     actors.push(a)
-    a.time=0
+    a.time=0;a.sheltering=false;a.depart=0
     if(t-visited.left>1){a.vx=a.vz=a.vy=a.panic=a.curious=a.impulse=0}
    }
    return
@@ -363,12 +367,12 @@ export function createLife(T,scene,w){
  }
  function launch(a){
   if(a.fold>.08)a.vy=Math.max(a.vy,3.8)
-  a.roost=false;a.rest=-4
+  a.roost=false;a.rest=-4;a.depart=0
  }
  function alarm(a,x,z,power){
   const d=range(a,x,z),angle=d>.02?Math.atan2(a.x-x,a.z-z):a.turn+2.4
   const dx=Math.sin(angle),dz=Math.cos(angle)
-  a.panic=Math.max(a.panic,1.4+power*1.6);a.time=0;a.curious=0
+  a.panic=Math.max(a.panic,1.4+power*1.6);a.time=0;a.curious=0;a.sheltering=false
   if(a.roost)launch(a)
   a.tx=clamp(a.x+23*dx,2,w.size-2);a.tz=clamp(a.z+23*dz,2,w.depth-2)
   // A continuous source can renew fear every frame, but an impulse only
@@ -388,13 +392,21 @@ export function createLife(T,scene,w){
   shoal.disturb(x,z,r,u)
   for(const a of actors)if(range(a,x,z)<r)warn(a,x,z,u)
  }
+ // The lighting system owns the flash. React to its location immediately,
+ // even when another power briefly takes over the storm's field.
+ const flash=w.flash
+ w.flash=(x,y,z)=>{
+  flash?.(x,y,z)
+  flashX=x;flashZ=z;flashTime=3
+  for(const a of actors)if((a.x-x)**2+(a.z-z)**2<100)warn(a,x,z,.62)
+ }
  w.attract=(x,z,radius,seconds=8)=>{
   if(!Number.isFinite(x+z+radius+seconds)||radius<=0)return
   shoal.attract(x,z,radius,seconds)
   for(const a of actors){
    if(range(a,x,z)>radius||a.panic)continue
    if(a.roost)launch(a)
-   a.curious=seconds;a.lookX=x;a.lookZ=z;a.time=0
+   a.curious=seconds;a.lookX=x;a.lookZ=z;a.time=0;a.sheltering=false
    // Leave a halo for the spell and distribute the audience around it.
    const angle=Math.atan2(a.x-x,a.z-z)+.21*Math.sin(a.id)
    const r=Math.min(radius*.51,3.8+(a.id%4)*.73)
@@ -403,25 +415,79 @@ export function createLife(T,scene,w){
    a.tx=safe?u:a.x;a.tz=safe?v:a.z
   }
  }
+ // A swift needs a clear descent beside a windbreak. A herd can also
+ // fit beneath its canopy. Avoid floodwater, icy banks and recent strikes.
+ function safeBank(x,z,p,bird){
+  if(!land(x,z)||w.water.frozen?.(x,z)||w.water.level(x,z)>w.height(x,z)+.02)return false
+  if(flashTime>0&&(x-flashX)**2+(z-flashZ)**2<144)return false
+  if((p.x-x)**2+(p.z-z)**2<64&&p.y-w.height(x,z)<6)return false
+  return !bird||(!(w.canopyAt?.(x,z)>w.height(x,z))&&skyline(x,z)<=surface(x,z))
+ }
+ function refuge(out,x,z,id,p,bird){
+  let best=-Infinity
+  for(let i=0;i<12;i++){
+   const angle=id*1.57+i*2.4,r=3+i*.92
+   const u=x+r*Math.sin(angle),v=z+r*Math.cos(angle)
+   if(!safeBank(u,v,p,bird))continue
+   // Upwind terrain or a stand of trees breaks the prevailing south-east
+   // gust. In an open field prefer the nearer dry bank.
+   const y=w.height(u,v),up=w.height(u-4.5,v-2.4)
+   const grove=w.canopyAt?.(u-4.5,v-2.4)>up+2
+   const score=clamp(up-y,-2,3)+(grove?4:0)-.1*r
+   if(score>best){best=score;out.tx=u;out.tz=v}
+  }
+  return best>-Infinity
+ }
+ function seekHerdCover(a,p,t){
+  const herd=Math.floor(a.id/5),group=refuges[herd]
+  if(t>=group.until){
+   // One shared search per herd. Keep the centre stable until a flood
+   // or a strike displaces the group, then plan again from the herd.
+   if(!group.safe||!safeBank(group.tx,group.tz,p,false)){
+    let x=0,z=0,n=0
+    for(const b of actors)if(b.kind==='hart'&&Math.floor(b.id/5)===herd){
+     x+=b.x;z+=b.z;n++
+    }
+    group.safe=refuge(group,x/n,z/n,herd,p,false)
+   }
+   group.until=t+(group.safe?.5:1.6)
+  }
+  if(!group.safe)return false
+  if(!a.sheltering||a.time<=0){
+   const angle=(a.id%5)*tau/5
+   const x=group.tx+2*Math.sin(angle),z=group.tz+2*Math.cos(angle)
+   const safe=safeBank(x,z,p,false)
+   a.tx=safe?x:group.tx;a.tz=safe?z:group.tz
+   a.time=.45+.04*(a.id%5)
+  }
+  a.sheltering=true
+  return true
+ }
  // Some of the flock rests while others keep hunting. Commit to a
  // clearing, rather than following the player with the landing spot.
  function seekRoost(a,p,night){
-  if(a.id%3!==0)return false
-  if(!night||a.curious){
+  if((!storm&&a.depart<=0&&(!night||a.id%3!==0))||a.curious){
    if(a.roost)launch(a)
    return false
   }
   if(a.roost){
    if(a.time<=0){
     a.time=.32
-    if(!land(a.tx,a.tz)||w.water.frozen?.(a.tx,a.tz)||w.canopyAt?.(a.tx,a.tz)>surface(a.tx,a.tz)){
+    const safe=storm?safeBank(a.tx,a.tz,p,true):
+      land(a.tx,a.tz)&&!w.water.frozen?.(a.tx,a.tz)&&!(w.canopyAt?.(a.tx,a.tz)>surface(a.tx,a.tz))
+    if(!safe){
      launch(a);return false
     }
    }
    return true
   }
-  if(a.rest<.58+.29*a.id)return false
+  if(a.rest<.58+(storm?.14:.29)*a.id)return false
   a.rest=-2
+  if(storm){
+   if(!refuge(a,a.x,a.z,a.id,p,true))return false
+   a.roost=true;a.time=.32
+   return true
+  }
   for(let i=0;i<9;i++){
    const angle=a.id*1.57+i*2.4,r=13+2*i
    const x=p.x+Math.sin(angle)*r,z=p.z-Math.cos(angle)*r
@@ -437,7 +503,7 @@ export function createLife(T,scene,w){
   if(!bird&&w.water.level(a.x,a.z)>w.height(a.x,a.z)+.23&&!w.water.frozen?.(a.x,a.z)){
    // Flooded feet need a route out, even at night when home is underwater.
    if(a.time<=0||!a.swimming){
-    a.swimming=true;a.time=1.5;a.curious=0
+    a.swimming=true;a.time=1.5;a.curious=0;a.sheltering=false
     outer:for(const distance of exits)for(let i=0;i<10;i++){
      const angle=i*.1*tau+a.id, x=a.x+Math.sin(angle)*distance,z=a.z+Math.cos(angle)*distance
      if(land(x,z)){a.tx=x;a.tz=z;break outer}
@@ -461,10 +527,12 @@ export function createLife(T,scene,w){
     const b=a.dam,d=range(a,b.x,b.z)
     a.following=d>(a.following?2.6:4.3)
     if(a.following){
-     a.tx=b.x;a.tz=b.z
+     a.tx=b.x;a.tz=b.z;a.sheltering=false
      return
     }
    }
+   if(!folk&&storm&&seekHerdCover(a,p,t))return
+   if(a.sheltering){a.sheltering=false;a.time=0}
    if(night||range(a,a.homeX,a.homeZ)>26){
     a.tx=a.homeX;a.tz=a.homeZ;a.time=0
    }else if(a.time<=0){
@@ -479,10 +547,13 @@ export function createLife(T,scene,w){
   const bird=a.kind==='swift',folk=a.kind==='resident'
   a.time-=dt;a.panic=Math.max(0,a.panic-dt);a.curious=Math.max(0,a.curious-dt)
   a.impulse=Math.max(0,a.impulse-1.2*dt)
-  if(bird)a.rest=night?a.rest+dt:0
+  if(bird){
+   a.rest=night||storm?a.rest+dt:0
+   a.depart=Math.max(0,a.depart-dt)
+  }
   a.following=a.following&&!a.panic&&!a.curious&&!a.swimming
   target(a,p,t,night)
-  const d=range(a,a.tx,a.tz),v=Math.min(d*1.8,bird?11:a.panic?folk?4.3:8:a.following?5.2:a.curious?2.33:folk?1.39:1.04)
+  const d=range(a,a.tx,a.tz),v=Math.min(d*1.8,bird?11:a.panic?folk?4.3:8:a.following?5.2:a.sheltering?2.92:a.curious?2.33:folk?1.39:1.04)
   const gain=d>.42?v/d:0,drag=1-Math.exp(-dt*(bird&&!a.roost?2.3:5))
   let vx=(a.tx-a.x)*gain,vz=(a.tz-a.z)*gain
   let flockX=0,flockZ=0,near=0
@@ -567,7 +638,18 @@ export function createLife(T,scene,w){
    a.phase+=Math.PI*Math.hypot(a.x-oldX,a.z-oldZ)*contact/(stride*scale)
   }
  }
- return {actors,fish:shoal.fish,reset,step(dt,t,p,f,period){
+ return {actors,fish:shoal.fish,reset,step(dt,t,p,f,period,rain=0){
+  // A second spell can take the field during a downpour. Only the
+  // storm's own precipitation affects shelter, never Mist or local Water.
+  flashTime=Math.max(0,flashTime-dt)
+  rainFor=clamp(rainFor+(rain>.18?dt:-dt),0,2)
+  if(!storm&&rainFor>1){
+   storm=true
+   for(const g of refuges){g.safe=false;g.until=0}
+  }else if(storm&&rainFor<.1){
+   storm=false
+   for(const a of actors)if(a.roost)a.depart=.09*((a.id*7)%10)
+  }
   if(range(p,hx,hz)>140)populate(p,t)
   batch.begin()
   for(const a of actors){

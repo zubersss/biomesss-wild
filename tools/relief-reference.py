@@ -127,7 +127,8 @@ def integrate(u, v, direction, torch=None):
     return np.mean(answers, axis=0), np.mean(footprints, axis=0)
 
 
-def torch_study(torch, device, n, seed, ridge, step, reach):
+def torch_field(torch, device, n, seed, ridge, step, reach):
+    """Shared relief and wet-film input. Rays may have one heading per pixel."""
     F = torch.nn.functional
     gen = torch.Generator(device=device).manual_seed(seed)
     grid = torch.arange(n, device=device, dtype=torch.float32)
@@ -149,8 +150,7 @@ def torch_study(torch, device, n, seed, ridge, step, reach):
     src = h[None, None]
     coords = torch.empty((*X.shape, 2), device=device)
 
-    def direction(angle):
-        u, v = math.cos(angle), math.sin(angle)
+    def trace(u, v):
         horizon = torch.zeros_like(H)
         for length in np.arange(step, reach+1e-6, step):
             d = float(length)
@@ -158,7 +158,17 @@ def torch_study(torch, device, n, seed, ridge, step, reach):
             coords[:, :, 1] = Z*(2./(n-1)) + (d*v*2./(n-1)-1)
             other = F.grid_sample(src, coords[None], mode='bilinear', align_corners=True)[0, 0]
             torch.maximum(horizon, (other-H)/d, out=horizon)
-        return horizon, U*u+V*v
+        return horizon
+
+    return U, V, trace
+
+
+def torch_study(torch, device, n, seed, ridge, step, reach):
+    U, V, trace = torch_field(torch, device, n, seed, ridge, step, reach)
+
+    def direction(angle):
+        u, v = math.cos(angle), math.sin(angle)
+        return trace(u, v), U*u+V*v
 
     return integrate(U, V, direction, torch)
 

@@ -5,7 +5,7 @@ import {createVisuals} from '../src/visuals.js'
 import * as T from 'three/webgpu'
 
 // Record Web Audio events without requiring a browser, speaker or device permission.
-function rig(t,bench=false){
+function rig(t,bench=false,biome='prairie'){
  const windows=new EventTarget(),doc=new EventTarget(),sources=[],contexts=[],buffers=[],gains=[]
  windows.document=doc
  function param(){return {value:0,
@@ -25,7 +25,7 @@ function rig(t,bench=false){
   async close(){this.state='closed'}
   async resume(){this.state='running'}
  }
- const world={cols:201,biome:'prairie',height:()=>0,water:{level:()=>0,liquid:()=>false,
+ const world={cols:201,biome,height:()=>0,water:{level:()=>0,liquid:()=>false,
   current(){},frozen:()=>false,fire:new Map()}}
  const visuals=createVisuals(T,new T.Scene())
  const p={x:70,y:0,z:20,yaw:0,vx:0,vy:0,vz:0}
@@ -114,6 +114,52 @@ test('Contact sounds follow travel, excluding flight, teleport and swimming',t=>
  contexts[0].currentTime+=1
  p.vy=-4;sound.step();p.vy=0;sound.step()
  assert.equal(sources.length,5)
+})
+test('Mist gently stirs air while storm rain continues across a power change',t=>{
+ const {g,sound,sources,unlock}=rig(t)
+ unlock();sound.step()
+ const air=sources[0].next.next.gain,pressure=sources[1].next.next.gain,spray=sources[2].next.next.gain
+ const calm=air.value
+ g.weather=1;g.rain=0;sound.step()
+ assert(air.value>calm&&air.value<calm*1.25)
+ assert.equal(spray.value,0);assert.equal(pressure.value,0)
+ g.rain=.7;Object.assign(g.field,{mode:'rain',strength:1});sound.step()
+ const rain=spray.value,thrum=pressure.value
+ assert(rain>0&&thrum>0)
+ g.field.mode='gather';sound.step()
+ assert.equal(spray.value,rain);assert(pressure.value>thrum)
+ g.rain=.2;sound.step()
+ assert(spray.value>0&&spray.value<rain)
+ g.rain=0;g.weather=0;g.field.mode='rain';sound.step()
+ const near=spray.value
+ g.field.x+=70;sound.step()
+ assert(spray.value>0&&spray.value<near*.3)
+ assert.equal(sources.length,3)
+})
+test('Damp soil and sand give a softer, shorter footfall while snow and ice stay unchanged',t=>{
+ function contact(biome,wetness,ice=false){
+  const {g,p,world,sources,sound,unlock}=rig(t,false,biome)
+  unlock();g.wetness=wetness;world.water.frozen=()=>ice
+  p.x+=2;sound.step()
+  assert.equal(sources.length,4)
+  const voice=sources[3]
+  return {cutoff:voice.next.frequency.value,tail:voice.next.frequency.tail,decay:voice.duration}
+ }
+ for(const biome of ['prairie','dunes','jungle']){
+  const dry=contact(biome,0),damp=contact(biome,.5),wet=contact(biome,1)
+  for(const key of ['cutoff','tail','decay'])assert(dry[key]>damp[key]&&damp[key]>wet[key])
+ }
+ assert.deepEqual(contact('snow',0),contact('snow',1))
+ assert.deepEqual(contact('prairie',0,true),contact('prairie',1,true))
+})
+test('Wading leaves the impact to the ripple splash without a second footfall',t=>{
+ const {g,p,world,sources,sound,unlock}=rig(t)
+ unlock();g.wetness=1;world.water.liquid=()=>true;world.water.level=()=>.19
+ p.x+=2;sound.step()
+ assert.equal(sources.length,3)
+ sound.splash(p.x,p.z,.5,1.3)
+ assert.equal(sources.length,4)
+ assert(sources[3].next.frequency.value>4000)
 })
 test('A sprint at 30 fps plays both contacts of each stride',t=>{
  const {p,g,sources,sound,contexts,unlock}=rig(t)

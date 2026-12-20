@@ -158,7 +158,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  let key=0,fill=0
  let initial=true,elevation=.46
  const shadowX=new T.Vector3(),shadowY=new T.Vector3()
- return {orb,reflection,get night(){return night.value},step(dt,time,p,camera,period,weather,power,nature,prime=false){
+ return {orb,reflection,get night(){return night.value},step(dt,time,p,camera,period,weather,power,nature,prime=false,wetness=0){
   ripples.step(dt)
   const state=states[period],u=initial?1:1-Math.exp(-2.2*dt)
   if(atmosphereLight)atmosphereLight.phase.value+=(period-atmosphereLight.phase.value)*u
@@ -198,6 +198,10 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
   sky.position.copy(camera.position)
   altitude.value=Math.min(1,Math.max(0,(p.y-w.height(p.x,p.z))/295))
   scene.fog.color.copy(horizon.value).lerp(skyColor.value,.48+altitude.value*.23).multiplyScalar(diffuse.value)
+  if(land.film){
+   land.film.water.value=wetness
+   land.film.sky.value.copy(horizon.value).lerp(skyColor.value,.48).multiplyScalar(diffuse.value)
+  }
   scene.fog.density=.00255-.00158*altitude.value+fog.value*.01+
    (w.biome==='jungle'?.0018:w.biome==='snow'?.001:0)*(1-.7*altitude.value)
   orb.position.copy(power);orb.intensity=power.intensity;orb.distance=power.distance;lamp.value.copy(orb.position);watts.value=orb.intensity

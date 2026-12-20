@@ -14,6 +14,26 @@ function tray(cols=25,rows=21){
 const near=(a,b)=>assert(Math.abs(a-b)<1e-7,a+' != '+b)
 const gust={mode:'push',x:20,y:10,z:20,radius:12,strength:1,dx:1,dz:0}
 
+test('Storm and Water have separate volume budgets through a change of power',()=>{
+ const shower={x:20,z:20,radius:8,strength:1}
+ const field={...gust,mode:'rain',radius:8,downpour:true}
+ const {water,h}=tray()
+ const source=tray().h.rain(20,20,8,.0016)
+ h.step(.1,field,null,null,shower)
+ near(water()+h.soaked,source)
+ h.step(.1,{...field,mode:'gather'},null,null,shower)
+ near(water()+h.soaked,2*source)
+ h.step(.1,{...field,downpour:false},null,null,shower)
+ near(water()+h.soaked,(3+.084/.0016)*source)
+ const flat=tray()
+ for(let i=90;i>0;i--){
+  shower.strength=Math.min(1,.022*i)
+  flat.h.step(.1,field,null,null,shower)
+ }
+ const pool=flat.h.level(20,20)-10
+ assert(pool>.005&&pool<.112)
+})
+
 test('A forked strike respects an ice plug, a dry channel and corner contact',()=>{
  const {h,w,id}=tray()
  for(let x=10;x<=32;x+=2)h.rain(x,20,2,.4)

@@ -382,16 +382,19 @@ export function watershed(w){
    }
    for(const [k,s] of born)if(!fire.has(k))fire.set(k,s)
  }
- function step(dt,f,emit,scorch){
+ function step(dt,f,emit,scorch,shower){
    if(!(dt>0&&Number.isFinite(dt)))return
    clock+=dt
    while(clock+1e-9>=.1){
      clock-=.1;tick++
      for(let i=gusts.length-1;i>=0;i--)if((gusts[i].life-=.11)<=0)gusts.splice(i,1)
      const field=f&&Math.abs(f.y-Math.max(0,w.height(f.x,f.z)))<f.radius+6?f:null
+     // A nine-second spell delivers about 10 cm at the centre before
+     // drainage. The directed Water jet keeps its much larger discharge.
+     if(shower?.strength>0)rain(shower.x,shower.z,shower.radius,.0016*shower.strength)
      if(field){
        if(f.mode==='push'||f.mode==='whirl')advect(f)
-       if(f.mode==='rain')rain(f.x,f.z,f.radius,.084*f.strength)
+       if(f.mode==='rain'&&!f.downpour)rain(f.x,f.z,f.radius,.084*f.strength)
        if(f.mode==='ice')freeze(f.x,f.z,f.radius)
        if(f.mode==='fire')heat(f.x,f.z,Math.min(9,f.radius*.5),.19)
      }

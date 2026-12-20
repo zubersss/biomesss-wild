@@ -4,13 +4,13 @@ import * as T from 'three/webgpu'
 import {createLife} from '../src/life.js'
 
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z)
-function valley(height=4){
+function valley(height=4,flash){
  const w={size:4096,depth:3840,cols:2049,biome:'prairie',version:1,
-  height:()=>height,clearAt:()=>false,water:{level:()=>0,fire:new Map(),frozen:()=>false}}
+  height:()=>height,clearAt:()=>false,flash,water:{level:()=>0,fire:new Map(),frozen:()=>false}}
  const p={x:512,y:4,z:512},scene=new T.Scene(),life=createLife(T,scene,w)
  let t=0
- function advance(frames,period=0,field={mode:'idle'}){
-  for(let i=0;i<frames;i++)life.step(1/30,t+=1/30,p,field,period)
+ function advance(frames,period=0,field={mode:'idle'},precipitation=field.mode==='rain'?1:0){
+  for(let i=0;i<frames;i++)life.step(1/30,t+=1/30,p,field,period,precipitation)
  }
  advance(1)
  const herd=life.actors.filter(a=>a.kind==='hart')
@@ -75,6 +75,63 @@ test('Birds avoid blocked clearings and abandon a roost when the bank floods',()
  w.water.level=(x,z)=>Math.hypot(x-b.x,z-b.z)<3?5:0
  advance(16,2)
  assert(!b.roost&&b.vy>0)
+})
+
+const rain={mode:'rain',x:512,y:5,z:512,radius:35,strength:1}
+
+test('Mist and brief showers leave the flock hunting. A downpour brings the herd together in the lee',()=>{
+ const {w,scene,flock,herd,advance}=valley()
+ scene.userData.weather=1
+ advance(120)
+ advance(120,0,rain,0)
+ advance(14,0,rain)
+ assert(flock.every(a=>!a.roost)&&herd.every(a=>!a.sheltering))
+ advance(16)
+ w.canopyAt=(x,z)=>x<517&&x>508?11:-Infinity
+ const calf=herd[4]
+ advance(60,0,rain)
+ const landing=flock.filter(a=>a.roost).length
+ assert(landing>0&&landing<flock.length)
+ advance(240,0,{mode:'idle'},1)
+ assert(flock.filter(a=>a.fold>.98).length>5)
+ assert(herd.slice(0,5).every(a=>a.sheltering&&a.x>517&&a.x<525))
+ assert(distance(calf,calf.dam)<3)
+ // Neither a high bank of mist after rain nor a change of sky traps
+ // the flock on the ground. Normal night shifts resume afterwards.
+ advance(68)
+ assert(flock.some(a=>a.roost)&&flock.some(a=>!a.roost))
+ advance(32)
+ assert(flock.every(a=>!a.roost&&a.fold<.03))
+ assert(herd.every(a=>!a.sheltering))
+ advance(300,2)
+ assert.equal(flock.filter(a=>a.roost).length,4)
+})
+
+test('A recent strike or rising water dislodges resting birds. Attraction and lift still interrupt shelter',()=>{
+ let calls=0
+ const {w,scene,flock,herd,advance}=valley(4,()=>{calls++})
+ scene.userData.weather=1
+ advance(300,0,rain)
+ const a=flock.find(b=>b.fold>.9),x=a.x,z=a.z
+ w.flash(x,4,z)
+ assert.equal(calls,1)
+ assert(!a.roost&&a.panic>0)
+ advance(6,0,rain)
+ assert(a.y>5&&a.vy>0)
+ assert(flock.every(b=>!b.roost||distance(b,{x,z})>=10))
+ const b=flock.find(v=>v.fold>.9&&!v.panic)
+ assert(b)
+ const shore={x:b.x,z:b.z}
+ w.water.level=(x,z)=>distance(shore,{x,z})<2?5:0
+ advance(17,0,rain)
+ assert(!b.roost&&b.vy>0)
+ const adult=herd.find(a=>a.sheltering)
+ assert(adult)
+ w.attract(adult.x+5,adult.z,9,5)
+ advance(2,0,rain)
+ assert(adult.curious&&!adult.sheltering)
+ advance(3,0,{mode:'lift',strength:1,x:adult.x,y:4,z:adult.z,radius:7})
+ assert(adult.panic&&!adult.curious&&adult.vy>0)
 })
 
 test('A school rises into Gather, arcs with Whirl, then re-enters the river without spamming ripples',()=>{
