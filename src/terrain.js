@@ -83,11 +83,31 @@ function probe(w,n,rows,x,z,sx,sz,bytes,i){
   bytes[i+3]=Math.round((1-shade)*255);
 }
 
-function surface(T,biome,noise,clock){
+// The two ridge angles follow sun and moon. Update them with the same
+// edit halo as diffuse lighting, independent of the time of day.
+export function ridgeSlope(h,n,rows,x,z,dx,dz){
+  const base=h[z*n+x]+.07,inv=.5/Math.sqrt(dx*dx+dz*dz)
+  let rise=0
+  for(let j=1;j*Math.max(Math.abs(dx),Math.abs(dz))<=radius;j*=2){
+    const u=x+dx*j,v=z+dz*j
+    if(u<0||u>=n||v<0||v>=rows)break
+    rise=Math.max(rise,(h[v*n+u]-base)*inv/j)
+  }
+  return Math.min(1,rise)
+}
+
+function surface(T,biome,noise,clock,sunSlope){
   const m=new T.MeshLambertNodeMaterial();
   // Filter indirect diffuse only. Sun, moon, fire and spell lights
   // still reach surfaces in deep cuts from their actual directions.
   class HorizonLight extends T.PhongLightingModel{
+    direct(input,builder){
+      if(!input.lightNode?.light?.isDirectionalLight)return super.direct(input,builder)
+      const horizons=attribute('ridges','vec2')
+      const edge=mix(horizons.x,horizons.y,sunSlope.y)
+      const shadow=smoothstep(.012,.17,edge.sub(sunSlope.x))
+      super.direct({...input,lightColor:input.lightColor.mul(shadow.mul(-.81).add(1))},builder)
+    }
     indirect(builder){
       super.indirect(builder);
       const sky=attribute('horizon','vec4');
@@ -139,7 +159,8 @@ function surface(T,biome,noise,clock){
     const hollow=sin(p.x.mul(.098).add(p.y.mul(.106))).add(sin(p.x.mul(.272).sub(p.y.mul(.126))).mul(.54));
     const ribbons=sin(p.x.mul(.185).add(p.y.mul(.25)).add(hollow.mul(1.44)).add(1.571)).mul(.53).add(hollow.mul(.25));
     const pigment=mix(color(0xe8614e),color(0xffeb97),smoothstep(-.72,.58,sin(p.x.mul(.104).add(p.y.mul(.143))).add(sin(p.x.mul(.18).sub(p.y.mul(.061)).add(1.571)))));
-    const petals=smoothstep(.27,.76,ribbons).mul(jungle?.13:.43).mul(smoothstep(9,42,positionWorld.sub(cameraPosition).length()));
+    const clumps=patches.g.sub(.5).mul(.84).add(grit.r.sub(.5).mul(.36))
+    const petals=smoothstep(.26,.77,ribbons.add(clumps)).mul(jungle?.15:.45).mul(smoothstep(9,42,positionWorld.sub(cameraPosition).length()));
     const turf=mix(mix(grass,pigment,petals),stone,cliff);
     const snow=smoothstep(92,133,y.add(hills.g.mul(21)));
     ground=mix(turf,color(0xdae4e1),snow.mul(cliff.oneMinus()));
@@ -162,10 +183,13 @@ export function createTerrain(T,scene,world,noiseMap,heights){
   const far=ranges[2][0],ids=[...new Set(indices.slice(far))],remap=new Uint16Array(S*S)
   ids.forEach((v,i)=>remap[v]=i)
   const buffers=[new T.BufferAttribute(indices,1),new T.BufferAttribute(indices.slice(far).map(i=>remap[i]),1)]
-  const clock=uniform(0),mat=surface(T,world.biome,noiseMap,clock)
+  const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope)
   const N=world.cols||513,rows=world.rows||513,h=world.heights,packed=heights.image.data
   const tiles=(N-1)/L,deep=(rows-1)/L,all=new Map(),pool=[[],[]],stride=heights.image.width
   const last=world.changed?null:h.slice(),origin=uniform(new T.Vector2(-1,-1))
+  // A second consumer (the airborne grain solver) runs after land has
+  // cleared the dirty set. Retain exact spans for this revision only.
+  const edits=world.terrainRows={low:new Uint16Array(rows),high:new Uint16Array(rows)}
   let ox=-1,oz=-1,version=-1,rebuild=-1
   function encode(x,z){
     const i=z*N+x,k=4*((z-oz)*stride+x-ox),height=Math.min(65535,Math.max(0,Math.round((h[i]+64)*128)))
@@ -206,13 +230,15 @@ export function createTerrain(T,scene,world,noiseMap,heights){
     tile.dirty=false
   }
   function relight(tile){
-    const {g,x,z}=tile,{horizon,normal}=g.attributes
+    const {g,x,z}=tile,{horizon,normal,ridges}=g.attributes
     const data=horizon.array,normals=normal.array
     eachSample(tile,radius,(b,id)=>{
       const inv=-1/normals[b*3+1]
-      probe(world,N,rows,x+id%S,z+Math.floor(id/S),normals[b*3]*inv,normals[b*3+2]*inv,data,4*b)
+      const u=x+id%S,v=z+Math.floor(id/S)
+      probe(world,N,rows,u,v,normals[b*3]*inv,normals[b*3+2]*inv,data,4*b)
+      ridges.setXY(b,ridgeSlope(h,N,rows,u,v,-1,-2),ridgeSlope(h,N,rows,u,v,1,-3))
     })
-    horizon.needsUpdate=true;tile.patch=null
+    ridges.needsUpdate=horizon.needsUpdate=true;tile.patch=null
   }
   function acquire(coarse){
     if(pool[coarse].length)return pool[coarse].pop()
@@ -223,6 +249,7 @@ export function createTerrain(T,scene,world,noiseMap,heights){
     // Versioned uploads only. DynamicDrawUsage forces WebGPU uploads
     // every frame, even while the landscape and its light stay still.
     g.setAttribute('horizon',light)
+    g.setAttribute('ridges',new T.BufferAttribute(new Uint8Array(g.attributes.position.count*2),2,true))
     g.setIndex(buffers[coarse]);g.boundingSphere=new T.Sphere()
     const mesh=new T.Mesh(g,mat)
     mesh.receiveShadow=true
@@ -243,9 +270,11 @@ export function createTerrain(T,scene,world,noiseMap,heights){
       rebuild=world.rebuild
     }
     if(version!==world.version){
+      edits.low.fill(N);edits.high.fill(0);edits.revision=version;edits.version=world.version
       let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity
       function dirty(k){
         const u=k%N,v=Math.floor(k/N)
+        edits.low[v]=Math.min(edits.low[v],u);edits.high[v]=Math.max(edits.high[v],u)
         left=Math.min(left,u);top=Math.min(top,v);right=Math.max(right,u);bottom=Math.max(bottom,v)
         if(u>=ox&&u<ox+stride&&v>=oz&&v<oz+stride){encode(u,v);heights.needsUpdate=true}
         if(reset)return
@@ -263,6 +292,7 @@ export function createTerrain(T,scene,world,noiseMap,heights){
       }
       if(last){for(let k=0;k<h.length;k++)if(h[k]!==last[k]){last[k]=h[k];dirty(k)}}
       else{world.changed.forEach(dirty);world.changed.clear();world.renderedVersion=world.version}
+      edits.first=top;edits.last=bottom
       // land() consumes changed before the meadow resamples its roots.
       world.lastTerrainEdit=!reset&&left<=right?{x:left+right,z:top+bottom,r:3+Math.max(right-left,bottom-top),
         revision:version,version:world.version}:null
@@ -288,6 +318,7 @@ export function createTerrain(T,scene,world,noiseMap,heights){
     }
   }
   update.origin=origin
+  update.sunSlope=sunSlope.value
   update.dispose=()=>{for(const tile of [...all.values(),...pool.flat()]){scene.remove(tile.mesh);tile.g.dispose()}mat.dispose()}
   update({x:512,y:8,z:512},0)
   return update

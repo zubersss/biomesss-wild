@@ -1,5 +1,6 @@
 // A fixed set of rigs serves the current valley. The flock and herd can
 // change habitat, while residents always retain their individual homes.
+import {createShoal,fishRig,schoolSize} from './shoal.js'
 const clamp=(x,lo,hi)=>Math.min(hi,Math.max(lo,x))
 const range=(a,x,z)=>Math.hypot(a.x-x,a.z-z)
 const tau=2*Math.PI
@@ -158,7 +159,8 @@ function inhabitants(T,scene,biome){
   }
   return {root,head,tail,wings,beads:[{b:head,y:.042,z:.168,r:.025,c:0xffba44}]}
  }
- const rigs={resident:Array.from({length:5},(_,i)=>resident(i)),hart:Array.from({length:10},(_,i)=>hart(i)),swift:Array.from({length:10},swift)}
+ const rigs={resident:Array.from({length:5},(_,i)=>resident(i)),hart:Array.from({length:10},(_,i)=>hart(i)),swift:Array.from({length:10},swift),
+  trout:Array.from({length:schoolSize},(_,i)=>fishRig(i,biome,joint,vertex,plume,index))}
  const g=new T.BufferGeometry()
  g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.setAttribute('color',new T.Float32BufferAttribute(colors,3))
  g.setAttribute('skinIndex',new T.Uint16BufferAttribute(joints,4));g.setAttribute('skinWeight',new T.Float32BufferAttribute(weights,4))
@@ -226,17 +228,19 @@ function pose(a,w,t,dt,night){
  const watch=focus?clamp(wrap(Math.atan2(a.lookX-a.x,a.lookZ-a.z)-a.turn),-.78,.78):sway*.18
  a.gaze+=(watch-a.gaze)*(1-Math.exp(-dt*4))
  if(bird){
-  const glide=a.panic?0:clamp(1+3*Math.sin(.91*t+a.id*.51),0,1)
+  const soar=clamp(1+3*Math.sin(.91*t+a.id*.51),0,1)
+  const glide=a.glide+=((a.panic?0:soar*clamp(1.26-a.vy*.22,0,1))-a.glide)*(1-Math.exp(-dt*5.8))
   const beat=a.phase
   r.root.rotation.z=clamp(-a.bank*.64,-.79,.79)
   r.root.rotation.x=-clamp(a.vy*.058,-.42,.48)
   r.head.rotation.y=a.gaze
   r.tail.rotation.x=.11*sway+.16*glide
-  r.tail.rotation.y=a.bank*.38
+  r.tail.rotation.y=clamp(a.bank*.38,-.52,.52)
   for(const {s,shoulder,wrist} of r.wings){
-   shoulder.rotation.z=s*(.14+.87*Math.sin(beat)*(1-glide))
-   wrist.rotation.z=s*(-.26+.54*Math.sin(beat-.86)*(1-glide))
-   wrist.rotation.y=s*(.17+.23*glide+.08*Math.cos(beat))
+   const beatScale=(1-glide)*(.94-.14*s*clamp(a.bank,-1,1))
+   shoulder.rotation.z=s*(.14+.87*Math.sin(beat)*beatScale)
+   wrist.rotation.z=s*(-.26+.54*Math.sin(beat-.86)*beatScale)
+   wrist.rotation.y=s*(.17+.23*glide+.08*Math.cos(beat)+.11*s*clamp(a.bank,-1,1))
   }
   return
  }
@@ -266,6 +270,7 @@ function pose(a,w,t,dt,night){
 
 export function createLife(T,scene,w){
  const actors=[],habitats=new Map(),batch=inhabitants(T,scene,w.biome)
+ const shoal=createShoal(w,batch)
  let hx=-500,hz=-500,seed=1,sector
  const random=()=>((seed=Math.imul(seed,1664525)+1013904223)>>>0)/4294967296
  const inside=(x,z)=>x>=2&&z>=2&&x<=w.size-2&&z<=w.depth-2
@@ -288,10 +293,11 @@ export function createLife(T,scene,w){
  }
  function add(kind,x,z,id){
   const a={kind,x,z,id,homeX:x,homeZ:z,y:surface(x,z),vx:0,vz:0,vy:0,turn:id*2,phase:id,
-   time:0,panic:0,tx:x,tz:z,rig:batch.rigs[kind][id],gaze:0,graze:0,air:0,bank:0,curious:0}
+   time:0,panic:0,tx:x,tz:z,rig:batch.rigs[kind][id],gaze:0,graze:0,air:0,bank:0,curious:0,glide:0}
   actors.push(a);return a
  }
  function reset(){
+  shoal.reset()
   actors.length=0;hx=hz=-500;habitats.clear();sector=undefined;batch.begin();batch.end()
   for(const [i,[x,z]] of [[498,479],[507,470],[484,474],[482,456],[512,476]].entries())add('resident',x,z,i)
  }
@@ -346,6 +352,7 @@ export function createLife(T,scene,w){
  // Only the animals that initially saw the threat warn their neighbours.
  // Otherwise a pair can repeatedly re-alarm one another forever.
  w.disturb=(x,z,r,u=1)=>{
+  shoal.disturb(x,z,r,u)
   for(const a of actors)if(range(a,x,z)<r){
    alarm(a,x,z,u)
    if(a.kind!=='resident')for(const b of actors)
@@ -354,6 +361,7 @@ export function createLife(T,scene,w){
  }
  w.attract=(x,z,radius,seconds=8)=>{
   if(!Number.isFinite(x+z+radius+seconds)||radius<=0)return
+  shoal.attract(x,z,radius,seconds)
   for(const a of actors){
    if(range(a,x,z)>radius||a.panic)continue
    a.curious=seconds;a.lookX=x;a.lookZ=z;a.time=0
@@ -406,9 +414,14 @@ export function createLife(T,scene,w){
   const d=range(a,a.tx,a.tz),v=Math.min(d*1.8,bird?11:a.panic?folk?4.3:8:a.curious?2.33:folk?1.39:1.04)
   const gain=d>.42?v/d:0,drag=1-Math.exp(-dt*(bird?2.3:5))
   let vx=(a.tx-a.x)*gain,vz=(a.tz-a.z)*gain
+  let flockX=0,flockZ=0,near=0
   for(const b of actors)if(b!==a&&a.kind===b.kind){
    const dx=a.x-b.x,dz=a.z-b.z,q=dx*dx+dz*dz
    if(q>0&&q<4){vx+=dx*(4-q);vz+=dz*(4-q)}
+   if(bird&&q<11*11){flockX+=b.vx;flockZ+=b.vz;near++}
+  }
+  if(near&&!a.panic){
+   vx+=.24*(flockX/near-vx);vz+=.24*(flockZ/near-vz)
   }
   a.vx+=(vx-a.vx)*drag;a.vz+=(vz-a.vz)*drag
   if(f?.strength>0&&['fire','crush','lift','whirl','throw','push','gather'].includes(f.mode)){
@@ -437,25 +450,39 @@ export function createLife(T,scene,w){
   const floor=bird?skyline(a.x,a.z):surface(a.x,a.z)
   if(bird){
    const ahead=skyline(clamp(a.x+.87*a.vx,2,w.size-2),clamp(a.z+.87*a.vz,2,w.depth-2))
-   const alt=Math.max(floor,ahead)+(a.panic?23:a.curious?5:night?6:12)+1.65*Math.sin(a.id+t)
+   // Two samples ahead allow the flock to climb before entering a grove.
+   // Stagger lookups so that each bird checks just four times per second.
+   if(w.canopyAt&&t>=(a.scan??a.id*.02)){
+    a.scan=t+.25
+    a.canopy=Math.max(w.canopyAt(a.x+.36*a.vx,a.z+.36*a.vz),
+      w.canopyAt(a.x+.89*a.vx,a.z+.89*a.vz))
+   }
+   const wetBank=w.height(a.x,a.z)<-.65&&!w.water.frozen?.(a.x,a.z)
+   const dip=wetBank&&a.id%3===0&&!a.panic&&Math.sin(.76*t+a.id*2.4)>.14
+   const clearance=a.panic?23:dip?1.1:a.curious?5:night?6:12
+   const alt=Math.max((a.canopy??-Infinity)+2.35,
+    Math.max(floor,ahead)+clearance+(dip?.19:1.65)*Math.sin(a.id+t))
    a.vy+=((alt-a.y)*3.1-2.4*a.vy)*dt
   }else a.vy-=19.6*dt
   a.y+=a.vy*dt
-  const minimum=floor+(bird?2:wet?-Math.min(.22,floor-w.height(a.x,a.z)):0)
+  const minimum=floor+(bird?.78:wet?-Math.min(.22,floor-w.height(a.x,a.z)):0)
   if(a.y<minimum){a.y=minimum;a.vy=Math.max(0,a.vy)}
   if(wet&&!bird&&a.y<=floor&&t>=(a.splash||0)){w.ripple?.(a.x,a.z,.22,1.1);a.splash=t+.72}
+  if(wet&&bird&&a.y<=floor+1.28&&t>(a.splash||0)){
+   w.ripple?.(a.x,a.z,.034,.62);shoal.disturb(a.x,a.z,4.5,.15);a.splash=t+1.6
+  }
   const speed=Math.hypot(a.vx,a.vz)
   const angle=speed>.15?wrap(Math.atan2(a.vx,a.vz)-a.turn):0
   a.turn+=angle*drag
   a.bank+=(angle-a.bank)*drag
   a.air+=(clamp((a.y-floor)*2.3,0,1)-a.air)*drag
-  if(bird)a.phase+=dt*(a.panic?13:7.9)
+  if(bird)a.phase+=dt*(a.panic?13:7.9+clamp(a.vy*.4,-1,3))
   else{
    const stride=.24+.16*clamp((speed-1.6)*.41,0,1)
    a.phase+=Math.PI*Math.hypot(a.x-oldX,a.z-oldZ)/(2*stride*(a.kind==='hart'&&a.id%5===4?.71:1))
   }
  }
- return {actors,reset,step(dt,t,p,f,period){
+ return {actors,fish:shoal.fish,reset,step(dt,t,p,f,period){
   if(range(p,hx,hz)>140)populate(p,t)
   batch.begin()
   for(const a of actors){
@@ -466,6 +493,7 @@ export function createLife(T,scene,w){
     batch.illuminate(a.rig)
    }
   }
+  shoal.step(dt,t,p,f)
   batch.end()
  }}
 }

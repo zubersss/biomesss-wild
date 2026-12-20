@@ -47,7 +47,8 @@ export function sunflowers(T,scene,w,time,roots){
   // them. Use reflected light so the flowers darken at night.
   const ray=attribute('rayWeight','float');
   m.colorNode=vec3(1.08,1.1,1.02).add(ray.mul(vec3(.72,.68,.32)));
-  m.emissiveNode=varying(vec3(.38,.16,.046).mul(ray).mul(roots.moon).mul(effect.w).mul(effect.z));
+  const cold=root.w.negate().mul(32).clamp(0,1);
+  m.emissiveNode=varying(mix(vec3(.38,.16,.046).mul(ray).mul(roots.moon),vec3(.175,.33,.46),cold).mul(effect.w).mul(effect.z));
   // Released rays retract into the disk. Seeds, stem and leaves stay
   // attached under wind and come away with a strong gravity pull.
   const p=mix(attribute('position','vec3'),vec3(...center),ray.mul(effect.w.oneMinus()));
@@ -60,24 +61,24 @@ export function sunflowers(T,scene,w,time,roots){
     .mul(smoothstep(0,2.5,age).oneMinus()).mul(roots.wave.w);
   const lean=effect.xy.mul(255).sub(128).div(126).add(offset.div(range.max(1)).mul(pulse).mul(.38));
   const gust=wave.mul(.15).add(.2);
-  const lateral=xz.add(lean.add(vec2(gust,gust.mul(.47))).mul(p.y.mul(p.y)).mul(.38));
+  const lateral=xz.add(lean.add(vec2(gust,gust.mul(.47))).mul(p.y.mul(p.y)).mul(.38).mul(cold.mul(-.88).add(1)));
   const height=p.y.mul(lean.dot(lean).mul(.67).oneMinus().max(.2));
   const fade=smoothstep(38,65,root.xyz.sub(cameraPosition).length()).oneMinus()
     .mul(smoothstep(.57,1.62,root.xz.sub(cameraPosition.xz).length()));
-  m.positionNode=root.xyz.add(vec3(lateral.x,height,lateral.y).mul(root.w.mul(fade).mul(effect.z)));
+  m.positionNode=root.xyz.add(vec3(lateral.x,height,lateral.y).mul(root.w.abs().mul(fade).mul(effect.z)));
   const model=new T.Mesh(g,m);
   model.name='Sunflowers · east and west banks';
   model.receiveShadow=true;
   scene.add(model);
-  let revision=-1;
+  let revision=-1,snowVersion=-1;
   function step(p){
-    if(w.version!==revision){
-      revision=w.version;
+    if(w.version!==revision||roots.snowVersion!==snowVersion){
+      revision=w.version;snowVersion=roots.snowVersion;
       let j=0;
       for(const [x,z,k,a] of sites){
         const y=w.height(x,z);
         if(y<.25||w.clearAt(x,z))continue;
-        locations.setXYZW(j,x,y,z,k);poses.setXY(j++,Math.cos(a),Math.sin(a));
+        locations.setXYZW(j,x,y,z,roots.frozenAt(x,z)?-k:k);poses.setXY(j++,Math.cos(a),Math.sin(a));
       }
       g.instanceCount=j;
       locations.needsUpdate=poses.needsUpdate=true;

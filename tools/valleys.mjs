@@ -37,6 +37,26 @@ try{
  await show('start')
  await page.tap('.tc-page');await page.tap('.tc-growth')
  assert.equal(await page.evaluate(()=>wild.key),'bloom')
+ for(const group of [['aurora','lanterns','spring','reef','vine'],['fault','slip','vent','swarm','bridge']]){
+  await page.tap('.tc-page')
+  for(const id of group){
+   await page.tap('.tc-sel.tc-'+id)
+   assert.equal(await page.evaluate(()=>wild.key),id)
+  }
+ }
+ await show('quick')
+ // Exercise the direct keyboard shortcuts synchronously, so the frame
+ // controller can't pause the sandbox between the two keyboard events.
+ const keys=await page.evaluate(()=>{
+  const selected=[]
+  for(let i=1;i<=5;i++){
+   wild.paused=false
+   for(const kind of ['keydown','keyup'])window.dispatchEvent(new KeyboardEvent(kind,{code:'Digit'+i,shiftKey:true}))
+   selected.push(wild.key)
+  }
+  return selected
+ })
+ assert.deepEqual(keys,['fault','slip','vent','swarm','bridge'])
  await page.tap('#dock > .tc-sword:not(.tc-sel)');await page.tap('.tc-sel:nth-of-type(5)')
  assert.equal(await page.evaluate(()=>wild.key),'shear')
  await page.tap('#choose');await page.tap('#wheel button:first-child');await page.tap('#choices button:first-child')
@@ -103,7 +123,7 @@ try{
   }
   return used.size
  })
- assert.equal(spells,40)
+ assert.equal(spells,45)
  await show('spells')
  console.log(spells,'spells,',errors.length,'errors')
  assert.deepEqual(errors,[])

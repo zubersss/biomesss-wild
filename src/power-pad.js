@@ -3,6 +3,11 @@
 // IDs on the right are Wild spells, including those in the full wheel.
 const motif=d=>'<path d="'+d+'" stroke="currentColor" stroke-linejoin="round" fill="none" stroke-width="1.6" stroke-linecap="round"/>'
 const ICONS = {
+  fault:motif('M2 17L7 9L10 12 M13 11L16 8L22 17H15 M16 2L9 10L13 13L7 22 M3 5L5 6 M19 5L21 3'),
+  slip:motif('M2 9Q6 12 11 8T21 6 M2 13Q6 16 11 12T21 10 M2 17Q6 20 11 16T21 14 M18 2L22 6L17 7'),
+  vent:motif('M2 20L8 13H16L22 20Z M10 20L13 16 M8 10Q3 8 8 4 M12 10C16 7 9 6 13 2 M16 10Q21 8 17 5'),
+  swarm:motif('M12 20C8 17 8 12 12 10C16 12 16 17 12 20Z M10 14H14 M12 10C5 -2 -2 12 9 13 M12 10C19 -2 26 12 15 13 M2 17H6 M4 15V19 M18 3H22 M20 1V5'),
+  bridge:motif('M2 16C2 4 22 4 22 16 M6 16C6 9 18 9 18 16 M1 19Q4 17 7 19T13 19T19 19T23 19 M12 2V5 M10.5 3.5H13.5'),
   lanterns:motif('M12 18Q4 18 2 10Q8 10 12 18Q16 10 22 10Q20 18 12 18 M8 12Q8 7 12 3Q16 7 16 12M5 21H19'),
   aurora:motif('M2 16Q6 16 9 11T15 10T22 6 M2 20Q6 20 9 15T15 14T22 10 M4 6H10M7 3V9'),
   spring:motif('M12 17V6M10 17Q7 4 3 10M14 17Q17 4 21 10 M7 16Q-1 20 12 21Q25 20 17 16M12 3V2'),
@@ -38,12 +43,15 @@ const ICONS = {
   spacecut: '<path d="M12 2l-2.500 4 3 3-3.500 3.500 3 3.500-2.500 3.500 2.500 2.500 2.500-3-2.500-3 3-3.500-3-3.500 2.500-3.500z" fill="#000" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round"/><path d="M6 6l-2 6 2 6M18 6l2 6-2 6" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round"/>',
   timecut: '<path d="M8 3h9M6 21h9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M9 3c0 4 3.500 5.500 3.500 7.500M16.500 3c0 3-2 4.500-3 5.500M7 21c0-4 3.500-5.500 3.500-8.500M14 21c0-4-2.500-5.500-3.500-8.500" fill="none" stroke="currentColor" stroke-width="1.700" stroke-linecap="round"/><path d="M3 18L21 6" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/>',
 };
+export const elements=['fault','slip','vent','swarm','bridge']
 const pages=[
  [['wind','whirl','push'],['fire','fire','fireball','wave','sun'],['water','rain','out'],['gravity','gather','lift','hole','crush'],['ice','ice','frost']],
  [['lightning','bolt','orb','storm'],['mist','mist'],['growth','bloom','grow','heal','giant'],['time','slow','rewind'],['space','door','loop','bore']],
  ['aurora','lanterns','spring','reef','vine'].map(id=>[id,id]),
+ elements.map(id=>[id,id]),
  [['iaido','dash'],['oneline','shear'],['crescent','slash'],['ward','guard','keep'],['flying','lance']]
 ]
+const swordPage=pages.length-1
 const light=['sun','light','day']
 const glyph=k=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+ICONS[k]+'</svg>'
 const double={fire:'out',gather:'lift',bolt:'orb',bloom:'heal',light:'day',ice:'frost',door:'loop'}
@@ -64,8 +72,8 @@ export function powerPad(g,select,catalog){
   select(id);g.note(title(id)+(list.length>1?' · Tap again for '+title(list[(list.indexOf(id)+1)%list.length]):''))
  }
  const arc=pages[0].map((_,i)=>button('sel',()=>choose(pages[page][i])))
- const flip=button('page',()=>{page=(page+1)%3;paint()})
- const sword=button('sword',()=>{if(page===3){page=previous;select(pages[page][0][1])}else{previous=page;select('dash')}})
+ const flip=button('page',()=>{page=(page+1)%swordPage;paint()})
+ const sword=button('sword',()=>{if(page===swordPage){page=previous;select(pages[page][0][1])}else{previous=page;select('dash')}})
  const sun=button('sun',()=>choose(light))
  flip.ariaLabel='Next powers';sword.ariaLabel='Toggle sword';sun.ariaLabel='Lantern or change sky'
  sword.innerHTML=glyph('sword');sun.innerHTML=glyph('sun')
@@ -86,25 +94,29 @@ export function powerPad(g,select,catalog){
  }
  addEventListener('resize',layout);layout()
  function paint(){
-  flip.hidden=page===3
-  flip.innerHTML='<span class="tc-dots">'+[0,1,2].map(i=>'<i class="'+(page===i?'on':'')+'"></i>').join('')+'</span>'
+  flip.hidden=page===swordPage
+  flip.ariaLabel='Next powers · Page '+(page+1)+' of '+swordPage
+  flip.innerHTML='<span class="tc-dots">'+pages.slice(0,swordPage).map((_,i)=>'<i class="'+(page===i?'on':'')+'"></i>').join('')+'</span>'
   arc.forEach((b,i)=>{
    const row=pages[page][i]
-   b.className='tc-btn tc-sel tc-'+(page===3?'sword':row[0])+(row.slice(1).includes(g.key)?' sel':'')
+   b.className='tc-btn tc-sel tc-'+(page===swordPage?'sword':row[0])+(row.slice(1).includes(g.key)?' sel':'')
    b.innerHTML=glyph(row[0]);b.ariaLabel=row.slice(1).map(title).join(' / ');b.title=b.ariaLabel
+   if(elements.includes(row[0]))b.setAttribute('aria-keyshortcuts','Shift+'+(i+1))
+   else b.removeAttribute('aria-keyshortcuts')
    b.setAttribute('aria-pressed',b.classList.contains('sel'))
   })
-  sword.classList.toggle('sel',page===3);sun.classList.toggle('sel',light.slice(1).includes(g.key))
+  sword.classList.toggle('sel',page===swordPage);sun.classList.toggle('sel',light.slice(1).includes(g.key))
  }
  function sync(){
   const bank=pages.findIndex(rows=>rows.some(row=>row.slice(1).includes(g.key)))
   if(bank>=0)page=bank
-  else if(page===3)page=previous
+  else if(page===swordPage)page=previous
   const row=pages.flat().find(row=>row.slice(1).includes(g.key))||light
   const icon=({fireball:'fireball',out:'out',hole:'hole',lift:'fields'})[g.key]||row[0]
   knob.innerHTML=glyph(icon)
-  pad.className='tc-pad tc-'+(bank===3?'sword':row[0])
+  pad.className='tc-pad tc-'+(bank===swordPage?'sword':row[0])
   label.textContent=title(g.key);pad.ariaLabel='Cast '+title(g.key)
+  pad.setAttribute('aria-keyshortcuts','R')
   paint()
  }
  function begin(){

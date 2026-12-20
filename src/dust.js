@@ -13,6 +13,8 @@ export function createDust(T,scene,w){
  const tex=new T.CanvasTexture(cv)
  const mat=new T.MeshBasicMaterial({map:tex,transparent:true,depthWrite:false,color:w.biome==='snow'?0xe8f2ff:w.biome==='dunes'?0xf5cb90:0xd1ad82,opacity:.29})
  const mesh=new T.InstancedMesh(new T.PlaneGeometry(),mat,n)
+ mesh.name='Windborne dust';mesh.userData.noMirror=true
+ const light=new T.Color()
  mesh.frustumCulled=false;mesh.visible=false;scene.add(mesh)
  const body=new T.Object3D(),pool=Array.from({length:n},()=>({age:0,end:0}))
  let cursor=0,budget=16,wind=0
@@ -34,18 +36,41 @@ export function createDust(T,scene,w){
     Object.assign(b,{x,y:y+.27,z,dx:11,dy:.49,dz:3.2,age:0,end:2+rng()*3,r:1.52+rng()*1.7,angle:0,drifting:true})
    }
   }
+  const daylight=scene.userData.daylight??1,orb=scene.userData.orb
   for(const p of pool){
    if(p.age>=p.end)continue
    p.age+=dt
-   const u=Math.min(1,p.age/p.end),dx=p.x-f.x,dz=p.z-f.z,d=Math.hypot(dx,dz)
-   if(f.mode==='whirl'&&d<f.radius){p.dx-=dz*dt*4;p.dz+=dx*dt*4;p.dy+=dt*4}
+   const u=Math.min(1,p.age/p.end),dx=p.x-f.x,dz=p.z-f.z,dy=p.y-f.y,d=Math.hypot(dx,dz)
+   const influence=Math.max(0,1-Math.hypot(d,dy*.65)/Math.max(.1,f.radius))*f.strength*dt
+   if(influence>0){
+    if(f.mode==='whirl'){
+     // Same spin as the fine grain column. A heavier impact cloud
+     // remains wider, drawing inward and climbing more slowly.
+     const spin=19/Math.max(1,d),follow=Math.min(1,6*influence)
+     p.dx+=(-dx*1.4-dz*spin-p.dx)*follow;p.dz+=(-dz*1.4+dx*spin-p.dz)*follow
+     p.dy+=influence*21
+    }else if(f.mode==='gather'){
+     const k=Math.min(1,6*influence)
+     p.dx+=(-dx*2.8-p.dx)*k;p.dz+=(-dz*2.8-p.dz)*k;p.dy+=(-dy*2.8-p.dy)*k
+    }else if(f.mode==='push'){
+     p.dx+=(f.dx||0)*influence*66;p.dz+=(f.dz||0)*influence*66;p.dy+=(f.dy||0)*influence*66
+    }else if(f.mode==='lift'||f.mode==='fire')p.dy+=18*influence
+    else if(f.mode==='crush'||f.mode==='rain')p.dy-=33*influence
+   }
    p.x+=(p.dx+1.6)*dt;p.dy-=dt*1.55;p.y=Math.max(w.height(p.x,p.z)+.14,p.y+dt*p.dy);p.z+=p.dz*dt
    p.dx*=1-dt*1.5;p.dz*=1-dt*1.5
    body.position.set(p.x,p.y,p.z);body.quaternion.copy(camera.quaternion);body.rotateZ(p.drifting?.04:p.angle+u*.55)
    body.scale.setScalar(p.r*(.38+.86*Math.sin(Math.PI*u))*Math.min(1,(1-u)*3))
    if(p.drifting){body.scale.x*=2.73;body.scale.y*=.31}
-   body.updateMatrix();mesh.setMatrixAt(i++,body.matrix)
+   const exposure=Math.min(1,4*u)*Math.min(1,3*(1-u))
+   light.setRGB(.15+.85*daylight,.20+.80*daylight,.34+.66*daylight)
+   if(orb?.intensity>0){
+    const warm=Math.min(1.7,.52*orb.intensity/(6+orb.position.distanceToSquared(body.position)))
+    light.r+=orb.color.r*warm;light.g+=orb.color.g*warm;light.b+=orb.color.b*warm
+   }
+   body.scale.multiplyScalar(.38+.62*exposure)
+   body.updateMatrix();mesh.setColorAt(i,light);mesh.setMatrixAt(i++,body.matrix)
   }
-  mesh.count=i;mesh.visible=i>0;if(i)mesh.instanceMatrix.needsUpdate=true
+  mesh.count=i;mesh.visible=i>0;if(i)mesh.instanceMatrix.needsUpdate=mesh.instanceColor.needsUpdate=true
  }
 }

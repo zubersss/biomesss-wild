@@ -1,4 +1,5 @@
 import {attribute,normalViewGeometry,positionLocal,sin,vec3} from 'three/tsl';
+import {groveShade} from './grove-shade.js';
 
 const tau=Math.PI*2;
 function random(seed){
@@ -51,6 +52,7 @@ function grow(T,biome,lod){
   const bark=new T.Color(palm?0x986434:0x674833);
   const high=new T.Color(pine?0xd2eeff:palm?0x9bac47:jung?0x7ec251:0x84c27d);
   const low=new T.Color(pine?0x224153:jung?0x083c3b:0x18594d);
+  const mid=low.clone().lerp(high,pine?.58:.46),rim=low.clone().lerp(high,.74);
   function pt(x,y,z,col,light=1,bend=.1,u=.0625,v=.0625){
     vertices.push(x,y,z);flex.push(bend);uv.push(u,v);
     colors.push(col.r*light,col.g*light,col.b*light);
@@ -93,9 +95,26 @@ function grow(T,biome,lod){
       }
       return;
     }
+    if(lod===2&&!pine){
+      // Irregular overlapping lobes shade their neighbours at the edges.
+      // Stagger the summit and lean each lobe into its branch direction.
+      const n=palm?7:6,ry=r*(palm?.28:.82),dx=Math.cos(a),dz=Math.sin(a);
+      const foot=pt(x,y-.85*ry,z,low,.62);
+      const top=pt(x+.17*r*dx,y+ry,z+.17*r*dz,high,.82+.25*leafRand(),.57);
+      for(let i=0;i<n;i++){
+        const angle=a+i*tau/n+.29*(leafRand()-.5);
+        const radius=r*(.89+.34*leafRand()),u=Math.cos(angle),v=Math.sin(angle);
+        const out=u*dx+v*dz,edge=leafRand();
+        const k=pt(x+radius*u,y+ry*(.58*edge-.36),z+radius*v,
+          edge>.65?rim:mid,.58+.22*out+.27*edge,.51);
+        const next=i===n-1?top+1:k+1;
+        indices.push(foot,k,next,top,next,k);
+      }
+      return;
+    }
     if(pine){
       // Drooping fir boughs have a separate snow shelf and a dark skirt.
-      const n=lod===2?5:lod?9:16
+      const n=lod===2?6:lod?9:16
       const tip=pt(x,y+r*1.14,z,high,1.12,.54)
       for(let j=0;j<n;j++){
         const t=tau*j/n+a,rad=r*(.78+.2*leafRand()),dx=Math.cos(t)*rad,dz=Math.sin(t)*rad
@@ -108,9 +127,9 @@ function grow(T,biome,lod){
       }
       return
     }
-    const n=lod===2?4:lod?6:9,ry=r*(palm?.24:.71);
+    const n=lod?6:9,ry=r*(palm?.24:.71);
     const bottom=pt(x,y-.76*ry,z,low,.78),top=pt(x,y+ry,z,high,1.09,.68);
-    const rings=lod===2?1:lod?2:3;
+    const rings=lod?2:3;
     for(let b=0;b<rings;b++){
       for(let j=0;j<n;j++){
         const t=j*tau/n+a+.22*b,d=r*(.80+.39*leafRand())*(rings===3&&b!==1?.76:1);
@@ -166,8 +185,8 @@ function grow(T,biome,lod){
       limb(p,bend,.127,.078);limb(bend,end,.081,.025);
     }else if(lod===1)limb(p,end,.143,.036);
     const r=pine?2.38-1.64*t:palm?1.22:(1.65+.41*rand())*(1-.18*t);
-    if(lod===2&&j%2)continue;
-    crown(end.x,end.y,end.z,r*(lod===2?1.14:1),a);
+    if(lod===2&&(pine||palm?j%2:j!==0&&j!==1&&j!==2&&j!==6&&j!==8))continue;
+    crown(end.x,end.y,end.z,r*(lod===2?(pine||palm?1.14:1.26):1),a);
     if(jung&&!lod)endpoints.push(end);
   }
   if(jung&&!lod){
@@ -241,7 +260,7 @@ export function createTrees(T,scene,w,time,emit){
   // storms and healing, which formerly traversed the whole biome per cell.
   const unit=128,cols=Math.ceil(w.size/unit),rows=Math.ceil(w.depth/unit);
   const bins=Array.from({length:rows*cols},()=>[]);
-  const touched=new Set(),bending=new Set(),falling=new Set();
+  const touched=new Set(),bending=new Set(),falling=new Set(),thermal=new Set(),moving=new Set();
   const bucket=(x,n)=>Math.min(n-1,Math.max(0,Math.floor(x/unit)));
   const bin=tr=>bins[bucket(tr.z,rows)*cols+bucket(tr.x,cols)];
   trees.forEach((tr,i)=>{tr.id=i;bin(tr).push(tr);});
@@ -269,6 +288,11 @@ export function createTrees(T,scene,w,time,emit){
   const sprays=!dunes&&w.biome!=='snow'?sprayMap(T):null;
   for(let i=0;i<3;i++){
     const mat=new T.MeshLambertNodeMaterial({side:T.DoubleSide,vertexColors:true});
+    // The sign encodes fire or frost. The two coatings are mutually
+    // exclusive. Cool sky light reaches exposed leaf tips before bark.
+    const state=attribute('coating','float'),tip=attribute('twig','float');
+    mat.emissiveNode=vec3(.14,.36,.52).mul(state.max(0)).mul(tip.add(.45))
+      .add(vec3(1.05,.143,.009).mul(state.negate().max(0)).mul(tip.add(.26)));
     if(i!==2){
       if(sprays){
         mat.map=sprays;mat.alphaTest=i?.26:.4;mat.normalNode=normalViewGeometry;
@@ -278,6 +302,9 @@ export function createTrees(T,scene,w,time,emit){
       mat.positionNode=positionLocal.add(vec3(motion,motion.mul(.36),motion.mul(.52)));
     }
     const m=new T.InstancedMesh(grow(T,w.biome,i),mat,capacity([51,189,650][i]));
+    const coating=new T.InstancedBufferAttribute(new Float32Array(m.instanceMatrix.count),1);
+    coating.setUsage(T.DynamicDrawUsage);m.geometry.setAttribute('coating',coating);
+    m.instanceMatrix.setUsage(T.DynamicDrawUsage);
     m.name=['Groves · branch tips','Groves · crowns','Groves · distant'][i];
     m.castShadow=m.receiveShadow=i===0;
     m.count=0;
@@ -285,27 +312,158 @@ export function createTrees(T,scene,w,time,emit){
     scene.add(m);batches.push(m);
   }
   let lx=Infinity,ly=0,lz=0,revision=-1,dirty=true;
-  const obj=new T.Object3D();
+  const obj=new T.Object3D(),paint=new T.Color();
+  const snow=w.biome==='snow',height=jungle?11:snow?8.7:dunes?6.7:6.3;
+  const shade=groveShade(T,batches[2],scene,w,height);
+  let emissions=0;
+  function scatter(tr,y,kind,n,speed){
+    // Leave room in the emitter queue for the original cast and its impact.
+    if(emissions>=5)return;
+    emissions++;
+    w.treeParticles?.(tr.x,y,tr.z,kind,Math.round(n*tr.k),speed);
+  }
   function ground(tr){
     if(tr.version!==w.version){
       tr.y=w.height(tr.x,tr.z);tr.version=w.version;
     }
   }
-  function damage(x,y,z,r,force=1){
+  // Swifts query the same local bins as wind and damage. The outside
+  // lobes taper, allowing a bird to bank beside a crown without popping up.
+  function canopyAt(x,z){
+    let top=-Infinity;
+    const l=bucket(x-18,cols),r=bucket(x+18,cols),a=bucket(z-18,rows),b=bucket(z+18,rows);
+    for(let j=a;j<=b;j++)for(let i=l;i<=r;i++){
+      const list=bins[j*cols+i];
+      for(let q=0;q<list.length;q++){
+        const tr=list[q],dx=tr.x-x,dz=tr.z-z;
+        const width=(jungle?4.1:dunes?2.5:3.4)*tr.k+1.3;
+        const d2=dx*dx+dz*dz;
+        if(tr.fall||d2>width*width)continue;
+        ground(tr);
+        if(tr.y>0)top=Math.max(top,tr.y+(height+1.86-2.1*d2/(width*width))*tr.k);
+      }
+    }
+    return top;
+  }
+  w.canopyAt=canopyAt;
+  function fell(tr,dir,kind,force){
+    const ice=tr.ice>0,charred=kind==='fire';
+    tr.hp=0;tr.dir=dir;tr.fall=.001;tr.charred=charred;
+    tr.ice=tr.heat=0;tr.charge=force;
+    thermal.delete(tr);falling.add(tr);touched.add(tr.id);
+    tr.shatter=ice||kind==='blast'||kind==='impact'&&force>.75;
+    const crown=tr.y+height*.75*tr.k;
+    emit?.(tr.x,crown,tr.z,ice?0xb5ecff:charred?0x684137:0xaec45b,24);
+    scatter(tr,crown,ice?'ice':charred?'ash':'leaf',ice?550:420,tr.shatter?11:4);
+    scatter(tr,tr.y+1.14*tr.k,'wood',tr.shatter?450:120,tr.shatter?9:3);
+    if(tr.shatter){breakTrunk(tr);tr.fall=4;falling.delete(tr);dirty=true;}
+    moving.add(tr);
+  }
+  function breakTrunk(tr){
+    const c=Math.cos(tr.dir),s=Math.sin(tr.dir),h=height*tr.k;
+    const reach=tr.shatter?0:h*.56;
+    const x=tr.x+reach*c,z=tr.z+reach*s;
+    const y=Math.max(w.height(x,z),w.water?.level(x,z)||0);
+    const speed=tr.shatter?4+7*tr.charge:Math.sqrt(4.9*h)*.32;
+    const length=Math.min(4,h*.47);
+    // Spawn the logs at centre of mass when the crown touches down.
+    // Blasts instead eject them immediately from the still-upright trunk.
+    for(const end of [-1,1]){
+      const d=tr.shatter?0:end*length*.51;
+      const bx=x+c*d,bz=z+s*d;
+      const by=tr.shatter?tr.y+h*(.44+end*.21):Math.max(w.height(bx,bz),y)+.33*tr.k;
+      const side=end*speed*(tr.shatter?.47:.12);
+      w.breakWood?.(bx,by,bz,speed*c-side*s,speed*(tr.shatter?.68+.24*end:.11),
+        speed*s+side*c,length,(end===1?.14:.23)*tr.k,tr.charred,tr.dir);
+    }
+    if(!tr.shatter){
+      if(w.water?.level(x,z)>w.height(x,z))w.ripple?.(x,z,.37,length);
+      else w.dust?.(x,y,z,.24);
+      w.disturb?.(x,z,.8*h+3,.39);
+      emit?.(x,y+.81,z,tr.charred?0x7e6843:0x8ab847,12);
+    }
+  }
+  function warm(tr,u){
+    if(tr.ice>0){
+      const melt=Math.min(u,tr.ice/25);
+      tr.ice=Math.max(0,tr.ice-25*melt);u-=melt;
+      moving.add(tr);
+    }
+    if(u<=.00001)return;
+    thermal.add(tr);moving.add(tr);
+    tr.heat=Math.min(3.6,(tr.heat||0)+u*4);
+  }
+  function damage(x,y,z,r,force=1,kind='impact',dxAim=0,dzAim=0){
     visit(x,z,r+4,tr=>{
       if(tr.fall)return;
       ground(tr);
-      const dx=tr.x-x,dz=tr.z-z,dy=Math.max(0,tr.y-y,y-tr.y-(jungle?11:7)*tr.k);
+      const dx=tr.x-x,dz=tr.z-z,dy=Math.max(0,tr.y-y,y-tr.y-height*tr.k);
       const d=dx*dx+dz*dz+dy*dy,reach=r+tr.k;
       if(d>reach*reach)return;
-      tr.hp-=force*(1.41-.77*d/(reach*reach));
-      touched.add(tr.id);
+      const u=force*(1.41-.77*d/(reach*reach));
+      if(kind==='fire'){warm(tr,u);return;}
+      const cut=kind==='cut';
+      tr.hp-=cut?force:u*(tr.ice>0?2.25:1);
+      touched.add(tr.id);moving.add(tr);
       if(tr.hp<=0){
-        tr.fall=.001;tr.dir=Math.atan2(dz,dx);falling.add(tr);
-        emit(tr.x,tr.y+4*tr.k,tr.z,0xaec45b,24);
-        dirty=true;
+        const dir=cut&&(dxAim||dzAim)?Math.atan2(dzAim,dxAim):dx||dz?Math.atan2(dz,dx):tr.yaw;
+        fell(tr,dir,kind,force);
+      }else if(kind==='blast'){
+        warm(tr,u*.76);
       }
     });
+  }
+  function nourish(x,z,r){
+    if(!thermal.size&&!touched.size)return;
+    visit(x,z,r,tr=>{
+      if(tr.fall||(tr.x-x)**2+(tr.z-z)**2>r*r)return;
+      if(tr.heat>0){tr.heat=0;moving.add(tr);}
+      if(tr.hp<1&&!(tr.ice>0)){
+        tr.hp=Math.min(1,tr.hp+.033);moving.add(tr);
+        if(tr.hp===1)touched.delete(tr.id);
+      }
+    });
+  }
+  function temperature(dt,f){
+    if(f?.strength>0&&(f.mode==='ice'||f.mode==='fire')){
+      const fire=f.mode==='fire';
+      visit(f.x,f.z,f.radius+4,tr=>{
+        if(tr.fall)return;
+        ground(tr);
+        const d=Math.hypot(tr.x-f.x,tr.z-f.z,Math.max(0,tr.y-f.y,f.y-tr.y-height*tr.k));
+        const u=1-d/(f.radius+tr.k);
+        if(u<=0)return;
+        if(fire){warm(tr,dt*u*f.strength*2.7);return;}
+        if(!dt)return;
+        tr.heat=0;
+        const cold=Math.max(tr.ice||0,18*(.45+.55*u)*Math.min(1,f.strength*2.4));
+        if(!tr.ice)scatter(tr,tr.y+height*.73*tr.k,'ice',62,2);
+        tr.ice=cold;thermal.add(tr);moving.add(tr);
+      });
+    }
+    for(const tr of thermal){
+      if(tr.ice>0){
+        tr.ice=Math.max(0,tr.ice-dt);
+        if(tr.ice<3)moving.add(tr);
+      }
+      if(tr.heat>0){
+        ground(tr);
+        if(w.water?.level(tr.x,tr.z)>tr.y+.14||f?.mode==='rain'&&Math.hypot(f.x-tr.x,f.z-tr.z)<f.radius){
+          tr.heat=0;
+        }else{
+          tr.hp-=Math.min(dt,tr.heat)*.46;tr.heat=Math.max(0,tr.heat-dt);
+          touched.add(tr.id);
+          if(tr.hp<=0){fell(tr,tr.yaw,'fire',.32);continue;}
+          tr.embers=(tr.embers||0)-dt;
+          if(tr.embers<=0){
+            tr.embers=.16+.018*(tr.id%7);
+            scatter(tr,tr.y+tr.k*height*(.18+.57*(1-tr.hp)),'fire',47,3.8);
+          }
+        }
+        moving.add(tr);
+      }
+      if(!tr.heat&&!tr.ice)thermal.delete(tr);
+    }
   }
   // Gusts bend trunks in the direction of the force. A vortex drives
   // tangentially and a larger, heavier specimen deflects less.
@@ -317,15 +475,15 @@ export function createTrees(T,scene,w,time,emit){
         const d=Math.hypot(x,z,alt),strength=1-d/(f.radius+tr.k);
         if(strength<=0||tr.fall||d<.01)return;
         const whirl=f.mode==='whirl';
-        const force=strength*f.strength*dt*12/Math.max(1,tr.k);
+        const force=strength*f.strength*dt*(tr.ice>0?3:12)/Math.max(1,tr.k);
         if(!bending.has(tr)){
           tr.vx=tr.vz=tr.bx=tr.bz=0;bending.add(tr);
         }
         tr.vx+=force*(whirl?-z/d:f.dx||0);tr.vz+=force*(whirl?x/d:f.dz||0);
       });
-    if(bending.size)dirty=true;
     const drag=Math.exp(-dt*4.9);
     for(const tr of bending){
+      moving.add(tr);
       tr.vx=(tr.vx-42*tr.bx*dt)*drag;tr.vz=(tr.vz-42*tr.bz*dt)*drag;
       tr.bx=Math.max(-.34,Math.min(.34,tr.bx+tr.vx*dt));
       tr.bz=Math.max(-.34,Math.min(.34,tr.bz+tr.vz*dt));
@@ -346,23 +504,34 @@ export function createTrees(T,scene,w,time,emit){
     let nearby=false;
     visit(x,z,Math.max(r,4),tr=>{
       const d=(tr.x-x)**2+(tr.z-z)**2;
-      if(d<=r*r){tr.hp=1;tr.fall=0;touched.delete(tr.id);falling.delete(tr);dirty=true;}
+      if(d<=r*r){
+        tr.hp=1;tr.fall=tr.ice=tr.heat=0;tr.charred=tr.shatter=false;
+        touched.delete(tr.id);thermal.delete(tr);falling.delete(tr);dirty=true;
+      }
       if(d<16)nearby=true;
     });
     if(giant&&!nearby)giantTree(x,z,Math.min(4,2.8+.08*r));
   }
   function save(){
-    const damage=[],giants=[];
+    const damage=[],giants=[],state=[];
     for(const i of [...touched].sort((a,b)=>a-b))damage.push(i,Math.max(0,trees[i].hp));
     for(let i=natural;i<trees.length;i++){
       const {x,z,k}=trees[i];giants.push([x,z,k]);
     }
-    return {natural,damage,giants};
+    for(const tr of thermal)if(tr.heat||tr.ice)state.push([tr.id,tr.ice||0,tr.heat||0]);
+    const data={natural,damage,giants};
+    if(state.length)data.state=state;
+    if(falling.size)data.falling=Array.from(falling,tr=>[tr.id,tr.fall,tr.dir,!!tr.charred]);
+    return data;
   }
   function restore(saved){
     for(const tr of bending){tr.bx=tr.bz=0;}
-    for(const id of touched){trees[id].hp=1;trees[id].fall=0;}
-    bending.clear();falling.clear();touched.clear();
+    for(const tr of thermal)tr.heat=tr.ice=tr.embers=0;
+    for(const id of touched){
+      const tr=trees[id];tr.hp=1;tr.fall=tr.heat=tr.ice=tr.embers=0;
+      tr.charred=tr.shatter=false;
+    }
+    bending.clear();falling.clear();touched.clear();moving.clear();thermal.clear();emissions=0;
     while(trees.length>natural)bin(trees.pop()).pop();
     dirty=true;
     if(Array.isArray(saved?.giants))for(const a of saved.giants)if(Array.isArray(a))giantTree(a[0],a[1],a[2]);
@@ -372,20 +541,79 @@ export function createTrees(T,scene,w,time,emit){
       const tr=trees[id<old?id:natural+id-old],hp=damage[j+1];
       if(tr&&Number.isInteger(damage[j])&&Number.isFinite(hp)&&hp>=0&&hp<=1){tr.hp=hp;tr.fall=hp?0:4;if(hp<1)touched.add(tr.id);}
     }
+    if(Array.isArray(saved?.state))for(const row of saved.state){
+      if(!Array.isArray(row))continue;
+      const [id,cold,heat]=row,tr=trees[id];
+      if(!tr||tr.fall||!Number.isInteger(id)||!Number.isFinite(cold+heat)||cold<0||heat<0)continue;
+      tr.ice=Math.min(18,cold);tr.heat=tr.ice?0:Math.min(3.6,heat);thermal.add(tr);
+    }
+    if(Array.isArray(saved?.falling))for(const row of saved.falling){
+      if(!Array.isArray(row))continue;
+      const [id,age,dir,charred]=row,tr=trees[id];
+      if(!tr||!Number.isInteger(id)||tr.hp!==0||!Number.isFinite(age+dir)||age<0||age>=4)continue;
+      tr.fall=age;tr.dir=dir;tr.charred=!!charred;falling.add(tr);
+    }
   }
-  function step(dt,t,p,f){
-    if(f&&(f.mode==='crush'||f.mode==='fire'||f.mode==='lift')&&f.strength>.5)
+  let generation=0;
+  function write(tr,m,i){
+    const age=tr.fall;
+    const angle=age?Math.min(1.6,age*age*1.9/Math.max(1,tr.k)):0;
+    obj.position.set(tr.x,tr.y,tr.z);
+    // Yaw the hinge first so diagonal cuts lean outward without corkscrewing.
+    if(angle){
+      obj.rotation.set(angle,Math.PI*.5-tr.dir,0,'YXZ');
+      obj.rotateY(tr.yaw-Math.PI*.5+tr.dir);
+    }else obj.rotation.set(tr.bz||0,tr.yaw,-(tr.bx||0),'ZXY');
+    const width=tr.k*(.94+.18*Math.sin(3*tr.yaw));
+    const breadth=tr.k*(.98+.16*Math.sin(.073*tr.x+.112*tr.z));
+    obj.scale.set(width,tr.k,breadth);obj.updateMatrix();
+    const frost=Math.min(1,(tr.ice||0)/3);
+    const heat=Math.min(1,(tr.heat||0)*1.8);
+    const light=tr.charred?.09:.42+.58*Math.max(0,tr.hp);
+    paint.copy(tr.color).multiplyScalar(light*(1-.28*frost));
+    m.setMatrixAt(i,obj.matrix);m.setColorAt(i,paint);
+    m.geometry.attributes.coating.setX(i,frost-heat);
+    m.lo=Math.min(m.lo,i);m.hi=Math.max(m.hi,i);
+  }
+  function upload(){
+    for(const m of batches){
+      if(m.hi<m.lo)continue;
+      for(const attr of [m.instanceMatrix,m.instanceColor,m.geometry.attributes.coating]){
+        attr.clearUpdateRanges();attr.addUpdateRange(m.lo*attr.itemSize,(m.hi+1-m.lo)*attr.itemSize);attr.needsUpdate=true;
+      }
+    }
+    moving.clear();
+  }
+  function step(dt,t,p,f,view){
+    temperature(dt,f);
+    if(f&&(f.mode==='crush'||f.mode==='lift')&&f.strength>.5)
       damage(f.x,f.y,f.z,f.radius,dt*f.strength*.69);
     bend(Math.min(.08,dt),f);
-    if(falling.size)dirty=true;
     for(const tr of falling){
-      tr.fall+=dt;
-      if(tr.fall>3.5)falling.delete(tr);
+      tr.fall+=dt;moving.add(tr);
+      const reach=.56*height*tr.k;
+      const rise=w.height(tr.x+Math.cos(tr.dir)*reach,tr.z+Math.sin(tr.dir)*reach)-tr.y;
+      const contact=Math.min(1.6,Math.max(.59,1.45-Math.atan2(rise,reach)));
+      if(tr.fall*tr.fall*1.9>=contact*Math.max(1,tr.k)){
+        breakTrunk(tr);
+        tr.fall=4;falling.delete(tr);dirty=true;
+      }
     }
+    emissions=0;
     const changed=w.version!==revision;
-    if(!dirty&&!changed&&Math.abs(p.x-lx)+Math.abs(p.y-ly)+Math.abs(p.z-lz)<5)return;
-    dirty=false;revision=w.version;lx=p.x;ly=p.y;lz=p.z;
+    for(const m of batches){m.lo=Infinity;m.hi=-1;}
+    if(!dirty&&!changed&&Math.abs(p.x-lx)+Math.abs(p.y-ly)+Math.abs(p.z-lz)<5){
+      if(moving.size){
+        // A lone fire, gust or thaw only touches its own instance range.
+        for(const tr of moving)if(tr.generation===generation)write(tr,tr.batch,tr.index);
+        upload();
+      }
+      shade.draw(p,view,false);
+      return;
+    }
+    generation++;dirty=false;revision=w.version;lx=p.x;ly=p.y;lz=p.z;
     for(const m of batches)m.count=0;
+    shade.trees.length=0;
     visit(p.x,p.z,650,tr=>{
       const dx=tr.x-p.x,dz=tr.z-p.z,horizontal=dx*dx+dz*dz;
       if(tr.fall>3.5||horizontal>650*650)return;
@@ -393,22 +621,17 @@ export function createTrees(T,scene,w,time,emit){
       const dy=tr.y-p.y,d=horizontal+dy*dy;
       if(d>650*650||tr.y<0)return;
       const m=batches[d<51*51?0:d<189*189?1:2];
-      const angle=Math.min(1.48,tr.fall*tr.fall*1.9);
-      obj.position.set(tr.x,tr.y-Math.max(0,tr.fall-1.8)*2.6,tr.z);
-      obj.rotation.set(angle*Math.sin(tr.dir)+(tr.bz||0),tr.yaw,-angle*Math.cos(tr.dir)-(tr.bx||0),'ZXY');
-      const width=tr.k*(.94+.18*Math.sin(3*tr.yaw));
-      obj.scale.set(width,tr.k,width);obj.updateMatrix();
-      m.setMatrixAt(m.count,obj.matrix);m.setColorAt(m.count++,tr.color);
+      tr.batch=m;tr.index=m.count++;tr.generation=generation;
+      write(tr,m,tr.index);
+      if(d>34*34)shade.trees.push(tr);
     });
-    for(const m of batches){
-      if(!m.count)continue;
-      for(const attr of [m.instanceMatrix,m.instanceColor]){
-        attr.clearUpdateRanges();attr.addUpdateRange(0,m.count*attr.itemSize);attr.needsUpdate=true;
-      }
-    }
+    upload();
+    shade.draw(p,view,true);
   }
-  return {step,damage,save,restore,bloom,get count(){return trees.length;},dispose(){
-    sprays?.dispose();
+  return {step,damage,save,restore,bloom,nourish,scorch(x,y,z,r,force){damage(x,y,z,r,force,'fire');},
+    get count(){return trees.length;},dispose(){
+    if(w.canopyAt===canopyAt)delete w.canopyAt;
+    sprays?.dispose();shade.dispose();
     for(const m of batches){scene.remove(m);m.geometry.dispose();m.material.dispose();m.dispose();}
   }};
 }

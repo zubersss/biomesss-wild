@@ -1,4 +1,6 @@
 import {firmament,lamps} from './illumination.js'
+import {createReflection} from './reflection.js'
+import {skylight} from './skylight.js'
 import {cloudMarch} from './weather.js'
 import {runoff} from './watershed.js'
 import * as T from 'three/webgpu'
@@ -24,7 +26,7 @@ function noise(){
  t.wrapS=t.wrapT=T.RepeatWrapping;t.minFilter=T.LinearMipmapLinearFilter;t.magFilter=T.LinearFilter;t.generateMipmaps=true;t.needsUpdate=true;return t
 }
 const C=h=>new T.Color(h)
-export function createLight(scene,w,renderer,shadows,packs){
+export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=true,atmosphere=true}={}){
  const noiseMap=noise(),heights=new T.DataTexture(new Uint8Array(513*513*4),513,513)
  // Both packed height bytes enter the decoder linearly. Let the hardware
  // interpolate them together so reflections don't step from cell to cell.
@@ -32,6 +34,7 @@ export function createLight(scene,w,renderer,shadows,packs){
  const land=createTerrain(T,scene,w,noiseMap,heights)
  const sun=new T.DirectionalLight(0xffebc0,2.25),ambient=new T.HemisphereLight(0xfff8ef,0x9e7880,1.3)
  scene.add(sun,sun.target,ambient)
+ scene.userData.sun=sun
  if(shadows){
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap
   sun.castShadow=true;Object.assign(sun.shadow.camera,{left:-51,right:51,top:51,bottom:-51,near:.5,far:240});sun.shadow.camera.updateProjectionMatrix()
@@ -40,20 +43,29 @@ export function createLight(scene,w,renderer,shadows,packs){
  const t=uniform(0),skyColor=uniform(C(0x458ac4)),horizon=uniform(C(0xffebbe)),cloudLight=uniform(C(0xfff7e6)),disk=uniform(C(0xffe1a3)),day=uniform(1),sunDir=uniform(new T.Vector3()),fog=uniform(0)
  const night=uniform(0),ribbons=uniform(0),vault=firmament(noiseMap,t,night,ribbons,sunDir),lightsAtNight=lamps(scene,w)
  const orb=new T.PointLight(0xffb15d,0,85,1.5);scene.add(orb)
+ scene.userData.orb=orb
+ const reflection=mirror?createReflection(scene,w,renderer,sun.shadow,phone):null
+ const atmosphereLight=atmosphere?skylight():null
+ const flash=uniform(0),strike=new T.Vector3()
+ const altitude=uniform(0)
+ w.flash=(x,y,z)=>{strike.set(x,y,z);flash.value=1}
  const lamp=uniform(new T.Vector3()),watts=uniform(0)
  scene.fog=new T.FogExp2(0xffecd0,.0025)
  const skyShader=(dir,steps=14)=>{
   const y=dir.y.max(0),toward=dot(dir,sunDir).max(0)
-  const clear=mix(horizon,skyColor,smoothstep(0,.51,y).pow(.52))
+  const paint=mix(horizon,skyColor,smoothstep(0,.51,y).pow(.52).max(altitude.mul(.56)))
+  const clear=atmosphereLight?mix(paint,atmosphereLight.radiance(dir,sunDir,night),night.mul(-.18).add(.34)):paint
   const glow=toward.pow(18).mul(.42).add(toward.pow(310).mul(1.46)).add(smoothstep(.9989,.99975,toward).mul(6))
   const stars=vault(dir,toward)
   const air=clear.add(disk.mul(glow).mul(night.mul(-.955).add(1))).add(stars)
   const clouds=cloudMarch(packs,dir,t,sunDir,cloudLight,air,fog,steps)
   return mix(air,clouds,smoothstep(.115,.29,y).mul(night.mul(-.76).add(1).add(fog.mul(.71)).min(1)))
+   .add(vec3(.28,.42,.68).mul(flash).mul(fog.add(.06)))
  }
  const skyMat=new T.MeshBasicNodeMaterial({side:T.BackSide,depthWrite:false,fog:false})
  skyMat.colorNode=skyShader(normalize(positionWorld.sub(cameraPosition)))
  const sky=new T.Mesh(new T.SphereGeometry(1620,36,18),skyMat);sky.renderOrder=10;scene.add(sky)
+ sky.userData.noMirror=true
  // Trace reflected rays against the editable height field at increasing distances.
  const ripples=createRipples()
  w.ripple=ripples.impact
@@ -92,13 +104,17 @@ export function createLight(scene,w,renderer,shadows,packs){
   const bed=mix(vec3(.34,.51,.34),vec3(.028,.31,.295),smoothstep(0,1.55,depth))
   const shallows=bed.mul(mix(1,bright,fade.mul(.59)))
   const deep=mix(shallows,vec3(.009,.108,.174),smoothstep(1,5,depth))
-  const glint=dot(ray,sunDir).max(0).pow(164).mul(1.8)
-  const water=mix(deep.mul(day.mul(.94).add(.065)),reflected,fresnel).add(disk.mul(glint))
+  const alignment=dot(ray,sunDir).clamp(0,1)
+  const glint=atmosphereLight?atmosphereLight.glint(alignment,fog):alignment.pow(164).mul(1.8)
+  const sparkle=glint.mul(disk).mul(fog.mul(-.82).add(1))
+  const view=reflection?reflection.sample(pos,normal,reflected.add(sparkle)):reflected.add(sparkle)
+  const water=mix(deep.mul(day.mul(.94).add(.084)),view,fresnel)
   const edge=smoothstep(.05,.55,depth).oneMinus().mul(smoothstep(.44,.78,a.add(b.mul(.2)))).mul(smoothstep(.016,.24,depth))
   const foam=wave.z.mul(smoothstep(.27,.66,b)).mul(.81).add(edge.mul(.46)).add(data.z.mul(fade).mul(fog.add(.17))).min(.85)
   return mix(water,cloudLight.mul(vec3(.78,.94,1)),foam).add(vec3(1,.48,.12).mul(shine))
  })()
  const lake=new T.Mesh(new T.PlaneGeometry(w.size,w.depth),waterMat)
+ lake.userData.noMirror=true
  lake.rotation.x=-Math.PI/2;lake.position.set(w.size/2,0,w.depth/2);scene.add(lake)
  // The flood mesh shares the lake shader. A coverage attribute blends
  // fractured frost along individual edges, including partially thawed cells.
@@ -110,7 +126,15 @@ export function createLight(scene,w,renderer,shadows,packs){
  const film=attribute('film','float')
  flood.opacityNode=smoothstep(.004,.14,film).mul(.73).add(smoothstep(.08,.34,film).mul(.27))
  const pool=mix(vec3(.035,.215,.248).mul(day.add(.06)),waterMat.colorNode,smoothstep(.03,.81,film).mul(.4).add(.29))
- flood.colorNode=mix(pool,ice,mask)
+ // Flow maps use two phase-shifted samples. Each one reaches zero weight
+ // before wrapping, so a winding channel never stretches its foam forever.
+ const current=attribute('currentXZ','vec2')
+ const phase=t.mul(.72).fract()
+ const drift=age=>texture(noiseMap,positionWorld.xz.sub(current.mul(age).mul(5/.72)).mul(.17)).g
+ const stream=mix(drift(phase),drift(phase.add(.5).fract()),phase.mul(2).sub(1).abs())
+ const crest=smoothstep(.53,.71,stream).mul(smoothstep(.03,.65,current.length()))
+ const spray=mix(pool,cloudLight.mul(vec3(.68,.91,.94)),crest.mul(.67))
+ flood.colorNode=mix(spray,ice,mask)
  const updateWater=runoff(T,scene,w,flood)
  const states=[
  w.biome==='snow'?[0x3f70a4,0xf7ddec,0xf0faff,0xffce98,0xffd597,0xc7dfff,2.73,1.78,.32]:
@@ -122,24 +146,40 @@ export function createLight(scene,w,renderer,shadows,packs){
  ].map(s=>s.map((v,i)=>i<6?C(v):v))
  const lights=[skyColor.value,horizon.value,cloudLight.value,disk.value,sun.color,ambient.color]
  let initial=true,elevation=.46
- return {orb,get night(){return night.value},step(dt,time,p,camera,period,weather,power,nature){
+ const shadowX=new T.Vector3(),shadowY=new T.Vector3()
+ return {orb,reflection,get night(){return night.value},step(dt,time,p,camera,period,weather,power,nature){
   ripples.step(dt)
   const state=states[period],u=initial?1:1-Math.exp(-2.2*dt)
+  if(atmosphereLight)atmosphereLight.phase.value+=(period-atmosphereLight.phase.value)*u
+  flash.value*=Math.exp(-dt*10)
   initial=false;t.value=time;fog.value+=(weather-fog.value)*u
   for(let i=0;i<6;i++)lights[i].lerp(state[i],u)
   night.value+=((period===2?1:period===1?.11:0)-night.value)*u
   ribbons.value+=(.067+(nature?.aurora||0)*1.24-ribbons.value)*u
   day.value+=((period===2?.07:period===1?.64:1)-day.value)*u
-  ambient.intensity+=(state[7]-ambient.intensity)*u
-  sun.intensity+=(state[6]*(1-.6*fog.value)-sun.intensity)*u
+  scene.userData.daylight=1-night.value
+  ambient.intensity+=(state[7]+.28*night.value-ambient.intensity)*u
+  ambient.groundColor.setRGB(.38-.22*night.value,.23-.09*night.value,.13+.12*night.value)
+  sun.intensity+=(state[6]*(1-.6*fog.value)+flash.value*2.4-sun.intensity)*u
   elevation+=(state[8]-elevation)*u
   const v=sunDir.value;v.set(-.46+.78*night.value,elevation,-.91).normalize()
-  sun.target.position.set(Math.round(p.x),w.height(p.x,p.z),Math.round(p.z)-14)
+  land.sunSlope.set(v.y/Math.hypot(v.x,v.z),night.value)
+  // Anchor shadow texels in the light's frame to avoid metre-scale jumps.
+  const target=sun.target.position
+  target.set(p.x,w.height(p.x,p.z),p.z-14)
+  const texel=102/1024,axis=shadowX.set(v.z,0,-v.x).normalize()
+  shadowY.crossVectors(v,axis)
+  const x=target.dot(axis),y=target.dot(shadowY)
+  target.addScaledVector(axis,Math.round(x/texel)*texel-x)
+  target.addScaledVector(shadowY,Math.round(y/texel)*texel-y)
   sun.position.copy(sun.target.position).addScaledVector(v,105)
   sky.position.copy(camera.position)
-  scene.fog.color.copy(horizon.value).lerp(skyColor.value,.52);scene.fog.density=.00275-.00154*Math.min(1,Math.max(0,(p.y-w.height(p.x,p.z))/295))+fog.value*.01+(w.biome==='jungle'?.0018:w.biome==='snow'?.001:0)
+  altitude.value=Math.min(1,Math.max(0,(p.y-w.height(p.x,p.z))/295))
+  scene.fog.color.copy(horizon.value).lerp(skyColor.value,.52+altitude.value*.23)
+  scene.fog.density=.00255-.00158*altitude.value+fog.value*.01+
+   (w.biome==='jungle'?.0018:w.biome==='snow'?.001:0)*(1-.7*altitude.value)
   orb.position.copy(power);orb.intensity=power.intensity;orb.distance=power.distance;lamp.value.copy(orb.position);watts.value=orb.intensity
-  lightsAtNight.step(time,p,camera,night.value,weather,nature)
+  lightsAtNight.step(time,p,camera,night.value,weather,nature,flash.value,strike)
   land(p,time);updateWater()
  }}
 }

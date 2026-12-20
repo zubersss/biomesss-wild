@@ -130,6 +130,25 @@ test('Runoff shares vertices and skips mesh uploads while an ice sheet is statio
  m.dispose();g.dispose()
 })
 
+test('foam follows the simulated current and stops on ice',()=>{
+ const {h,w}=tray(),scene=new T.Scene(),m=new T.MeshBasicMaterial()
+ const update=runoff(T,scene,w,m),mesh=scene.children[0]
+ assert.ok(mesh.userData.noMirror)
+ h.rain(20,20,2,1);h.step(.1,gust);update()
+ const {currentXZ,position}=mesh.geometry.attributes
+ function check(frozen){
+  let checked=0
+  for(let i=0;i<position.count;i++)if(position.getX(i)===22&&position.getZ(i)===20){
+   assert.ok(Math.abs(currentXZ.getX(i)*5-h.current(22,20).x)<.0002)
+   assert.equal(currentXZ.getX(i)===0,frozen)
+   checked++
+  }
+  assert.equal(checked,1)
+ }
+ check(false);h.freeze(22,20,4);update();check(true)
+ m.dispose();mesh.geometry.dispose()
+})
+
 test('A remote impact cannot accelerate or damp an existing channel current',()=>{
  const {h}=tray()
  h.rain(20,20,2,1)

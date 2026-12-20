@@ -70,18 +70,23 @@ export function lamps(scene,w){
  scene.add(...lights)
  const o=new T.Object3D(),color=new T.Color()
  let n=0,count=0,cam,focus=Infinity,parts,windows=[]
+ // Keep a stable key for a moving source. The incumbent must lose by
+ // a meaningful margin before the single local light changes hands.
+ let previous=null,candidate=null,lastTime=0
  function light(x,y,z,r,hex,intensity){
   if(n>=440||intensity<.004)return
   o.position.set(x,y,z);o.scale.set(r,r,1);o.quaternion.copy(cam.quaternion);o.updateMatrix()
   glow.setMatrixAt(n,o.matrix);glow.setColorAt(n++,color.setHex(hex).multiplyScalar(intensity))
  }
- function beacon(x,y,z,ink,power){
-  const d=cam.position.distanceToSquared(o.position.set(x,y,z))/Math.max(.01,power)
+ function beacon(x,y,z,ink,power,key){
+  const d=(cam.position.distanceToSquared(o.position.set(x,y,z))+2)*(key===previous?.59:1)/Math.max(.01,power)
   if(d>=focus)return
-  focus=d;lights[1].position.copy(o.position);lights[1].color.setHex(ink);lights[1].intensity=power
+  focus=d;candidate=key
+  lights[1].position.copy(o.position);lights[1].color.setHex(ink);lights[1].intensity=power
  }
- return {step(t,p,camera,night,weather,nature){
-  n=count=0;cam=camera;focus=Infinity;lights[1].intensity=0
+ let strength=0
+ return {step(t,p,camera,night,weather,nature,flash=0,strike){
+  n=count=0;cam=camera;focus=Infinity;lights[1].intensity=0;candidate=null
   lights[0].position.set(p.x-.47,p.y+2.26,p.z+.57)
   lights[0].intensity=night*2.45
   if(parts!==w.structures.parts){
@@ -96,7 +101,7 @@ export function lamps(scene,w){
     o.scale.set(b.w+.018,b.h+.018,b.d+.018);o.updateMatrix()
     panes.setMatrixAt(count,o.matrix);panes.setColorAt(count++,color.setHex(0xffad59).multiplyScalar(u*2.9))
     light(b.x,b.y+.09,b.z,4.6,0xff7832,.57*u)
-    beacon(b.x,b.y,b.z,0xff963e,18*u)
+    beacon(b.x,b.y,b.z,0xff963e,18*u,b)
    }
    for(let i=0;i<108;i++){
     const x=p.x+((i*12.368-p.x%34+51)%34)-17+.52*Math.sin(t*.77+i*9.4)
@@ -111,9 +116,14 @@ export function lamps(scene,w){
    const x=k%w.cols*2,z=Math.floor(k/w.cols)*2,y=w.heights[k]+1.2
    if(Math.abs(x-p.x)+Math.abs(z-p.z)>140)continue
    const u=Math.min(1,s)*(.8+.17*Math.sin(t*11+k))
-   light(x,y,z,3.7,0xff6915,u*.32);beacon(x,y,z,0xff771f,30*u)
+   light(x,y,z,3.7,0xff6915,u*.32);beacon(x,y,z,0xff771f,30*u,k)
   }
   nature?.glow(light,beacon)
+  if(strike&&flash>.08)beacon(strike.x,strike.y+3,strike.z,0xb5dcff,680*flash,strike)
+  if(candidate!==previous)strength=0
+  strength+=(1-strength)*(1-Math.exp(-Math.min(.1,Math.max(0,t-lastTime))*12))
+  if(!flash||candidate!==strike)lights[1].intensity*=strength
+  lastTime=t;previous=candidate
   for(const mesh of [glow,panes]){
    mesh.count=mesh===glow?n:count;mesh.visible=mesh.count>0
    if(mesh.count)mesh.instanceMatrix.needsUpdate=mesh.instanceColor.needsUpdate=true

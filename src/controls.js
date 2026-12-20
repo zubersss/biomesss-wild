@@ -1,12 +1,12 @@
-import {powerPad} from './power-pad.js'
+import {powerPad,elements} from './power-pad.js'
 export const schools=[
- ['Gravity','#d0b4ff','M5 16a11 11 0 1 0 22 0 11 11 0 1 0-22 0 M10 16a6 6 0 1 0 12 0 6 6 0 1 0-12 0 M2 22 30 10','Gather debris. Slide off the seal to throw it.',['gather','Gather'],['hole','Black hole'],['lift','Lift'],['crush','Crush']],
- ['Wind','#adf2dc','M3 13H20a4 4 0 1 0-4-4 M3 18h22a4 4 0 1 0-4-4 M7 23h10a3 3 0 1 1-3 3','Bend the meadow or send a moving vortex.',['whirl','Whirl'],['push','Gust'],['mist','Mist'],['storm','Storm']],
- ['Ember','#ffb986','M16 2C18 10 9 12 9 17L6 12Q-1 28 16 30Q33 28 25 11L22 15Q23 7 16 2ZM16 18Q8 26 16 29Q23 26 16 18Z','Drop a star or send fire over the ground.',['sun','Sunfall'],['fireball','Fireball'],['fire','Flame'],['wave','Firebreak']],
+ ['Gravity','#d0b4ff','M5 16a11 11 0 1 0 22 0 11 11 0 1 0-22 0 M10 16a6 6 0 1 0 12 0 6 6 0 1 0-12 0 M2 22 30 10','Gather and throw debris, or split the ground with Faultline.',['gather','Gather'],['hole','Black hole'],['lift','Lift'],['crush','Crush'],['fault','Faultline']],
+ ['Wind','#adf2dc','M3 13H20a4 4 0 1 0-4-4 M3 18h22a4 4 0 1 0-4-4 M7 23h10a3 3 0 1 1-3 3','Bend the meadow, send a vortex or sweep a path with Slipstream.',['whirl','Whirl'],['push','Gust'],['mist','Mist'],['storm','Storm'],['slip','Slipstream']],
+ ['Ember','#ffb986','M16 2C18 10 9 12 9 17L6 12Q-1 28 16 30Q33 28 25 11L22 15Q23 7 16 2ZM16 18Q8 26 16 29Q23 26 16 18Z','Drop a star or turn ice into a rising steam vent.',['sun','Sunfall'],['fireball','Fireball'],['fire','Flame'],['wave','Firebreak'],['vent','Sun vent']],
  ['Tide','#a3deff','M16 2Q-6 28 16 29Q38 28 16 2ZM10 20Q11 24 15 24','Feed a stream or raise stepping stones in the shallows.',['rain','Water'],['ice','Ice'],['out','Quench'],['frost','Frost nova'],['spring','Wellspring'],['reef','Prism reef']],
  ['Light','#ffe7a4','M16 2v5M16 25v5M2 16h5M25 16h5M6 6l4 4M22 22l4 4M26 6l-4 4M10 22l-4 4M10 16a6 6 0 1 0 12 0 6 6 0 1 0-12 0','Float lilies, charge a lake or ride an aurora updraft.',['light','Lantern'],['day','Sunshift'],['bolt','Skystrike'],['orb','Ball lightning'],['lanterns','Moon lilies'],['aurora','Aurora']],
- ['Life','#cae999','M5 29Q8 18 22 10M10 23Q1 5 29 4Q26 30 10 23ZM15 17l8-1M14 18l-1-6','Replant bare earth or catch flying rubble in vines.',['bloom','Bloom'],['grow','Overgrowth'],['giant','Giant trees'],['heal','Revive'],['vine','Briar net']],
- ['Space','#9dd9f2','M13 16a5 12 0 1 0-10 0 5 12 0 1 0 10 0 M29 16a5 12 0 1 0-10 0 5 12 0 1 0 10 0M9 16h14','Link two rifts, bend time or bore into a hillside.',['door','Rift'],['loop','Freefall'],['slow','Slow time'],['rewind','Rewind'],['bore','Bore']],
+ ['Life','#cae999','M5 29Q8 18 22 10M10 23Q1 5 29 4Q26 30 10 23ZM15 17l8-1M14 18l-1-6','Regrow clearings. Steer a Glow swarm with the wind.',['bloom','Bloom'],['grow','Overgrowth'],['giant','Giant trees'],['heal','Revive'],['vine','Briar net'],['swarm','Glow swarm']],
+ ['Space','#9dd9f2','M13 16a5 12 0 1 0-10 0 5 12 0 1 0 10 0 M29 16a5 12 0 1 0-10 0 5 12 0 1 0 10 0M9 16h14','Link rifts, bend time or cast Rain bridge on water, then land.',['door','Rift'],['loop','Freefall'],['slow','Slow time'],['rewind','Rewind'],['bore','Bore'],['bridge','Rain bridge']],
  ['Blade','#ffe0b6','M3 29 12 20 M5 16l11 11 M9 20 23 4l6-1-1 7-15 13','Sever a tower. Time a guard to return a shot.',['shear','Sever'],['dash','Iaido dash'],['guard','Riposte'],['keep','Raise Keep'],['lance','Star Lance'],['slash','Side slash']]
 ]
 export const catalog=new Map(schools.flatMap(s=>s.slice(4).map(([id,title])=>[id,{title,school:s,color:s[1]}])))
@@ -22,7 +22,11 @@ export function controls(g){
   clear();const on=panel.hidden
   journal.hidden=sheet.hidden=true
   panel.hidden=!on;g.paused=on;g.sound.volume()
-  if(panel===sheet&&on)show(catalog.get(g.key).school)
+  if(panel===sheet&&on){
+   show(catalog.get(g.key).school)
+   wheel.querySelector('.selected').focus({preventScroll:true})
+  }
+  if(panel===sheet&&!on)$('choose').focus({preventScroll:true})
   if(panel===journal&&on)$('info').textContent=g.info()
  }
  function select(id){
@@ -34,8 +38,16 @@ export function controls(g){
  function show(s){
   document.documentElement.style.setProperty('--accent',s[1])
   const div=$('choices');div.innerHTML='<div class="eyebrow">SPELLCRAFT</div><h2>'+s[0]+'</h2><p>'+s[3]+'</p><div></div>'
-  for(const [id,name] of s.slice(4))make(div.lastChild,name,()=>select(id)).classList.toggle('selected',id===g.key)
-  schools.forEach((row,i)=>wheel.children[i].classList.toggle('selected',s===row))
+  for(const [id,name] of s.slice(4)){
+   const b=make(div.lastChild,name,()=>select(id))
+   b.classList.toggle('selected',id===g.key)
+   b.setAttribute('aria-pressed',id===g.key)
+   if(elements.includes(id))b.setAttribute('aria-keyshortcuts','Shift+'+(elements.indexOf(id)+1))
+  }
+  schools.forEach((row,i)=>{
+   wheel.children[i].classList.toggle('selected',s===row)
+   wheel.children[i].setAttribute('aria-pressed',s===row)
+  })
  }
  schools.forEach((s,i)=>{
   const a=Math.PI*i/4,b=make(wheel,s[0],()=>show(s))
@@ -48,7 +60,7 @@ export function controls(g){
  $('day').onclick=()=>{g.period=(g.period+1)%3;toggle(journal)}
  $('expand').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch{g.note('Full screen unavailable')}toggle(journal)}
  $('save').onclick=()=>{toggle(journal);g.note(g.save()?'Valley saved on this device':'This valley could not be saved')}
- if(new URLSearchParams(location.search).get('shore')==='1')$('save').hidden=true
+ if(g.preview)$('save').hidden=true
  $('reset').onclick=()=>{toggle(journal);g.reset()}
  $('range').lastChild.oninput=e=>{g.radius=+e.target.value;$('range').firstChild.textContent=g.radius+' m'}
  const labels={prairie:'Prairie',dunes:'Dunes',snow:'Snow',jungle:'Jungle'}
@@ -60,6 +72,15 @@ export function controls(g){
  }
  make($('places'),'Face guardian',()=>{toggle(journal);g.guardian.summon(g.p)})
  const audio=make($('trial').parentElement,'Sound on',()=>{audio.textContent=g.sound.mute()?'Sound off':'Sound on'})
+ if(g.light?.reflection){
+  const mode=g.light.reflection.stats
+  const mirror=make($('trial').parentElement,'Water mirrors on',()=>{
+   mode.enabled=!mode.enabled
+   mirror.textContent=mode.enabled?'Water mirrors on':'Water mirrors off'
+   mirror.setAttribute('aria-pressed',String(mode.enabled))
+  })
+  mirror.setAttribute('aria-pressed','true')
+ }
  $('trial').onclick=()=>travel('bench=all&place='+g.world.biome)
  $('stress').onclick=()=>travel('bench=all&place='+g.world.biome+'&million=1')
  const fly=()=>{g.p.flying=!g.p.flying;g.p.vy=g.p.flying?6:0}
@@ -107,7 +128,10 @@ export function controls(g){
   if(e.code==='Space'){e.preventDefault();g.jump()}
   if(e.code==='KeyF')fly()
   if(!g.casting&&e.code==='KeyR')g.cast(g.key,Infinity)
-  if(!g.casting&&/^Digit[1-8]$/.test(e.code))select(schools[Number(e.code.slice(-1))-1][4][0])
+  if(!g.casting&&/^Digit[1-8]$/.test(e.code)){
+   const index=Number(e.code.slice(-1))-1
+   select(e.shiftKey&&elements[index]||schools[index][4][0])
+  }
  })
  addEventListener('keyup',e=>{keys.delete(e.code);if(e.code==='KeyR')g.release(e.shiftKey)})
  select(g.key)

@@ -92,7 +92,7 @@ function atlas(T){
   return tex;
 }
 const life={sun:.78,fireball:.48,explosion:1.04,wave:.85,guard:1.5,lance:.51,bolt:.54,
-  shear:.59,heal:1.39,mist:2.65,ice:1.12,splash:.94,rift:.68};
+  shear:.59,heal:1.39,mist:2.65,ice:1.12,splash:.94,rift:.68,fault:.66};
 const WHITE=[1,.96,.82],GOLD=[1,.58,.14],FLAME=[1,.27,.028],CYAN=[.34,.86,1],
   DARK=[.23,.28,.37],GREEN=[.34,1,.62];
 export function createVisuals(T,scene){
@@ -139,9 +139,9 @@ export function createVisuals(T,scene){
     count++;
   }
   // 0 faces the camera, 1 lies on the ground, 2 is an upright doorway.
-  function card(id,col,gain,x,y,z,w,h=w,angle=0,plane=0){
+  function card(id,col,gain,x,y,z,w,h=w,angle=0,plane=0,yaw=0){
     const c=cos(angle),s=sin(angle);
-    const ax=plane?1:rx,az=plane?0:rz;
+    const ax=plane?cos(yaw):rx,az=plane?sin(yaw):rz;
     const bx=plane?0:ux,by=plane===1?0:plane===2?1:uy,bz=plane===1?1:plane===2?0:uz;
     const dx=(ax*c+bx*s)*w,dy=by*s*w,dz=(az*c+bz*s)*w;
     const ex=(bx*c-ax*s)*h,ey=by*c*h,ez=(bz*c-az*s)*h;
@@ -183,14 +183,14 @@ export function createVisuals(T,scene){
   function gate(g,sign){
     if(!g)return;
     const {x,y,z}=g,r=horizontal?4.55:3.58,k=horizontal?1:2;
-    const a=now*.32*sign;
-    card(GLASS,WHITE,.91,x,y,z,r,r,0,k);
-    card(TORN,CYAN,1.72+.33*sin(3*now),x,y,z,r,r,0,k);
-    card(CURL,CYAN,.52,x,y,z,r*1.22,r*1.22,a,k);
+    const a=now*.32*sign,yaw=horizontal?0:(g.facing||0);
+    card(GLASS,WHITE,.91,x,y,z,r,r,0,k,yaw);
+    card(TORN,CYAN,1.72+.33*sin(3*now),x,y,z,r,r,0,k,yaw);
+    card(CURL,CYAN,.52,x,y,z,r*1.22,r*1.22,a,k,yaw);
     for(let j=0;j<17;j++){
       const q=TAU*j/17+a,m=r*(.86+.11*sin(5*q));
-      card(STAR,CYAN,.87+.64*sin(j*31+now*4),x+cos(q)*m,
-        y+(horizontal?.11*sin(q*2):m*sin(q)),z+(horizontal?m*sin(q):0),.08+.19*hash(j));
+      card(STAR,CYAN,.87+.64*sin(j*31+now*4),x+cos(q)*m*cos(yaw),
+        y+(horizontal?.11*sin(q*2):m*sin(q)),z+(horizontal?m*sin(q):m*cos(q)*sin(yaw)),.08+.19*hash(j));
     }
   }
   function show(e,p){
@@ -219,6 +219,18 @@ export function createVisuals(T,scene){
       card(CURL,GOLD,.97,a,b,h,1.19*s,1.19*s,-now*2.7);
       card(STAR,GOLD,.7,a-s*.22,b+.15*s,h,s*1.47,.54*s,now*.46);
       if(sun)orbit(GOLD,1.25,a,b,h,s*.99,now*5,0,.11*s,.61*s);
+      return;
+    }
+    if(type==='fault'){
+      const size=r*(1-fade*fade);
+      card(SCORCH,DARK,fade,X,Y+.12,Z,r,r,seed,1);
+      card(HALO,c,1.3*fade,X,Y+.25,Z,size,size,t*.31,1);
+      for(let i=0;i<14;i++){
+        const angle=i*2.39996+seed,u=hash(seed+i),d=size*(.29+.71*u);
+        const k=X+cos(angle)*d,h=Y+.13+r*4*t*fade*(.22+.49*hash(i+17)),l=Z+sin(angle)*d;
+        card(SHARD,c,fade*1.8,k,h,l,.05*r,.144*r,angle+t*2);
+        if(i%3===0)card(MIST,c,fade*.43,k,h*.35+Y*.65,l,r*.6,r*.48,angle);
+      }
       return;
     }
     if(type==='explosion'){
@@ -349,9 +361,9 @@ export function createVisuals(T,scene){
     if(key!==held){held=key;charge=0;}
     if(!key)return;
     charge=min(1,charge+dt/1.55);
-    const fire=key==='sun'||key==='fireball'||key==='wave'||key==='fire';
+    const fire=key==='sun'||key==='fireball'||key==='wave'||key==='fire'||key==='vent';
     const bolt=key==='bolt'||key==='orb'||key==='storm';
-    const attack=fire||bolt||key==='lance'||key==='shear'||key==='ice';
+    const attack=fire||bolt||key==='lance'||key==='shear'||key==='ice'||key==='fault';
     if(spark){
       spark.getWorldPosition(palm);
       spark.material.color.toArray(ink);
@@ -363,6 +375,13 @@ export function createVisuals(T,scene){
     card(GLOW,c,gain*.77,x,y,z,s*1.49);
     card(RUNE,c,gain*1.45,x,y,z,s,s,spin);
     card(STAR,WHITE,gain*.95,x,y,z,.65*s,.53*s,-spin);
+    if(key==='bridge'||key==='slip'||key==='swarm'){
+      const shade=key==='swarm'?GOLD:key==='bridge'?CYAN:GREEN;
+      for(let i=0;i<12;i++){
+        const a=i*2.4+spin,k=s*(.56+.29*sin(i+now*3));
+        card(STAR,shade,gain*(.66+.29*cos(i*7+spin)),x+k*cos(a),y+s*sin(1.22*a),z+k*sin(a),s*.23);
+      }
+    }
     if(!attack)return;
     card(HALO,c,gain,x,y,z,s*1.16,s*1.16,-spin);
     for(let j=0;j<9;j++){
@@ -390,7 +409,7 @@ export function createVisuals(T,scene){
         orbit(CYAN,.57*s,x,y,z,w*1.2,now*4,0,.084*w,.59*w);
         card(CURL,CYAN,.61*s,x,y,z,1.57*w,1.57*w,-now*2.3);
       }else if(mode==='whirl'){
-        orbit(WHITE,.26*s,x,y+.09*r,z,r*.31,-time*3,r*.55,.018*r);
+        orbit(WHITE,.26*s,x,y+.09*r,z,r*.31,time*3,r*.55,.018*r);
       }else if(mode==='push'||mode==='lift'||mode==='crush'){
         card(HALO,CYAN,.64*s,x,y+.14,z,r,r,time,1);
       }

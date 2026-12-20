@@ -382,10 +382,13 @@ export function watershed(w){
 export function runoff(T,scene,w,water){
  const hyd=w.water,g=new T.BufferGeometry(),points=new T.BufferAttribute(new Float32Array(LIMIT*9*3),3)
  const film=new T.BufferAttribute(new Float32Array(LIMIT*9),1),frost=new T.BufferAttribute(new Float32Array(LIMIT*9),1)
+ const flow=new T.BufferAttribute(new Int16Array(LIMIT*9*2),2,true)
  const index=new T.BufferAttribute(new Uint16Array(LIMIT*4*6),1)
- for(const a of [points,film,frost,index])a.setUsage(T.DynamicDrawUsage)
+ for(const a of [points,film,frost,flow,index])a.setUsage(T.DynamicDrawUsage)
+ g.setAttribute('currentXZ',flow)
  g.setAttribute('film',film);g.setAttribute('frost',frost);g.setAttribute('position',points);g.setIndex(index)
  const m=new T.Mesh(g,water);m.frustumCulled=false;m.visible=false;m.name='Runoff and ice';scene.add(m)
+ m.userData.noMirror=true
  let rev=-1,land=-1
  const n=w.cols,offsets=[0,1,n,n+1],tiles=new Set(),ids=new Map(),surface=new Set()
  function vertex(k){
@@ -429,8 +432,9 @@ export function runoff(T,scene,w,water){
      const a=hyd.wet.get(k),bed=w.heights[k]
      const y=a?.ice?Math.max(0,bed+a.depth)+.075:a?bed+a.depth+.006:Math.max(-.04,bed-.043)
      film.setX(i,a?.ice?1:Math.min(1,a?.depth||0));frost.setX(i,a?.ice?1:0)
+     flow.setXY(i,a&&!a.ice?a.vx*.2:0,a&&!a.ice?a.vz*.2:0)
      points.setXYZ(i,2*(k%n),y,2*Math.floor(k/n))
    }
-   publish(film,ids.size);publish(frost,ids.size);publish(points,ids.size)
+   publish(film,ids.size);publish(frost,ids.size);publish(flow,ids.size);publish(points,ids.size)
  }
 }

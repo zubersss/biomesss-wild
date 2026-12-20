@@ -23,8 +23,9 @@ import {createFoley} from './foley.js'
 const params=new URLSearchParams(location.search)
 const biome=['prairie','jungle','dunes','snow'].includes(params.get('place'))?params.get('place'):'prairie'
 const clamp=(v,a,b)=>Math.min(b,Math.max(a,v))
-const bench=params.get('bench')==='all',key='wild.1.'+biome
-const shore=!bench&&params.get('shore')==='1',preview=shore||params.has('demo')
+const bench=params.get('bench')==='all',key='nightfall.1.'+biome
+const garden=!bench&&biome==='prairie'&&params.get('garden')==='1'
+const shore=!bench&&params.get('shore')==='1',preview=garden||shore||params.has('demo')
 const heroData=()=>({x:512,y:0,z:512,vx:0,vy:0,vz:0,yaw:.035,pitch:-.11,flying:false,swimming:false,nextSplash:0,health:100})
 const note=t=>{clearTimeout(note.timer);$('notice').textContent=t;note.timer=setTimeout(()=>{$('notice').textContent=''},3400)}
 function fail(e){
@@ -51,17 +52,21 @@ async function start(){
  const strata=createStrata(T,scene,world),rocks=createFracture(T,scene,world),dust=createDust(T,scene,world)
  world.strata=strata
  world.attach(T,scene)
- const light=createLight(scene,world,renderer,params.get('shadow')!=='0',await packs)
+ const phone=matchMedia('(pointer: coarse)').matches
+ const light=createLight(scene,world,renderer,params.get('shadow')!=='0',await packs,{
+  phone,mirror:params.get('mirror')!=='0',atmosphere:params.get('air')!=='0'
+ })
  const meadow=createMeadow(T,scene,world)
  const life=createLife(T,scene,world),petals=createPetals(T,scene,world)
  const hero=createHero(T,scene),guardian=createGuardian(T,scene,world)
- const capacity=params.get('million')==='1'?1e6:clamp(+params.get('grains')||196608,1024,1e6)
+ const capacity=params.get('million')==='1'?1e6:clamp(+params.get('grains')||(phone?196608:500000),1024,1e6)
  const grains=await createGrains(T,renderer,scene,world,capacity)
  const visuals=createVisuals(T,scene)
  world.petals=petals.emit
+ world.treeParticles=grains.emit
  const field={mode:'idle',x:0,y:0,z:0,dx:0,dy:0,dz:-1,radius:20,strength:0}
  const nature=createNature(T,scene,world,meadow)
- const g={nature,world,scene,camera,renderer,p,aim,grains,visuals,guardian,life,meadow,field,rocks,strata,frame:0,radius:20,bench,note,
+ const g={nature,world,scene,camera,renderer,p,aim,grains,visuals,guardian,life,meadow,field,rocks,strata,light,frame:0,radius:20,bench,preview,note,
   key:'gather',guard:0,weather:0,shake:0,period:0,time:0,slow:0,paused:false,
   info:()=>[renderer.backend.isWebGPUBackend?'WebGPU':'WebGL2',grains.stats.capacity.toLocaleString()+' slots',g.fps+' fps',renderer.domElement.width+' × '+renderer.domElement.height].join('   ·   '),
   save(){
@@ -81,9 +86,11 @@ async function start(){
  if(!bench&&!preview){
   try{const saved=JSON.parse(localStorage.getItem(key));if(saved?.world&&world.restore(saved.world)){meadow.restore(saved.plants);nature.restore(saved.nature);strata.restore(saved.world.cols?saved.strata:saved.strata?.map(([k,h])=>[expandPairs([k,0],513,COLS)[0],h]));rocks.restore(saved.rocks);g.period=clamp(saved.period|0,0,2)}}catch{note('Could not read saved valley')}
  }
+ if(garden)g.period=2
  if(params.has('sky'))g.period=clamp(+params.get('sky')|0,0,2)
  if(shore)Object.assign(p,{x:565,z:517,yaw:.055,pitch:-.16})
  p.y=world.height(p.x,p.z)
+ if(garden)Object.assign(p,{x:562,z:512,y:1.32,yaw:.004,pitch:-.095,flying:true})
  if(+params.get('alt')>0){p.y+=clamp(+params.get('alt'),1,500);p.flying=true;p.pitch=-.86}
  const input=controls(g)
  const drift={x:0,z:0}
@@ -125,7 +132,7 @@ async function start(){
   g.time+=sim;g.shake*=Math.exp(-dt*7)
   g.updateMagic(sim)
   g.sound.step()
-  world.water.step(sim,field,grains.emit,meadow.damage)
+  world.water.step(sim,field,grains.emit,meadow.scorch)
   world.step(sim,field)
   rocks.step(sim,field)
   dust(sim,camera,field)
@@ -137,9 +144,10 @@ async function start(){
   meadow.night(light.night)
   meadow.step(sim,g.time,p,field,camera)
   petals.step(sim,g.time,p,field)
-  grains.step(sim,g.time,p,field)
+  grains.step(sim,g.time,p,field,g.weather)
   visuals.step(sim,g.time,p,field,g.casting?g.key:'')
   renderer.info.reset()
+  light.reflection?.capture(camera)
   renderer.render(scene,camera)
   g.frame++
   if(g.frame%5===1){
@@ -175,9 +183,20 @@ async function start(){
   visuals.step(10,0,p,{...field,mode:'idle'})
   g.casting=false
  }
+ if(garden){
+  // An interactive, unsaved introduction using the real spells. Start
+  // the bridge with its two endpoints, then let the live current take it.
+  const place=(id,x,z,r)=>nature.cast(id,{x,z,y:0},r,1,g)
+  place('lanterns',562,510,17);place('lanterns',550,507,14)
+  place('swarm',556,512,17)
+  if(g.period===2)place('aurora',557,512,18)
+  place('bridge',566,494,20);place('bridge',538,494,20)
+  place('vent',558,501,14)
+ }
  draw(1/30);window.wild=g
  $('load').hidden=true;$('hud').hidden=bench
- if(!bench)note(shore?'Hold Gather, then swipe up to throw across the water · Practice only':'Drag to look · Open Spells to choose a power')
+ if(!bench)note(garden?'Moon garden · Try a gust across the water · Practice only':
+  shore?'Hold Gather, then swipe up to throw across the water · Practice only':'Drag to look · Open Spells to choose a power')
  addEventListener('pagehide',()=>{g.cancel();g.save()})
  addEventListener('visibilitychange',()=>{if(document.hidden&&!bench){g.cancel();g.save()}})
  requestAnimationFrame(loop);if(bench)runBench(g)

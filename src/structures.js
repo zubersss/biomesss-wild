@@ -77,7 +77,8 @@ function part(b,level,x,y,z,w,h,d,color,load=0,ry=0,rx=0,rz=0,shape=box){
     mass:clamp(w*h*d*(timber.has(color)?.56:2.3),.085,26),
     x:b.x+x*b.c+z*b.s,y:b.y+y,z:b.z+z*b.c-x*b.s,
     id:b.owner.counts[shape]++,state:FIXED,health:1,vx:0,vy:0,vz:0,spin:0,rest:0,bed:0,
-    radius:clamp(Math.cbrt(w*h*d)*.43,.15,.72),dirty:true,held:0,flight:0};
+    radius:clamp(Math.cbrt(w*h*d)*.43,.15,.72),dirty:true,held:0,flight:0,
+    frost:0,scorch:0,coat:0};
   // A stable point inside the bundle, keyed to the actual piece.
   const k=b.owner.parts.length+1,lat=(k*.754877666%1)*2-1;
   const distance=Math.cbrt(k*.569840296%1),rad=distance*Math.sqrt(1-lat*lat);
@@ -279,7 +280,8 @@ class Batch {
     mesh.name='Village';mesh.castShadow=true;mesh.receiveShadow=true;
     mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
     mesh.boundingSphere=new T.Sphere(new T.Vector3(490,10,465),47);
-    this.object=new T.Object3D();this.color=new T.Color();this.min=n;this.max=-1;
+    this.object=new T.Object3D();this.color=new T.Color();this.ice=new T.Color(0xcceaff);
+    this.min=this.start=n;this.max=this.end=-1;
     scene.add(mesh);
   }
   update(p,init){
@@ -288,7 +290,14 @@ class Batch {
     o.quaternion.set(p.qx,p.qy,p.qz,p.qw);
     o.scale.set(p.w,p.h,p.d);o.updateMatrix();
     m.setMatrixAt(p.id,o.matrix);
-    if(init)m.setColorAt(p.id,this.color.setHex(p.color));
+    // Apply a finish on the same instance, including when its support
+    // lets go. Quantization keeps melting frost from uploading every frame.
+    const coat=Math.round(16*p.frost)+32*Math.round(16*p.scorch);
+    if(init||p.coat!==coat){
+      p.coat=coat;
+      m.setColorAt(p.id,this.color.setHex(p.color).multiplyScalar(1-.8*p.scorch).lerp(this.ice,.77*p.frost));
+      this.start=Math.min(this.start,p.id);this.end=Math.max(this.end,p.id);
+    }
     this.min=Math.min(this.min,p.id);this.max=Math.max(this.max,p.id);
     const s=m.boundingSphere;
     s.radius=Math.max(s.radius,o.position.distanceTo(s.center)+Math.max(p.w,p.h,p.d));
@@ -299,7 +308,12 @@ class Batch {
     m.instanceMatrix.clearUpdateRanges();
     m.instanceMatrix.addUpdateRange(this.min*16,16*(this.max-this.min+1));
     m.instanceMatrix.needsUpdate=true;
-    if(init)m.instanceColor.needsUpdate=true;
+    if(this.end>=0){
+      m.instanceColor.clearUpdateRanges();
+      m.instanceColor.addUpdateRange(this.start*3,3*(this.end-this.start+1));
+      m.instanceColor.needsUpdate=true;
+      this.start=m.count;this.end=-1;
+    }
     this.min=m.count;this.max=-1;
   }
 }
@@ -313,6 +327,7 @@ export class Structures {
   }
   reset(){
     this.parts=[];this.counts=[0,0,0];this.buildings=[];this.moving=0;this.summon=null;
+    this.chilled=this.thaw=0;
     this.bedVersion=this.world.version;this.wetVersion=this.world.water?.revision;
     this.splash=this.splashDelay=this.driftDelay=0;
     this.contactStrength=0;
@@ -354,10 +369,10 @@ export class Structures {
     for(const b of this.buildings){
       if(Math.hypot(x-b.x,z-b.z)>r+b.r)continue;
       for(const p of b.parts){
-        if(p.state===FIXED&&p.health===1)continue;
+        if(p.state===FIXED&&p.health===1&&!p.frost&&!p.scorch)continue;
         [p.x,p.y,p.z,p.qx,p.qy,p.qz,p.qw]=p.home;
         p.vx=p.vy=p.vz=p.spin=p.rest=p.held=p.flight=0;
-        p.health=1;p.state=FIXED;p.dirty=true;count++;
+        p.frost=p.scorch=0;p.health=1;p.state=FIXED;p.dirty=true;count++;
       }
       for(const p of b.blades)rotor(b,p);
       b.fall=null;b.cool=0;b.top=b.h;b.baseCount=b.parts.length;b.support.set(b.total);
@@ -509,7 +524,7 @@ export class Structures {
         const f=force*clamp(1-(d-p.radius)/r,0,1);
         const undercut=p.state===FIXED&&p.level===0&&this.world.height(p.x,p.z)<b.y-.58;
         if(f<=0&&!undercut)continue;
-        if(p.state===FIXED&&!undercut&&(p.health-=f*3.5)>0)continue;
+        if(p.state===FIXED&&!undercut&&(p.health-=f*3.5*(1+.75*p.frost))>0)continue;
         const speed=11*f/Math.max(1,d);
         this._kick(b,p,dx*speed+1.3*Math.sin(i*3.1),2+f*(5+3*Math.cos(i)),dz*speed+Math.cos(i));
         count++;
@@ -556,6 +571,8 @@ export class Structures {
       return false;
     }
     if(mode==='ice'){
+      if(!p.frost)this.chilled++;
+      this._frost(p,Math.min(1,p.frost+2.8*v*dt));
       if(p.state===FREE){
         const drag=Math.exp(-3.7*dt*v);
         p.vx*=drag;p.vz*=drag;p.spin*=drag*drag;
@@ -565,11 +582,20 @@ export class Structures {
     // Decorative or unknown fields must not abrade a fixed structure.
     if(!damaging.has(mode))return false;
     let lost=false;
+    let heat=0;
+    if(mode==='fire'){
+      if(p.y<(this.world.water?.level(p.x,p.z)??0))return false;
+      const energy=v*dt,spent=Math.min(energy,.52*p.frost);
+      if(spent>0)this._frost(p,Math.max(0,p.frost-spent/.52));
+      heat=(energy-spent)*(timber.has(p.color)?3.1:.28);
+      if(heat<=0)return false;
+      const soot=Math.min(1,p.scorch+heat*.97);
+      if(Math.round(16*soot)!==Math.round(16*p.scorch))p.dirty=true;
+      p.scorch=soot;
+    }
     if(p.state===FIXED){
-      if(mode==='fire'&&p.y<(this.world.water?.level(p.x,p.z)??0))return false;
-      const heat=timber.has(p.color)?3.1:.28;
-      const power=mode==='crush'?6:mode==='fire'?heat:mode==='whirl'?1.7:1.24;
-      p.health-=v*power*dt;
+      const power=mode==='crush'?6:mode==='whirl'?1.7:1.24;
+      p.health-=mode==='fire'?heat:v*power*dt*(mode==='crush'?1+.75*p.frost:1);
       if(p.health>0)return false;
       this._kick(b,p,0,.5,0);lost=true;
     }
@@ -651,7 +677,7 @@ export class Structures {
       const q=wall.parts[i];if(q.state!==FIXED)continue;
       const dx=q.x-p.x,dy=q.y-p.y,dz=q.z-p.z;
       const f=q===stone?1:Math.max(0,1-Math.hypot(dx,dy,dz)/r);
-      if(!f||(q.health-=energy*f*1.63)>0)continue;
+      if(!f||(q.health-=energy*f*1.63*(1+.75*q.frost))>0)continue;
       const transfer=.24*f;
       this._kick(wall,q,p.vx*transfer+dx,Math.max(1,p.vy*transfer+3*energy),p.vz*transfer+dz);
     }
@@ -675,7 +701,7 @@ export class Structures {
         return;
       }
     }
-    const floating=timber.has(p.color);
+    const floating=p.wood||timber.has(p.color);
     // Ice is tested at the lower face. Water entry uses the centre once
     // so that a rotating broad slab cannot repeatedly generate splashes.
     if(!floating&&p.y>=level)return;
@@ -709,9 +735,10 @@ export class Structures {
     if(floating&&Math.abs(draft-15/26)<.10&&Math.abs(oldY-p.y)<.12*dt&&Math.hypot(flow.x,flow.z)<.09)p.support=true;
   }
   _recount(){
-    this.moving=this.captured=this.flying=0;
+    this.moving=this.captured=this.flying=this.chilled=0;
     for(let i=0;i<this.parts.length;i++){
       const p=this.parts[i];
+      if(p.frost)this.chilled++;
       if(p.state===FREE||p.state===BONDED)this.moving++;
       if(p.held)this.captured++;
       if(p.flight>0)this.flying++;
@@ -799,8 +826,20 @@ export class Structures {
       }else this.moving++;
     }
   }
+  _frost(p,value){
+    if(Math.round(16*value)!==Math.round(16*p.frost))p.dirty=true;
+    if(!value&&p.frost)this.chilled--;
+    p.frost=value;
+  }
   step(dt,field){
     this.contactStrength=this.sweeps=this.hits=0;this.budget=SWEEPS;
+    if(this.chilled&&(this.thaw+=dt)>=.12){
+      for(let i=0;i<this.parts.length;i++){
+        const p=this.parts[i];
+        if(p.frost)this._frost(p,Math.max(0,p.frost-.059*this.thaw));
+      }
+      this.thaw=0;
+    }
     if(this.splashDelay>0)this.splashDelay-=dt;
     if(this.splash&&this.splashDelay<=1e-6){
       this.world.ripple?.(this.splashX,this.splashZ,this.splash,this.splashRadius);
@@ -865,7 +904,7 @@ export class Structures {
   save(){
     const changed=[];
     for(let i=0;i<this.parts.length;i++){
-      const p=this.parts[i];if(!p.state&&p.health===1)continue;
+      const p=this.parts[i];if(!p.state&&p.health===1&&!p.frost&&!p.scorch)continue;
       const record={};
       for(const key of properties)if(p[key]!==undefined)record[key]=p[key];
       changed.push([i,record]);
@@ -883,6 +922,7 @@ export class Structures {
     for(const [index,record] of data.changed){
       const p=this.parts[legacy&&index>=this.villageCount?index+shift:index];if(!p||!record)continue;
       for(const key of properties)if(Number.isFinite(record[key]))p[key]=record[key];
+      p.frost=clamp(p.frost,0,1);p.scorch=clamp(p.scorch,0,1);
       if(p.state===REST)p.bed=rigidBed(this.world,p);
     }
     this.arc=data.arc||0;this.cursor=data.cursor||0;this.strikes=data.strikes||0;
@@ -900,4 +940,4 @@ export class Structures {
   }
 }
 const properties=['state','health','x','y','z','qx','qy','qz','qw','vx','vy','vz','spin',
-  'buoyant','angle','ax','ay','az','aw','ux','uz','rx','ry','rz','rest','held','flight'];
+  'buoyant','angle','ax','ay','az','aw','ux','uz','rx','ry','rz','rest','held','flight','frost','scorch'];

@@ -1,6 +1,7 @@
 import * as T from 'three/webgpu'
 import {catalog} from './controls.js'
 import {packedRadius,sweepThrow} from './throw.js'
+import {traverse,clearGate} from './rift.js'
 const rate=x=>Math.max(0,Math.min(1,x))
 const ground=(world,q)=>world.height(q.x,q.z)
 const surface=(w,q)=>Math.max(ground(w,q),w.water.level(q.x,q.z))
@@ -20,6 +21,7 @@ export function magic(g){
  const ball=new T.Vector3(),arcDir=new T.Vector3(),lastArc=new T.Vector3()
  const source=new T.Vector3(),target=new T.Vector3(),burn=new T.Vector3(),dir=new T.Vector3()
  const scheduled=[]
+ const last=new T.Vector3().copy(p)
  let rippleDelay=0,ballRadius=0,loaded=false
  const hits=g.impacts={conduction:0,ground:0,wall:0,water:0,guardian:0,roof:0}
  const lamp=new T.Mesh(new T.SphereGeometry(1,18,12),new T.MeshBasicMaterial({color:0xffe5a6}))
@@ -59,6 +61,7 @@ export function magic(g){
   const flame=['sun','fireball','wave','bolt','orb'].includes(id)
   const touches=Math.abs(q.y-surface(w,q))<=r
   const conducted=id==='bolt'&&discharge(q,r)
+  if(id==='bolt')w.flash?.(q.x,q.y,q.z)
   if(touches){
    if(flame&&!conducted&&w.water.heat(q.x,q.z,r,u))fx.burst('mist',q,q,r,'#e4fcff')
    w.water.splash(q.x,q.z,r,u)
@@ -70,7 +73,7 @@ export function magic(g){
    g.strata.blast(q.x,q.y,q.z,r)
    w.damage(q.x,q.y,q.z,r,u)
    w.dust(q.x,q.y,q.z,u)
-   m.damage(q.x,q.y,q.z,r,u)
+   m.damage(q.x,q.y,q.z,r,u,flame?'blast':'impact')
    debris(q,r)
    if(touches&&flame&&!conducted&&!w.water.level(q.x,q.z)){
     hot=4;burn.copy(q);burn.y=Math.max(q.y,w.height(q.x,q.z))+.5
@@ -172,6 +175,7 @@ export function magic(g){
   if(id==='keep'){w.raise(q.x,q.z);fx.burst('heal',q,q,8,c);return}
   if(id==='loop'||id==='door'){
    latch=false;const pos=q.clone();pos.y=surface(w,pos)+(id==='door'?2.35:.24)
+   pos.facing=p.yaw
    if(id==='loop'){a=pos;b=a.clone();b.y+=18+r;loop=true}
    else if(!a||b){a=pos;b=null;loop=false;g.note('Aim somewhere else for the second rift')}
    else b=pos
@@ -193,7 +197,7 @@ export function magic(g){
    fx.burst('shear',source,q,size,c)
    const cut=w.slice(q.x,q.y,q.z,size,dir.z,-dir.x)
    if(!cut){g.rocks.blast(q.x,q.y,q.z,size*.52,.48);g.strata.blast(q.x,q.y,q.z,size*.52);w.damage(q.x,q.y,q.z,size*.52,.48)}
-   m.damage(q.x,q.y,q.z,size,1);debris(q,size);boss.hit(q.x,q.y,q.z,size,28)
+   m.damage(q.x,q.y,q.z,size,1,'cut',dir.x,dir.z);debris(q,size);boss.hit(q.x,q.y,q.z,size,28)
    if(id==='dash'){p.x=Math.max(1,Math.min(w.size-1,p.x+dir.x*9));p.z=Math.max(1,Math.min(w.depth-1,p.z+dir.z*9));p.y=Math.max(p.y,w.height(p.x,p.z))}
    return
   }
@@ -285,6 +289,7 @@ export function magic(g){
     flash=.64+Math.random()*.73
     const x=p.x+Math.sin(g.time*4)*r,z=p.z-Math.cos(g.time*3)*r
     target.set(x,0,z);target.y=surface(w,target);discharge(target,10);source.set(x,target.y+85,z);fx.burst('bolt',source,target,6,'#cbe3ff')
+    w.flash?.(target.x,target.y,target.z)
     boss.hit(x,target.y,z,10,10)
    }
   }
@@ -301,23 +306,24 @@ export function magic(g){
    const ev=scheduled[i]
    if((ev.t-=dt)<=0){impact(ev.id,ev.q,ev.r,ev.u);scheduled.splice(i,1)}
   }
-  g.nature.step(dt,g.time,p,f,g.period)
+  g.nature.step(dt,g.time,p,f,g.period,g)
   if(cloud>0)cloud-=dt
   g.weather=rate(Math.max(storm*.22,cloud*.4))
   reentry-=dt
-  if(latch&&[a,b].every(gate=>Math.abs(p.z-gate.z)>1.1||Math.hypot(p.x-gate.x,p.y+1-gate.y)>=3))latch=false
+  if(latch&&clearGate(p,a)&&clearGate(p,b))latch=false
   if(a&&b&&!latch&&reentry<=0){
-   for(const gate of [a,b]){
-    const dist=loop?Math.hypot(p.x-gate.x,p.z-gate.z):Math.hypot(p.x-gate.x,p.y+1-gate.y)
-    if(dist<(loop?3.8:3)&&Math.abs(loop?p.y-gate.y:p.z-gate.z)<(loop?1.9:1.1)){
-     const other=gate===a?b:a
-     latch=!loop
-     p.x=other.x;p.z=Math.min(w.depth-1,Math.max(1,other.z+(loop?0:Math.cos(p.yaw)*-1.6)))
-     p.y=other.y-(loop?2.4:1.8);if(loop){p.flying=false;p.vy=-12}
-     reentry=.28;break
+   if(loop){
+    const entry=Math.abs(p.y-a.y)<1.9?a:Math.abs(p.y-b.y)<1.9?b:null
+    if(entry&&Math.hypot(p.x-entry.x,p.z-entry.z)<3.8){
+     const other=entry===a?b:a
+     p.x=other.x;p.z=other.z;p.y=other.y-2.4;p.flying=false;p.vy=-12
+     reentry=.28
     }
+   }else if(traverse(p,last,a,b,w,g.strata)||traverse(p,last,b,a,w,g.strata)){
+    latch=true;reentry=.28
    }
   }
+  last.copy(p)
   torch-=dt;lamp.visible=torch>0
   if(lamp.visible){
    power.x=lamp.position.x;power.y=lamp.position.y;power.z=lamp.position.z

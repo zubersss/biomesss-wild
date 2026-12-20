@@ -184,3 +184,33 @@ test('A falling tower and its regathered masonry share a bounded lake splash bud
   assert.equal(frames.length,1);assert.equal(dust.length,0);
   assert.equal(world.structures.moving,0);
 });
+
+test('Sever leaves real logs. Timber drifts on water, can be recaptured and restored beside stone',()=>{
+  const {world,scene,rocks,advance}=setup();
+  const x=565,z=470;
+  assert.ok(world.breakWood(x,3,z,2,0,.1,3.4,.27,false,0));
+  assert.ok(world.breakWood(x,5,z+2,1,3,0,2,.18,true,Math.PI*.5));
+  const logs=scene.getObjectByName('Split timber'),m=new T.Matrix4();
+  assert.equal(logs.count,2);
+  logs.getMatrixAt(0,m);
+  assert.ok(Math.abs(m.elements[4]-1.7)<.001);
+  logs.getMatrixAt(1,m);
+  assert.ok(Math.abs(m.elements[6]-1)<.001);
+  assert.equal(scene.getObjectByName('Fracture').count,0);
+  advance(180);
+  const saved=JSON.parse(JSON.stringify(rocks.save()));
+  for(const row of saved.rows){
+    assert.ok(Math.abs(row[1])<.26,'floating shaft near water surface');
+    assert.ok(row[0]>x);
+  }
+  assert.deepEqual(saved.rows.map(row=>row.at(-1)),[1,2]);
+  rocks.restore(null);assert.equal(logs.visible,false);
+  rocks.restore(saved);assert.equal(logs.count,2);
+  rocks.blast(514,world.height(514,490),490,8,1);
+  assert.equal(scene.getObjectByName('Fracture').count+logs.count,rocks.count);
+  advance(25,{mode:'gather',x,y:5,z,radius:23,strength:1});
+  assert.equal(rocks.captured,2);
+  advance(3,{mode:'throw',x,y:5,z,radius:23,strength:1,dx:1,dy:0,dz:0});
+  assert.ok(rocks.save().rows[0][3]>20);
+  rocks.dispose();assert.equal(world.breakWood,undefined);assert.equal(scene.children.length,0);
+});

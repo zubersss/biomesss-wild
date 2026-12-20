@@ -1,7 +1,7 @@
 import {moveBody,rigidBed,snare} from './throw.js';
 
-// The fine ejecta are particles. This single instanced batch carries the
-// larger pieces that keep their mass, collide, and can be picked up again.
+// Stone and timber share one rigid pool. Each material has its own
+// compact instanced draw, allocated up front and submitted only when used.
 const LIMIT=192,CELL=6;
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 function smooth(x){
@@ -51,6 +51,42 @@ function rock(T,biome){
 const keys=['x','y','z','vx','vy','vz','spin','rx','ry','rz','mass','radius',
   'brightness','qx','qy','qz','qw','ax','ay','az','rest','asleep','held','flight'];
 
+// Tapered split logs. Uneven break lines continue through the bark,
+// lighter sapwood and exposed heartwood without a texture or alpha test.
+function timber(T){
+  const p=[],c=[],tint=new T.Color(),ends=[[],[]],n=10;
+  function tri(a,b,d,color,k){
+    p.push(...a,...b,...d);
+    tint.setHex(color).multiplyScalar(k);
+    for(let j=0;j<3;j++)c.push(tint.r,tint.g,tint.b);
+  }
+  for(let j=0;j<2;j++)for(let i=0;i<n;i++){
+    const a=i*Math.PI*2/n+.05*Math.sin(i*2.67)+.06*j;
+    const r=(j?.96:.89)+.04*Math.cos(i*2.17);
+    const y=(j?-1:1)*(.92+.08*Math.sin(3.25*i+j));
+    const x=r*Math.sin(a),z=r*Math.cos(a);
+    ends[j].push([[x,y,z],[.84*x,y,.84*z],[.62*x,y,.62*z]]);
+  }
+  for(let i=0;i<n;i++){
+    const k=(i+1)%n,a=ends[0][i][0],b=ends[0][k][0],d=ends[1][i][0],e=ends[1][k][0];
+    const shade=.87+.24*Math.cos(i*2.31);
+    tri(a,d,e,0x65422d,shade);tri(a,e,b,0x72513b,shade);
+    for(let j=0;j<2;j++){
+      const l=ends[j][j?k:i],r=ends[j][j?i:k],scale=.94+.06*Math.sin(7*i);
+      for(let step=0;step<2;step++){
+        const color=step?0xe4b97d:0x815035;
+        tri(l[step],r[step],l[step+1],color,scale);
+        tri(l[step+1],r[step],r[step+1],color,scale);
+      }
+      tri([0,j?-.92:.92,0],l[2],r[2],0xbf8556,scale);
+    }
+  }
+  const g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(p,3));
+  g.setAttribute('color',new T.Float32BufferAttribute(c,3));
+  g.computeVertexNormals();return g;
+}
+
 export function createFracture(T,scene,w){
   const mesh=new T.InstancedMesh(rock(T,w.biome),
     new T.MeshStandardMaterial({vertexColors:true,roughness:1}),LIMIT);
@@ -59,32 +95,51 @@ export function createFracture(T,scene,w){
   mesh.castShadow=true;mesh.receiveShadow=true;
   mesh.boundingSphere=new T.Sphere(new T.Vector3(),0);
   scene.add(mesh);
+  const logs=new T.InstancedMesh(timber(T),mesh.material,LIMIT);
+  logs.name='Split timber';logs.visible=false;logs.count=0;
+  logs.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  logs.castShadow=logs.receiveShadow=true;
+  logs.boundingSphere=new T.Sphere(new T.Vector3(),0);
   const up=new T.Vector3(0,1,0),axis=new T.Vector3(),q=new T.Quaternion(),rotation=new T.Quaternion();
   const transform=new T.Object3D(),tint=new T.Color();
   const parts=Array.from({length:LIMIT},(_,i)=>{
     const u=(i*.61803399)%1*2-1,s=Math.sqrt(1-u*u);
-    return {gx:s*Math.cos(i*2.4),gy:u,gz:s*Math.sin(i*2.4),bed:0};
+    return {gx:s*Math.cos(i*2.4),gy:u,gz:s*Math.sin(i*2.4),bed:0,wood:0,slot:i};
   });
   const head=new Int16Array(64*64),next=new Int16Array(LIMIT);
   let count=0,moving=0,captured=0,serial=0,clock=0,dirty=false,dustTime=0;
   let impact=0,contact=null,bedVersion=w.version,wetVersion=w.water?.revision;
-  function write(p,i,color=false){
+  let packed=0,repack=false;
+  function write(p,color=false){
+    const batch=p.wood?logs:mesh,i=p.slot;
     transform.position.set(p.x,p.y,p.z);
     transform.scale.set(p.rx,p.ry,p.rz);
     transform.quaternion.set(p.qx,p.qy,p.qz,p.qw);
     transform.updateMatrix();
-    mesh.setMatrixAt(i,transform.matrix);
-    if(color)mesh.setColorAt(i,tint.setScalar(p.brightness));
-    const b=mesh.boundingSphere;
+    batch.setMatrixAt(i,transform.matrix);
+    if(color)batch.setColorAt(i,tint.setScalar(p.brightness));
+    const b=batch.boundingSphere;
     if(!i&&color)b.center.copy(transform.position);
     b.radius=Math.max(b.radius,transform.position.distanceTo(b.center)+4);
     dirty=true;
   }
   function flush(withColor=false){
-    mesh.visible=!!count;mesh.count=count;
+    if(repack){
+      packed=mesh.count=logs.count=0;
+      mesh.boundingSphere.radius=logs.boundingSphere.radius=0;
+      repack=false;
+    }
+    while(packed<count){
+      const p=parts[packed++],batch=p.wood?logs:mesh;
+      p.slot=batch.count++;write(p,true);
+    }
+    mesh.visible=mesh.count>0;logs.visible=logs.count>0;
+    if(logs.visible&&!logs.parent)scene.add(logs);
     if(!dirty)return;
-    mesh.instanceMatrix.needsUpdate=true;
+    if(mesh.visible)mesh.instanceMatrix.needsUpdate=true;
+    if(logs.visible)logs.instanceMatrix.needsUpdate=true;
     if(withColor&&mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
+    if(withColor&&logs.instanceColor)logs.instanceColor.needsUpdate=true;
     dirty=false;
   }
   function slot(){
@@ -93,10 +148,29 @@ export function createFracture(T,scene,w){
     // because another explosion occurred elsewhere in the world.
     for(let i=0;i<count;i++){
       const k=(serial+i)%count;
-      if(parts[k].asleep)return k;
+      if(parts[k].asleep){repack=true;return k;}
     }
     return -1;
   }
+  function breakWood(x,y,z,vx,vy,vz,length,radius,charred=false,yaw){
+    if(!Number.isFinite(x+y+z+vx+vy+vz+length+radius)||length<=0||radius<=0)return false;
+    const i=slot();if(i<0)return false;
+    const p=parts[i],a=Number.isFinite(yaw)?yaw:serial*2.39996323;
+    serial++;
+    p.wood=charred?2:1;
+    p.x=x;p.y=y;p.z=z;p.vx=vx;p.vy=vy;p.vz=vz;
+    p.rx=p.rz=clamp(radius,.075,.7);p.ry=clamp(length*.5,.25,2);
+    p.radius=Math.max(.12,Math.cbrt(p.rx*p.rz*p.ry));
+    p.mass=Math.max(.045,Math.PI*2*p.rx*p.rz*p.ry*.57);
+    p.brightness=(charred?.21:1)*(.94+.11*Math.cos(serial*2.7));
+    q.setFromUnitVectors(up,axis.set(Math.cos(a),0,Math.sin(a)));
+    p.qx=q.x;p.qy=q.y;p.qz=q.z;p.qw=q.w;
+    p.ax=-Math.sin(a);p.ay=0;p.az=Math.cos(a);
+    p.spin=Math.sin(serial*4.1)*clamp(Math.hypot(vx,vy,vz)*.41,0,4);
+    p.buoyant=p.rest=p.asleep=p.held=p.flight=0;
+    moving++;flush(true);return true;
+  }
+  w.breakWood=breakWood;
   function blast(x,y,z,r,force=1){
     if(!(r>0&&force>0&&Number.isFinite(x+y+z+r+force)))return 0;
     const h=w.height(x,z),alt=Math.max(0,y-h);
@@ -111,6 +185,7 @@ export function createFracture(T,scene,w){
     for(let i=0;i<n;i++){
       const index=slot();if(index<0)break;
       const p=parts[index],a=serial++*2.39996323;
+      p.wood=p.buoyant=0;
       const u=Math.sin(a),v=Math.cos(a),jitter=Math.sin(a*4.65);
       const t=.51*Math.sqrt((i+.23)/n),d=t*t;
       p.x=x+t*u*radius;p.z=z+t*v*radius;
@@ -135,7 +210,7 @@ export function createFracture(T,scene,w){
       p.ax=axis.x;p.ay=axis.y;p.az=axis.z;
       p.spin=(1.75+2.15*Math.cos(a*2.32))/(1+.36*Math.cbrt(p.mass));
       p.rest=p.asleep=p.held=p.flight=0;
-      write(p,index,true);made++;moving++;
+      made++;moving++;
     }
     // Magic supplies the initial dust cloud. This solver emits the
     // individual landing puffs, gated by the largest impulse in a step.
@@ -177,8 +252,9 @@ export function createFracture(T,scene,w){
       p.vy+=((y+r*p.gy)*speed-p.vy)*a;
       p.held=1;p.flight=0;
     }else if(f.mode==='whirl'){
-      p.vx+=(x*2+z*4-p.vx)*5*k;
-      p.vz+=(z*2-x*4-p.vz)*5*k;
+      const spin=Math.min(4,(9+.87*f.radius)/Math.max(.5,Math.hypot(x,z)));
+      p.vx+=(x*2+z*spin-p.vx)*5*k;
+      p.vz+=(z*2-x*spin-p.vz)*5*k;
       p.vy+=56*k;p.spin+=5*k;
     }else if(f.mode==='lift')p.vy+=67*k;
     else if(f.mode==='crush')p.vy-=85*k;
@@ -221,6 +297,7 @@ export function createFracture(T,scene,w){
     const a=2*(p.qx*p.qy+p.qz*p.qw)*p.rx,b=1-2*(p.qx*p.qx+p.qz*p.qz);
     const c=2*(p.qy*p.qz-p.qx*p.qw)*p.rz;
     const side=Math.sqrt(a*a+c*c);
+    if(p.wood)return Math.abs(b)*p.ry+side;
     return Math.max(Math.abs(b)*p.ry*.91+side*.48,side*.83+Math.abs(b)*p.ry*.59);
   }
   function tick(dt,f){
@@ -244,7 +321,7 @@ export function createFracture(T,scene,w){
     moving=captured=0;
     for(let i=0;i<count;i++){
       const p=parts[i];if(p.asleep)continue;
-      if(p.held){captured++;moving++;write(p,i);continue;}
+      if(p.held){captured++;moving++;write(p);continue;}
       const bed=rigidBed(w,p),floor=bed+supportRadius(p);
       if(p.y<=floor){
         const force=clamp(-p.vy*.07*Math.cbrt(p.mass),0,1);
@@ -259,19 +336,49 @@ export function createFracture(T,scene,w){
           p.vz+=k*(w.height(p.x,p.z-1)-w.height(p.x,p.z+1));
         }
       }
+      // Once an end touches down, torque tips the shaft toward the bed.
+      // Floating logs trim to the waterline and can ride a later current.
+      let leveling=false;
+      if(p.wood&&(p.support||p.buoyant)){
+        const tilt=clamp(1-2*(p.qx*p.qx+p.qz*p.qz),-1,1);
+        const dx=2*(p.qx*p.qy-p.qz*p.qw),dz=2*(p.qy*p.qz+p.qx*p.qw);
+        const h=Math.hypot(dx,dz);
+        if(h>.001){p.ax=-dz/h;p.az=dx/h;}
+        const slope=p.buoyant||p.onIce?0:clamp((w.height(p.x+dx,p.z+dz)-w.height(p.x-dx,p.z-dz))*.5,-.74,.74);
+        const error=tilt-slope;
+        if(Math.abs(error)>.034){
+          p.spin+=(-5*error-p.spin)*(1-Math.exp(-dt*15));
+          leveling=true;
+        }
+      }
       if(p.support){
         const grip=Math.exp(-dt*(p.onIce?.72:14.91));
-        p.vx*=grip;p.vz*=grip;p.spin*=Math.exp(-dt*(p.onIce?1.6:20.55));
-        if(Math.abs(p.vy)<.91&&Math.abs(p.vx)+Math.abs(p.vz)<(p.onIce?.18:1.57))p.rest+=dt;
+        p.vx*=grip;p.vz*=grip;if(!leveling)p.spin*=Math.exp(-dt*(p.onIce?1.6:20.55));
+        if(!leveling&&Math.abs(p.vy)<.91&&Math.abs(p.vx)+Math.abs(p.vz)<(p.onIce?.18:1.57))p.rest+=dt;
         else p.rest=0;
       }else if(p.vy<-1)p.rest=0;
       if(p.rest>.16){p.asleep=1;p.bed=bed;p.vx=p.vy=p.vz=p.spin=0;}
       else moving++;
-      write(p,i);
+      write(p);
     }
   }
+  const flow={x:0,z:0};
+  let driftDelay=0;
   function step(dt,field){
     if(!count||dt<=0)return;
+    if(logs.count&&(driftDelay-=dt)<=0){
+      driftDelay=.1;
+      const water=w.water;
+      if(water)for(let i=0;i<count;i++){
+        const p=parts[i];if(!p.wood||!p.asleep||water.frozen?.(p.x,p.z))continue;
+        const level=water.level(p.x,p.z);
+        if(level<=w.height(p.x,p.z)&&!p.buoyant)continue;
+        flow.x=flow.z=0;water.current?.(p.x,p.z,flow);
+        if(Math.abs(p.y-level)>p.rx*.30||Math.hypot(flow.x,flow.z)>.13){
+          p.asleep=p.rest=0;moving++;
+        }
+      }
+    }
     // Editing a different part of the map must not disturb settled piles.
     if(bedVersion!==w.version||wetVersion!==w.water?.revision){
       bedVersion=w.version;wetVersion=w.water?.revision;
@@ -294,27 +401,35 @@ export function createFracture(T,scene,w){
   }
   function save(){
     const rows=[];
-    for(let i=0;i<count;i++)rows.push(keys.map(k=>parts[i][k]));
+    for(let i=0;i<count;i++){
+      const p=parts[i],row=keys.map(k=>p[k]);
+      if(p.wood)row.push(p.wood);
+      rows.push(row);
+    }
     return {rows,serial,clock};
   }
   function restore(data){
-    count=moving=captured=0;dustTime=0;
+    count=moving=captured=0;dustTime=0;repack=true;
     serial=data?.serial||0;clock=data?.clock||0;
     if(Array.isArray(data?.rows)){
       for(const row of data.rows){
         if(count===LIMIT)break;
-        if(!Array.isArray(row)||row.length!==keys.length||!row.every(Number.isFinite))continue;
+        if(!Array.isArray(row)||!row.every(Number.isFinite))continue;
+        if(row.length!==keys.length&&(row.length!==keys.length+1||![1,2].includes(row[keys.length])))continue;
         const p=parts[count];
+        p.wood=row[keys.length]||0;p.buoyant=0;
         for(let j=0;j<keys.length;j++)p[keys[j]]=row[j];
         if(!p.asleep)moving++;
         else p.bed=rigidBed(w,p);
         if(p.held)captured++;
-        write(p,count++,true);
+        count++;
       }
     }
     flush(true);
   }
   function dispose(){
+    if(w.breakWood===breakWood)delete w.breakWood;
+    scene.remove(logs);logs.dispose();logs.geometry.dispose();
     scene.remove(mesh);mesh.dispose();mesh.geometry.dispose();mesh.material.dispose();
   }
   return {blast,step,save,restore,dispose,get count(){return count;},

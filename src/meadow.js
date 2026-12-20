@@ -34,6 +34,10 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
   const window=n===512?data:new Uint8Array(512*512*4)
   let ox=0,oz=0
   const growth=new Uint8Array(n*rows);
+  const frost=new Map();
+  let snowVersion=0;
+  function frozenAt(x,z){return !!frost.size&&frost.has((x>>1)+n*(z>>1));}
+  function thaw(k){if(frost.delete(k))snowVersion++;}
   for(let k=0;k<data.length;k+=4){data[k]=data[k+1]=128;data[k+2]=data[k+3]=255;}
   const map=new T.DataTexture(window,512,512)
   map.wrapS=map.wrapT=T.RepeatWrapping
@@ -68,13 +72,37 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
     const bloom=mode==='bloom'||mode==='giant',wet=mode==='wet';
     let touched=false;
     const remove=mode==='gather'||mode==='lift'||mode==='fire'||mode==='damage'||bloom;
-    if(!wet&&!wind&&mode!=='wake'&&!remove&&mode!=='crush'&&mode!=='throw')return;
+    if(!wet&&!wind&&mode!=='wake'&&!remove&&mode!=='crush'&&mode!=='throw'&&mode!=='ice')return;
     const reach=Math.max(2,r),gain=Math.min(1,force);
     for(let j=Math.max(0,Math.floor((z-reach)/2));j<=Math.min(rows-1,(z+reach)/2);j++){
       for(let i=Math.max(0,Math.floor((x-reach)/2));i<=Math.min(n-1,(x+reach)/2);i++){
         const a=i*2+1,b=j*2+1,u=a-x,v=b-z,d=Math.sqrt(u*u+v*v),k=j*n+i,m=4*k;
         const weight=saturate((1-d/reach)*2.15)*gain;
         if(weight<.02)continue;
+        if(mode==='ice'){
+          if(!data[m+2])continue;
+          const seconds=Math.ceil(8+10*weight),prior=frost.get(k)||0;
+          if(!prior){
+            if(frost.size>=4096)thaw(frost.keys().next().value);
+            snowVersion++;
+          }
+          frost.set(k,Math.max(prior,seconds));continue;
+        }
+        if(frost.size&&frost.has(k)){
+          // A first pulse warms the ice. A wind cannot strip the petals
+          // underneath it. Gravity or an actual strike shears the crust.
+          if(mode==='fire'){
+            const left=frost.get(k)-2.4*weight;
+            if(left>0)frost.set(k,left);
+            else thaw(k);
+            continue;
+          }
+          if(wet||wind||mode==='wake')continue;
+          if(!bloom&&calls<2&&w.height(a,b)>.35){
+            emit(a,w.height(a,b)+.7,b,0xb2f2ff,11);calls++;
+          }
+          thaw(k);
+        }
         if(wet){
           // Rain returns stems first. It cannot introduce a non-native
           // species or restore a felled tree like the stronger Bloom spell.
@@ -116,6 +144,11 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
   function step(dt,f){
     elapsed+=dt;
     if(elapsed<1/15)return;
+    if(frost.size)for(const k of frost.keys()){
+      const next=frost.get(k)-elapsed;
+      if(next>0)frost.set(k,next);
+      else thaw(k);
+    }
     if(count){
       // Small bends recover promptly. A flattened patch stays down longer.
       for(let j=count-1;j>=0;j--){
@@ -140,8 +173,15 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
     }
     return changes;
   }
-  function restore(changes=[]){
+  function restore(changes=[],cold=[]){
     count=0;edited.clear();growth.fill(0);listed.fill(0);
+    frost.clear();snowVersion++;
+    if(Array.isArray(cold))for(const entry of cold){
+      if(!Array.isArray(entry)||frost.size>=4096)continue;
+      const [i,life]=entry;
+      if(Number.isInteger(i)&&i>=0&&i<growth.length&&Number.isFinite(life)&&life>0)
+        frost.set(i,Math.min(18,life));
+    }
     for(let k=0;k<data.length;k+=4){data[k]=data[k+1]=128;data[k+2]=data[k+3]=255;}
     for(let i=0;i<changes.length;i+=2){
       const index=changes[i],val=changes[i+1];
@@ -150,7 +190,8 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
     }
     refresh();
   }
-  return {map,follow,brush,step,save,restore,growth,wave:uniform(new T.Vector4(0,0,-20,0)),moon:uniform(0),remaining:k=>Math.min(data[4*k+2],data[4*k+3])};
+  return {map,follow,brush,step,save,restore,growth,frozenAt,get snowVersion(){return snowVersion;},
+    cold:()=>Array.from(frost),wave:uniform(new T.Vector4(0,0,-20,0)),moon:uniform(0),remaining:k=>Math.min(data[4*k+2],data[4*k+3])};
 }
 
 const blooms=[0xff354a,0xff6344,0xffbd26,0xfff1c1,0xa1afff,0xfb6ba7];
@@ -264,9 +305,12 @@ function surface(T,time,roots,flower,lo,hi,biome){
   const ripple=sin(xz.x.mul(2.07).add(xz.y.mul(.84)).sub(time.mul(4.2)).add(bed.y.mul(.48)));
   const gust=wave.mul(.16).add(.195).add(crest.mul(.235)).add(curl.mul(.059)).add(ripple.mul(.042));
   const rot=vec2(p.x.mul(bed.x).sub(p.z.mul(bed.y)),p.x.mul(bed.y).add(p.z.mul(bed.x)));
-  const bend=lean.add(offset.div(range.max(1)).mul(pulse).mul(.67)).add(vec2(gust,gust.mul(.38).add(curl.mul(.13)))).mul(p.y.mul(p.y)).mul(flower?.54:1);
+  // The unused sign of the existing instance height carries the frost
+  // bit. Reuse it at every distance without another texture lookup.
+  const cold=root.w.negate().mul(32).clamp(0,1);
+  const bend=lean.add(offset.div(range.max(1)).mul(pulse).mul(.67)).add(vec2(gust,gust.mul(.38).add(curl.mul(.13)))).mul(p.y.mul(p.y)).mul(flower?.54:1).mul(cold.mul(-.88).add(1));
   const drop=lean.dot(lean).mul(.72).add(pulse.mul(.16)).add(gust.mul(gust).mul(.19)).oneMinus().max(.16);
-  const height=root.w.mul(fade).mul(effect.z);
+  const height=root.w.abs().mul(fade).mul(effect.z);
   const side=rot.add(bend);
   m.positionNode=root.xyz.add(vec3(side.x,p.y.mul(drop),side.y).mul(height));
   const pigment=biome==='dunes'?mix(vec3(.215,.097,.037),vec3(.46,.35,.09),bed.z):
@@ -290,7 +334,8 @@ function surface(T,time,roots,flower,lo,hi,biome){
     const shine=tip.mul(crest.mul(.64).add(.28)).mul(ripple.mul(.18).add(.92));
     tint=tint.add(vec3(.106,.095,.03).mul(shine));
   }
-  m.colorNode=varying(tint.add(vec3(.28,.19,.05).mul(tip).mul(pulse)));
+  const rime=vec3(.52,.79,.93).mul(tip.mul(.41).add(.54));
+  m.colorNode=varying(mix(tint.add(vec3(.28,.19,.05).mul(tip).mul(pulse)),rime,cold.mul(.83)));
   m.normalNode=normalViewGeometry;
   return m;
 }
@@ -314,7 +359,7 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
   g.instanceCount=0;
   g.boundingSphere=new T.Sphere(new T.Vector3(),hi+180);
   scene.add(mesh);
-  let left=-1e6,top=-1e6,revision=-1,dirty=false,culled=false;
+  let left=-1e6,top=-1e6,revision=-1,dirty=false,culled=false,snowVersion=-1;
   function sample(i,j){
     const key=((i%n+n)%n)+n*((j%n+n)%n),seed=flower?79:37;
     const x=(i+.08+.84*hash(i,j,seed))*spacing,z=(j+.08+.84*hash(i,j,seed+1))*spacing;
@@ -369,7 +414,7 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
           if(normal.x*x+normal.y*y+normal.z*z+plane.constant < -pad)continue next;
         }
       }
-      root.setXYZW(k,x,y,z,size);
+      root.setXYZW(k,x,y,z,roots.frozenAt(x,z)?-size:size);
       bed.setXYZW(k,sites[off+4],sites[off+5],sites[off+6],sites[off+7]);
       if(petal)petal.setXYZ(k,sites[off+8],sites[off+9],sites[off+10]);
       k++;
@@ -399,7 +444,8 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
     }
     left=x;top=z;revision=w.version;
     if(change&&!reset)refresh(edits.x,edits.z,edits.r);
-    if(reset||moved||dirty||view?.changed||culled!==!!view)compact(view);
+    if(reset||moved||dirty||view?.changed||culled!==!!view||roots.snowVersion!==snowVersion)compact(view);
+    snowVersion=roots.snowVersion;
     g.boundingSphere.center.set(eye.x,eye.y,eye.z);
   }
   function refresh(x,z,r){
@@ -463,6 +509,7 @@ export function createMeadow(T,scene,world){
     counts,
     nourish(x,z,r){
       roots.brush(x,z,r,1,'wet');
+      trees.nourish(x,z,r);
     },
     night(level){roots.moon.value=saturate(level);},
     step(dt,t,p,f,camera){
@@ -476,7 +523,7 @@ export function createMeadow(T,scene,world){
           const x=p.x+p.vx/speed,z=p.z+p.vz/speed,y=world.height(x,z);
           const k=(x>>1)+(world.cols-1)*(z>>1);
           const density=roots.growth[k]?1:thin?0:pollen(x,z);
-          if(x>=1&&z>=1&&x<world.size-1&&z<world.depth-1&&y>.36&&density>.24&&!world.clearAt(x,z)&&roots.remaining(k)>80){
+          if(x>=1&&z>=1&&x<world.size-1&&z<world.depth-1&&y>.36&&density>.24&&!world.clearAt(x,z)&&roots.remaining(k)>80&&!roots.frozenAt(x,z)){
             const ink=flowerColor(x,z)
             world.drift?.(x,y+.86,z,ink,Math.ceil(density*10),p.vx,p.vz)
             if(density>.52&&t>lastChime+.39){
@@ -488,12 +535,16 @@ export function createMeadow(T,scene,world){
       }
       const visible=frustum(camera),edits=editBounds();
       for(const ring of layers)ring.step(p,visible,edits);
-      trees.step(dt,t,p,f);
+      trees.step(dt,t,p,f,visible);
       bursts=0;
     },
-    damage(x,y,z,radius,force=1){
+    scorch(x,y,z,radius,force){
+      roots.brush(x,z,radius,force,'fire');
+      trees.scorch(x,y,z,radius,force);
+    },
+    damage(x,y,z,radius,force=1,kind,dx,dz){
       if(Math.abs(y-world.height(x,z))<radius+2)roots.brush(x,z,radius,force,'damage');
-      trees.damage(x,y,z,radius,force);
+      trees.damage(x,y,z,radius,force,kind,dx,dz);
     },
     bloom(x,z,radius,giant=false){
       roots.wave.value.set(x,z,time.value,1)
@@ -501,11 +552,11 @@ export function createMeadow(T,scene,world){
       for(const ring of layers)ring.refresh?.(x,z,radius+2);
       trees.bloom(x,z,radius,giant);
     },
-    save(){return {biome:world.biome,cols:world.cols,roots:roots.save(),trees:trees.save()};},
+    save(){return {biome:world.biome,cols:world.cols,roots:roots.save(),cold:roots.cold(),trees:trees.save()};},
     restore(state){
       roots.wave.value.w=0;lastChime=-1;trail=0;revision=-1
       const data=state?.biome===world.biome?state:null;
-      roots.restore(data&&!data.cols?expandPairs(data.roots,512,world.cols-1):data?.roots);trees.restore(data?.trees);
+      roots.restore(data&&!data.cols?expandPairs(data.roots,512,world.cols-1):data?.roots,data?.cold);trees.restore(data?.trees);
       for(const ring of layers)ring.refresh?.();
     },
     dispose(){

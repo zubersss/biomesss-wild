@@ -1,12 +1,14 @@
 // The same metres, liquid surfaces and elemental fields as the rest of Wild.
 // A cast creates a small, bounded set of sites. Visuals are rebuilt from those
 // sites, so a checkpoint never has to serialize particles, lights or meshes.
+import {duration,elementPowers,validElement} from './elements.js'
+import {elementArt} from './element-art.js'
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v))
 const sat=v=>clamp(v,0,1)
 const {cos,sin,hypot,PI}=Math
 const tau=2*PI,angle=2.39996323
 const limit=80
-const lifespan={lanterns:175,aurora:80,spring:22,vine:30,reef:480}
+const lifespan={lanterns:175,aurora:80,spring:22,vine:30,reef:480,...duration}
 const hints={
  lanterns:'Moon lilies · Gust scatters them. Ice holds them still.',
  spring:'Wellspring · Freeze the source to stop the flow',
@@ -24,7 +26,9 @@ export function createNature(T,scene,w,meadow){
   if(x<1||z<1||x>w.size-1||z>w.depth-1)return
   if(sites.length===limit)sites.shift()
   sites.push({id,x,z,r,life,seed,y:surface(x,z),age:0,vx:0,vz:0,energy:0})
+  return sites.at(-1)
  }
+ const elements=elementPowers(w,meadow,sites,add,surface)
  // Grow a path with a walkable centre and a faceted shoulder. Skip building
  // footings, passages and water too deep for the +10 m terrain edit budget.
  function path(q,p,r){
@@ -58,6 +62,7 @@ export function createNature(T,scene,w,meadow){
  }
  function cast(id,q,r,u,g){
   if(!Object.hasOwn(lifespan,id))return false
+  if(Object.hasOwn(duration,id))return elements.cast(id,q,r,u,g)
   const p=g.p
   if(id==='aurora'){
    g.period=2
@@ -97,6 +102,7 @@ export function createNature(T,scene,w,meadow){
   for(const s of sites){
    if(hypot(x-s.x,z-s.z)>r+s.r)continue
    if(s.id==='aurora')s.life=Math.min(105,s.life+14)
+   if(s.id==='swarm'||s.id==='vent')s.energy=1
    if(s.id==='lanterns'||s.id==='reef'||s.id==='aurora')s.energy=1
   }
  }
@@ -104,14 +110,34 @@ export function createNature(T,scene,w,meadow){
   let force=0
   for(const s of sites)if(s.id==='aurora'&&shine>0){
    force=Math.max(force,sat((1-hypot(s.x-p.x,s.z-p.z)/s.r)*2)*sat((s.y+22-p.y)/11)*sat(s.life/4))
+  }else if(s.id==='vent'&&s.energy>.15){
+   force=Math.max(force,sat(1-hypot(s.x-p.x,s.z-p.z)/s.r)*sat((s.y+13-p.y)/7)*s.energy*sat(s.life))
   }
   return force
  }
- function step(dt,t,p,f,period){
+ function step(dt,t,p,f,period,g){
+  f.thermal=false
   shine=0;pulse-=dt
   const tick=pulse<=0
   if(tick)pulse+=.32
   let snare=null,distance=Infinity
+  // Only one secondary driver may write the shared field. Apply it
+  // before advecting other sites so the result is independent of order.
+  if(f.mode==='idle'){
+   let driver
+   for(const s of sites){
+    if(s.id==='vent'&&s.energy>.15)driver=s
+    if(s.id==='slip'){driver=s;break}
+   }
+   if(driver){
+    const s=driver,wind=s.id==='slip'
+    f.thermal=!wind
+    f.mode=wind?'push':'lift'
+    f.x=s.x;f.y=s.y+.55;f.z=s.z;f.radius=s.r
+    f.dx=wind?s.vx:0;f.dz=wind?s.vz:0;f.dy=wind?.09:1
+    f.strength=(.5+.5*s.power)*sat(2*s.life)*(wind?1:s.energy*.68)
+   }
+  }
   if(tick&&f.mode==='rain'&&Math.abs(f.y-surface(f.x,f.z))<f.radius+6)meadow.nourish(f.x,f.z,f.radius)
   for(let i=sites.length-1;i>=0;i--){
    const s=sites[i],{x,z,id,r}=s
@@ -123,7 +149,10 @@ export function createNature(T,scene,w,meadow){
    if(id==='vine'&&burning)s.life-=dt*40
    if(id==='lanterns'&&burning){s.energy=1;s.life-=dt*25}
    if(s.life<=0){sites.splice(i,1);continue}
-   if(id==='lanterns'){
+   if(Object.hasOwn(duration,id)){
+    elements.step(s,dt,t,p,f,tick,burning,ice,effect,g)
+    if(s.life<=0)sites.splice(i,1)
+   }else if(id==='lanterns'){
     const wet=water.liquid(x,z)
     if(ice){s.vx=s.vz=0}
     else{
@@ -174,6 +203,7 @@ export function createNature(T,scene,w,meadow){
    if(!s||!Object.hasOwn(lifespan,s.id)||!Number.isFinite(s.x+s.y+s.z+s.vx+s.vz+s.seed+s.energy+s.age+s.r+s.life))continue
    if(s.r<=0||s.r>18||s.age<0||s.energy<0||s.energy>1||s.id==='reef'&&!Number.isFinite(s.anchor))continue
    if(s.x<1||s.x>w.size-1||s.z<1||s.z>w.depth-1||s.life<=0)continue
+   if(Object.hasOwn(duration,s.id)&&!validElement(s,w))continue
    sites.push({...s})
   }
  }
@@ -184,7 +214,24 @@ export function createNature(T,scene,w,meadow){
 // Four shared draws for every garden. Individual illuminated petals have a
 // pinched base, a raised central vein, and a pale, slightly recurved tip.
 function gardenArt(T,scene){
- const layers=[],halos=[],o=new T.Object3D(),tint=new T.Color(),up=new T.Vector3(0,1,0),axis=new T.Vector3()
+ const layers=[],halos=new Float32Array(256*7),o=new T.Object3D(),tint=new T.Color(),up=new T.Vector3(0,1,0),axis=new T.Vector3()
+ const sources=new Array(256),beacons=new WeakMap()
+ let glowCount=0,source,lightIndex=0
+ function halo(x,y,z,r,color,gain,watts=0){
+  if(glowCount>=halos.length)return
+  if(watts){
+   let key=source
+   if(lightIndex){
+    let extra=beacons.get(source)
+    if(!extra)beacons.set(source,extra=[])
+    key=extra[lightIndex]??={}
+   }
+   sources[glowCount/7]=key
+   lightIndex++
+  }
+  halos[glowCount++]=x;halos[glowCount++]=y;halos[glowCount++]=z
+  halos[glowCount++]=r;halos[glowCount++]=color;halos[glowCount++]=gain;halos[glowCount++]=watts
+ }
  function layer(name,geometry,capacity,material=new T.MeshBasicMaterial()){
   const mesh=new T.InstancedMesh(geometry,material,capacity)
   mesh.name=name;mesh.frustumCulled=false;mesh.count=0
@@ -218,13 +265,14 @@ function gardenArt(T,scene){
  const lily=[0xff977e,0xffdb7e,0xff7499,0x75ebeb,0xffedab]
  const glass=[0x68ebff,0x769dff,0xf6a7ff,0x79ffda]
  const rot=new T.Quaternion()
- function branch(a,b,c,x,y,z,r){
+ const travelling=elementArt(seed,petal,crystal,halo,branch)
+ function branch(a,b,c,x,y,z,r,color=0x85b952,gain=1){
   axis.set(x-a,y-b,z-c)
   const length=axis.length()
   rot.setFromUnitVectors(up,axis.normalize())
-  stem((a+x)*.5,(b+y)*.5,(c+z)*.5,r,length+.023,r,0x85b952,1,0,0,rot)
+  stem((a+x)*.5,(b+y)*.5,(c+z)*.5,r,length+.023,r,color,gain,0,0,rot)
  }
- function flower(x,y,z,r,shade,t,energy=0){
+ function flower(x,y,z,r,shade,t,energy=0,floating=false){
   const k=1+energy
   for(let j=0;j<13;j++){
    const inner=j>7,a=j*(inner?tau/5:tau/8)+t,bend=inner?-.46:.09
@@ -232,17 +280,25 @@ function gardenArt(T,scene){
    petal(x,y,z,h,h,h,inner?0xffefad:shade,k,a,bend+.067*sin(j+t))
   }
   seed(x,y+.48*r,z,.26*r,.44*r,.26*r,0xffea96,4*k)
-  halos.push([x,y+.61*r,z,7*r,shade,.62*k,11*k])
+  // Keep the bright part of a floating flower's glow above the opaque
+  // water plane. Below the petal tips the reflection supplies its light.
+  if(floating)halo(x,y+.78*r,z,3.6*r,shade,.78*k,11*k)
+  else halo(x,y+.61*r,z,7*r,shade,.62*k,11*k)
  }
  function draw(sites,t,p,shine){
-  halos.length=0
+  glowCount=0
   for(const layer of layers)layer.count=0
-  for(const s of sites){
+  // Recent casts get their full silhouette even in an old crowded garden.
+  for(let index=sites.length-1;index>=0;index--){
+   const s=sites[index]
+   source=s;lightIndex=0
    const {id,x,y,z,r,age,life,energy,seed:i}=s
    if((x-p.x)**2+(z-p.z)**2>240**2)continue
    const fade=sat(age*2.24)*sat(life*.53)
-   if(id==='lanterns'){
-    flower(x,y,z,r*fade,lily[i%5],i+t*.19,energy)
+   if(Object.hasOwn(duration,id)){
+    travelling(s,t,fade)
+   }else if(id==='lanterns'){
+    flower(x,y,z,r*fade,lily[i%5],i+t*.19,energy,true)
     for(let j=0;j<3;j++){
      const h=(age*.46+j/3+i*.45)%1,a=h*5+i+j
      seed(x+.29*cos(a),y+.2+h*r*3.5,z+.29*sin(a),.019,.042,.019,0xffe28b,sin(PI*h)*3*fade)
@@ -255,7 +311,7 @@ function gardenArt(T,scene){
      petal(dx,y+.07,dz,.17,h*.48,h*.89,shade,.74+energy,a,-.57)
      seed(dx+.39*h*sin(a),y+.08+.92*h,dz+.39*h*cos(a),.037,.059,.037,shade,3+energy*6)
     }
-    halos.push([x,y+.86,z,3,glass[i%4],.44+energy,13+energy*8])
+    halo(x,y+.86,z,3,glass[i%4],.44+energy,13+energy*8)
    }else if(id==='spring'){
     for(let j=0;j<92;j++){
      const a=tau*(j%7)/7,h=s.frozen?j/92:(age*.82+j*.053)%1,d=h*r*.47
@@ -263,7 +319,7 @@ function gardenArt(T,scene){
      const u=.036+.025*h
      seed(x+d*cos(a),y+H,z+d*sin(a),u,s.frozen?.121:.09,u,j%3?0x61dfff:0xbefcff,1.16+1.33*h)
     }
-    halos.push([x,y+.68,z,5,0x49caff,.78,18])
+    halo(x,y+.68,z,5,0x49caff,.78,18)
    }else if(id==='vine'){
     for(let j=0;j<7;j++){
      let a=x,b=y-.36,c=z
@@ -281,7 +337,7 @@ function gardenArt(T,scene){
      const f=(j*.027+age*.124)%1,a=j*angle+.88*t+4*f,d=r*(.24+(j%5)*.125)*(.68+.36*sin(f*PI))
      const X=x+d*cos(a),Y=y+17*f,Z=z+d*sin(a),shade=glass[j%4],m=sin(PI*f)*fade
      petal(X,Y,Z,.14*m,.23*m,.28*m,shade,.54+shine,a,-.58)
-     if(!(j%3))halos.push([X,Y,Z,.85,shade,.68*m,0])
+     if(!(j%3))halo(X,Y,Z,.85,shade,.68*m)
     }
    }
   }
@@ -291,9 +347,10 @@ function gardenArt(T,scene){
   }
  }
  function glow(light,beacon){
-  for(const [x,y,z,r,color,gain,watts] of halos){
-   light(x,y,z,r,color,gain)
-   if(watts)beacon(x,y,z,color,watts)
+  for(let i=0;i<glowCount;i+=7){
+   const x=halos[i],y=halos[i+1],z=halos[i+2],color=halos[i+4],watts=halos[i+6]
+   light(x,y,z,halos[i+3],color,halos[i+5])
+   if(watts)beacon(x,y,z,color,watts,sources[i/7])
   }
  }
  return {draw,glow}

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three/webgpu';
-import {createGrains} from '../src/grains.js';
+import {createGrains,syncBed} from '../src/grains.js';
 import {createSettling} from '../src/grain-settle.js';
 
 const player=Object.freeze({x:512,y:4,z:512});
@@ -46,12 +46,16 @@ test('Gather draws local sand into a volume, peels on release and leaves a bound
   bank.step(1/30,3.04,player,field);
   assert.equal((await bank.census()).captured,0);
   for(let i=0;i<935;i++)bank.step(1/30,3.1+i/30,player);
+  const tail=await bank.census();
+  assert.ok(tail.live>8&&tail.live<=128);
+  assert.equal(tail.submitted,128);
+  for(let i=935;i<1840;i++)bank.step(1/30,3.1+i/30,player);
   const after=await bank.census();
   assert.equal(after.live,8);
   assert.equal(after.submitted,8);
   bank.dispose();
 });
-test('Whirl imparts angular velocity to debris and the emitter wraps without losing positions',async()=>{
+test('Whirl matches the circulation of water and petals, even after the emitter wraps',async()=>{
   const scene=new THREE.Scene(),bank=await fixture(scene,256);
   const field={...player,mode:'whirl',radius:12,strength:1};
   for(let i=0;i<200;i++)bank.step(1/30,i/30,player,field);
@@ -60,7 +64,8 @@ test('Whirl imparts angular velocity to debris and the emitter wraps without los
   let orbit=0;
   for(let i=0;i<p.count;i++){
     const moment=(p.getX(i)-512)*v.getZ(i)-(p.getZ(i)-512)*v.getX(i);
-    if(moment< -8)orbit++;
+    // Wet cells and detached petals follow (-dz, +dx) in the XZ plane.
+    if(moment>8)orbit++;
   }
   assert.ok(orbit>140);
   assert.ok(bank.stats.emitted>bank.stats.capacity);
@@ -83,6 +88,59 @@ test('Ice freezes only water within reach, hail rebounds and crosswind carries f
   for(let i=1;i<=5;i++)bank.step(1/30,i/30,player,field);
   assert.ok(v.getY(0)>0);
   assert.ok(v.getX(64)>20&&g.getAttribute('position').getW(64)>1);
+  bank.dispose();
+});
+test('A charged throw travels with the swept collision centre at multiple frame rates',async()=>{
+  for(const hz of [20,30,60]){
+    const scene=new THREE.Scene(),bank=await fixture(scene,4096);
+    const f={mode:'gather',x:512,y:7,z:512,strength:1,radius:12,dx:1,dy:0,dz:0};
+    for(let i=0;i<3*hz;i++)bank.step(1/hz,i/hz,player,f);
+    f.mode='throw';
+    for(let i=0;i<hz*.5;i++){
+      f.x+=55/hz;bank.step(1/hz,3+i/hz,player,f);
+    }
+    const points=scene.children[0].geometry.attributes.position;
+    let held=0,mean=0;
+    for(let i=0;i<points.count;i++)if(points.getW(i)<0){
+      held++;mean+=points.getX(i);
+    }
+    assert.ok(held>4000);
+    assert.ok(Math.abs(f.x-mean/held)<.1,'mass and contact centre align at '+hz+' Hz');
+    bank.dispose();
+  }
+});
+
+test('Local edits transfer only the changed row spans. Reset or skipped revisions refresh the full grid',()=>{
+  const h=new Float32Array(40),sent=[];
+  const q={writeBuffer:(_,offset,data,start=0,n=data.length)=>sent.push([offset,start,n])};
+  const terrainRows={low:[2,5,0,6],high:[7,2,4,6],first:0,last:3,revision:5,version:6};
+  const world={heights:h,terrainRows,version:6,cols:10,rebuild:2};
+  assert.equal(syncBed(q,null,world,5,2),48);
+  assert.deepEqual(sent,[[8,2,6],[80,20,5],[144,36,1]]);
+  assert.equal(syncBed(q,null,world,6,2),0);
+  assert.equal(syncBed(q,null,world,4,2),h.byteLength);
+  assert.equal(syncBed(q,null,world,5,1),h.byteLength);
+  assert.deepEqual(sent.slice(3),[[0,0,40],[0,0,40]]);
+});
+
+test('Terminal speed depends on material and free wind stays independent from aim',async()=>{
+  const scene=new THREE.Scene(),bank=await fixture(scene,2048);
+  const g=scene.children[0].geometry,v=g.getAttribute('grainMotion'),p=g.getAttribute('position');
+  bank.emit(512,22,512,'snow',768,0);
+  bank.emit(512,22,512,'sand',128,0);
+  bank.emit(512,22,512,'petal',128,0);
+  bank.emit(512,22,512,'wood',128,0);
+  for(let i=0;i<30;i++)bank.step(1/30,i/30,player,{mode:'idle',dx:-1,dz:-1});
+  assert.ok(p.getY(810)<p.getY(1060)&&p.getY(1060)<p.getY(932));
+  assert.ok(p.getY(810)<p.getY(700));
+  const wind=v.getX(810);
+  bank.step(1/30,1,player,{mode:'idle',dx:1,dz:1});
+  assert.ok(v.getX(810)>wind&&v.getX(810)-wind<.03);
+  const f={mode:'fire',x:512,y:19,z:512,radius:10,strength:1};
+  bank.step(1/30,1.03,player,f);
+  assert.equal(Math.floor(v.getW(1060)),8);
+  assert.equal(Math.floor(v.getW(810)),0);
+  assert.equal(Math.floor(v.getW(932)),8);
   bank.dispose();
 });
 function plain(biome){

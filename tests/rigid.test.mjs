@@ -128,6 +128,48 @@ test('Timber takes heat faster than stone and flooded walls resist fire',()=>{
   assert.equal(wood.health,health)
 })
 
+test('Timber stores frost before taking heat and restores its finish on repair',()=>{
+  const w=flat(),s=w.structures,b=s.buildings[2],wood=b.parts.find(p=>p.color===0x63412e)
+  const scene=new T.Scene()
+  s.attach(T,scene)
+  const batch=s.batches[wood.shape].mesh,color=new T.Color()
+  const tint=()=>{batch.getColorAt(wood.id,color);return color.getHex()}
+  const base=tint(),field={mode:'ice',x:wood.x,y:wood.y,z:wood.z,radius:8,strength:1}
+  for(let i=0;i<14;i++)s.step(1/30,field)
+  assert(wood.frost>.8&&wood.health===1&&s.chilled>0)
+  assert.notEqual(tint(),base)
+  const saved=JSON.parse(JSON.stringify(s.save()))
+  const other=flat().structures
+  other.restore(saved)
+  assert.equal(other.parts[s.parts.indexOf(wood)].frost,wood.frost)
+  field.mode='fire'
+  for(let i=0;i<6;i++)s.step(1/30,field)
+  assert(wood.frost>0&&wood.frost<.75&&wood.health===1&&wood.scorch===0)
+  for(let i=0;i<12;i++)s.step(1/30,field)
+  assert(wood.frost===0&&wood.scorch>0&&wood.health<1)
+  assert.notEqual(tint(),base)
+  s.repair(b.x,b.z,8)
+  assert.equal(tint(),base)
+  assert.equal(wood.frost+wood.scorch,0)
+  s.dispose()
+})
+
+test('A frozen section chips at lower impact energy and thaws over time',()=>{
+  const w=flat(),s=w.structures,p=s.buildings[0].parts[0]
+  w.height=()=>12
+  const field={mode:'ice',x:p.x,y:p.y,z:p.z,radius:3,strength:1}
+  for(let i=0;i<14;i++)s.step(1/30,field)
+  const control=flat()
+  control.height=w.height
+  control.structures.damage(p.x,p.y,p.z,1,.19)
+  s.damage(p.x,p.y,p.z,1,.19)
+  assert.equal(control.structures.buildings[0].parts[0].state,0)
+  assert.notEqual(p.state,0)
+  for(let i=0;i<190;i++)s.step(.1)
+  assert.equal(s.chilled,0)
+  assert.equal(p.frost,0)
+})
+
 test('A floating beam reaches the same waterline at low and high frame rates',()=>{
   const levels=[]
   for(const hz of [15,60,144]){

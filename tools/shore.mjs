@@ -11,7 +11,7 @@ try{
    page.on('pageerror',e=>errors.push(e.message))
    page.on('console',e=>{if(e.type()==='error')errors.push(e.text().slice(0,420))})
    await page.route('http://localhost:8139/**',r=>r.fulfill({path:'dist/index.html',contentType:'text/html'}))
-   await page.addInitScript(()=>localStorage.setItem('wild.1.prairie','protected'))
+   await page.addInitScript(()=>localStorage.setItem('nightfall.1.prairie','protected'))
    await page.goto('http://localhost:8139/?shore=1&gl='+Number(fallback))
    await page.waitForFunction(()=>window.wild?.frame>=4,{},{timeout:42000})
    const backend=await page.evaluate(()=>wild.grains.stats.gpu?'gpu':'gl')
@@ -33,10 +33,10 @@ try{
    const result=await page.evaluate(async()=>{
     const impacts={...wild.impacts}
     const now=await wild.grains.census()
-    return {impacts,captured:now.captured,save:wild.save(),local:localStorage.getItem('wild.1.prairie')}
+    return {impacts,captured:now.captured,save:wild.save(),local:localStorage.getItem('nightfall.1.prairie')}
    })
    console.log(backend,held.captured,result)
-   assert.deepEqual(result,{impacts:{ground:0,water:1,guardian:0,roof:0,wall:0},captured:0,save:false,local:'protected'})
+   assert.deepEqual(result,{impacts:{ground:0,water:1,guardian:0,roof:0,wall:0,conduction:0},captured:0,save:false,local:'protected'})
    await capture('spray')
    await page.waitForTimeout(570)
    await capture('wake')

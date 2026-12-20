@@ -4,18 +4,28 @@ import {createSettling,PARCELS} from './grain-settle.js';
 
 // Positions and remaining seconds (negative while bound), velocities and
 // material + tint. Each point owns eight floats, including at full capacity.
-const materials=['sand','snow','grass','leaf','petal','water','ice','fire','ash','dust'];
-const dark=[0x86532e,0x859ab0,0x344520,0x233c20,0x8f3425,0x3389a3,0x6494af,0xed4815,0x543f35,0x785634];
-const colors=[0xdeb373,0xeff6ff,0x93913e,0x738038,0xdc934a,0xe5ffff,0xc6ecfa,0xffc349,0x987969,0xb78b50];
-const modes=['idle','whirl','gather','lift','push','crush','throw','drift','fire','rain','ice'];
-const batch=16, extra=16+8*batch, size=extra+4;
+const materials=['sand','snow','grass','leaf','petal','water','ice','fire','ash','dust','wood'];
+const dark=[0x86532e,0x859ab0,0x344520,0x233c20,0x8f3425,0x3389a3,0x6494af,0xed4815,0x543f35,0x785634,0x58372b];
+const colors=[0xdeb373,0xeff6ff,0x93913e,0x738038,0xdc934a,0xe5ffff,0xc6ecfa,0xffc349,0x987969,0xb78b50,0xcb9056];
+const modes=['idle','whirl','gather','lift','push','crush','throw','drift','fire','rain','ice','impact','splash','vine'];
+const batch=16, extra=16+8*batch, air=extra+4, travel=air+4, profiles=travel+4, size=profiles+4*materials.length;
+// Drag per second, downward acceleration, restitution and wind coupling.
+// Gravity acts on all solid particles. Drag creates different terminal
+// velocities. Heat provides buoyancy for fire and suspended ash.
+const aero=[
+  .46,9.81,.19,.72,   2.86,9.81,.025,.95,  1.97,9.81,.08,1.08,
+  2.7,9.81,.09,1.10,  4.35,9.81,.055,1.2,  .4,9.81,.02,.8,
+  .21,9.81,.6,.55,    1.52,-5.1,.03,1.2,  3.8,2.5,.05,1.14,
+  3.68,3.7,.04,1.06,  .88,9.81,.24,.79
+];
 function groundType(world){
   return world.biome==='snow'?1:world.biome==='dunes'?0:world.biome==='jungle'?3:2;
 }
 const gpuCode=({cols=513,rows=513})=>/* wgsl */`
 struct Source { origin:vec4f, shape:vec4f }
 struct Frame {
-  center:vec4f, heading:vec4f, tick:vec4f, span:vec4f, sources:array<Source,16>, bed:vec4f
+  center:vec4f, heading:vec4f, tick:vec4f, span:vec4f, sources:array<Source,16>, bed:vec4f,
+  air:vec4f, travel:vec4f, profiles:array<vec4f,${materials.length}>
 }
 @group(0) @binding(0) var<uniform> f:Frame;
 @group(0) @binding(1) var<storage,read_write> places:array<vec4f>;
@@ -100,9 +110,6 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
   if(p.w==0.){return;}
   var kind=u32(v.w);
   let tint=fract(v.w);
-  let plant=kind>=2u&&kind<=4u;
-  let flame=kind==7u;
-  let floater=plant||kind==1u||kind>=7u;
   let delta=center-p.xyz;
   let dist2=dot(delta,delta);
   let held=p.w<0.;
@@ -117,14 +124,31 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     speed.y=min(speed.y,-4.-6.*tint);
     life=max(life,7.+4.*tint);
   }
-  let gravity=select(select(12.,select(4.,3.+2.*tint,plant),floater),-5.,flame);
-  var breeze=vec3f(1.9+.8*f.heading.z,tint-.5,.78+f.heading.x);
-  if(plant&&!held&&mode!=2u){
-    let leaf=fract(t*(.47+.55*tint)+tint);
-    let flutter=1.-4.*abs(leaf-.5);
-    breeze+=vec3f(flutter*1.5,flutter*.81,3.2*(tint-.5)-.82*flutter);
+  if(mode==8u&&dist2<radius*radius){
+    if(kind==6u){kind=5u;v.w=5.+tint;}
+    else if((kind>=2u&&kind<=4u)||kind==10u){kind=8u;v.w=8.+tint;speed.y+=2.+tint;}
   }
-  speed+=((breeze-speed)*select(.16,.84,floater)-vec3f(0,gravity,0))*dt;
+  let plant=kind>=2u&&kind<=4u;
+  let flame=kind==7u;
+  let floating=plant||kind==1u||kind==8u||kind==9u;
+  // A sampled bulk parcel represents the soil. The suspended dust
+  // fraction is too light to move a full parcel across the landscape.
+  let fine=!sampleGrain&&(floating||kind==0u)&&i<arrayLength(&places)/4u&&tint<.27;
+  let grain=f.profiles[kind];
+  let gust=f.air.w;
+  // Leave the camera out of the wind field. Neighbouring grains sample
+  // the same eddy, but tumble at slightly different rates.
+  var breeze=f.air.xyz;
+  if(!held&&(floating||fine)){
+    let eddy=1.-4.*abs(fract(.028*point.x-.042*point.z+.15*t)-.5);
+    let flutter=1.-4.*abs(fract(t*(.37+.58*tint)+tint)-.5);
+    let flow=vec3f(1.5*flutter-.83*eddy,flutter*.72+eddy*.63,1.7*eddy-.82*flutter+1.95*(tint-.5));
+    breeze+=flow*(1.+.56*gust);
+  }
+  let drag=select(grain.x*(.82+.38*tint),4.1,fine);
+  let weight=select(grain.y,1.75+gust*1.4,fine);
+  speed=(speed+dt*(drag*breeze-vec3f(0,weight,0)))/(1.+dt*drag);
+  if((mode==9u||mode==10u)&&flame&&dist2<radius*radius){life=min(life,.15);}
   if(mode==2u&&(dist2<radius*radius*1.4||held)){
     // Each orbit has its own angular speed, latitude and interior radius.
     let a=6.283185*tint+t*(.7+.6*rand(i+42u));
@@ -134,10 +158,10 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     let offset=vec3f(s*cos(a),y,s*sin(a))*ball*pow(.01+.99*rand(i+5u),.33333);
     let gap=delta+offset;
     bound=true;
-    life=max(life,5.);
-    let chase=clipSpeed(gap*(7.+strength*6.),18.+3.*radius);
-    speed=mix(speed,chase,min(1.,dt*16.));
-  }else if(held&&mode>=11u){
+    life=max(life,17.+13.*rand(i+83u));
+    let chase=clipSpeed(gap*(7.+strength*6.),(18.+3.*radius)*(.42+.58*grain.w));
+    speed=mix(speed,chase,min(1.,dt*(10.+6.*grain.w)));
+  }else if(held&&(mode==11u||mode==12u)){
     // One contact impulse, then normal flight. Break outwards off stone
     // or kick a shorter, heavier fan back up from the water.
     let wet=mode==12u;
@@ -150,7 +174,7 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     // Strands peel independently. A flick retains forward momentum while
     // a gentle release eventually falls under the local drift.
     let blast=mode==6u;
-    let peel=select(select(.16,.28,kind==0u),.04,kind==1u)+select(.71,.81,kind==1u)*tint;
+    let peel=select(select(.16,.28,kind==0u),.04,kind==1u)+select(.71,.81,kind==1u)*rand(i+77u);
     bound=strength>peel&&dist2<radius*radius*4.;
     // Sample a volume, avoiding square faces on a high-count release.
     let angle=6.283185*rand(i+169u);
@@ -159,32 +183,44 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     let scatter=vec3f(horizontal*cos(angle),vertical,horizontal*sin(angle))*
       (.21+.42*rand(i+16u));
     if(bound){
-      speed=clipSpeed((delta+scatter*2.2)*12.,90.);
+      let holdSize=clamp(.09*radius,.68,2.25);
+      // Advance with the swept centre, spring only the relative error.
+      // A world-space spring alone always trails a fast-moving contact.
+      let guide=delta-f.travel.xyz*dt+scatter*holdSize*(1.37+.46*(1.-strength));
+      speed=clipSpeed(f.travel.xyz+guide*12.,select(13.,90.,blast));
     }else{
       let spread=select(select(1.,1.36,kind==0u),.52,kind==1u);
-      let drive=select(1.8,20.+19.*strength,blast)*(.84+.32*rand(i+103u));
-      speed=f.heading.xyz*drive+scatter*spread*select(3.,12.,blast);
+      let drive=(20.+19.*strength)*(.84+.32*rand(i+103u));
+      let drift=mix(clipSpeed(speed,4.),breeze,.44)+vec3f(-scatter.z,.44,scatter.x);
+      speed=select(drift,f.heading.xyz*drive,blast)+scatter*spread*select(4.,12.,blast);
     }
   }else if(mode==1u&&abs(delta.y)<radius*2.3){
     // Helical shell, broad at the mouth. Offset confinement provides
     // centripetal acceleration even for a travelling vortex.
     let d=length(delta.xz);
     if(d<radius*1.38){
-      let axis=delta.xz/max(.01,d);
+      var axis=delta.xz/max(.01,d);
+      if(d<.01){
+        let theta=rand(i+129u)*6.283185;
+        axis=vec2f(cos(theta),sin(theta));
+      }
       let rise=clamp((-delta.y+.5)/radius,0.,1.);
       let band=radius*(.14+.18*tint+.42*rise);
-      let swirl=axis*(d-band)*6.+vec2f(-axis.y,axis.x)*(5.+radius*.75+strength*12.);
-      let up=radius*(.66+tint*.52)-max(0.,-delta.y)*.68;
-      speed=mix(speed,vec3f(swirl.x,up,swirl.y),min(1.,dt*9.));
-      life=max(life,2.);
+      // Axis points inward. Match the circulation of the water, grass,
+      // animal and rubble fields so released material keeps its spin.
+      let swirl=axis*(d-band)*6.+vec2f(axis.y,-axis.x)*(5.+radius*.75+strength*12.);
+      let up=radius*(.66+tint*.52)*grain.w-max(0.,-delta.y)*.68;
+      speed=mix(speed,vec3f(swirl.x,up,swirl.y),min(1.,dt*9.*grain.w));
+      life=max(life,17.+13.*rand(i+83u));
     }
   }else if(dist2<radius*radius){
     let pull=(1.-dist2/(radius*radius))*(.32+strength);
     if(mode==3u){speed.y+=61.*pull*dt;}
-    if(mode==4u){speed+=f.heading.xyz*102.*pull*dt;}
+    if(mode==4u){speed+=f.heading.xyz*102.*grain.w*pull*dt;}
     if(mode==5u){speed.y-=106.*pull*dt;}
     if(mode==8u){speed.y+=19.*pull*dt;}
     if(mode==10u&&kind!=6u){speed*=max(0.,1.-dt*17.*pull);}
+    if(mode==13u){speed*=1./(1.+dt*21.*pull);speed.y-=dt*pull*13.;}
   }
   if(flame&&(mode==1u||mode==4u)&&dist2<radius*radius*2.25){
     let wake=select(f.heading.xyz,vec3f(.71,.26,.34),dot(f.heading.xyz,f.heading.xyz)<.01);
@@ -193,11 +229,14 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
   }
   point+=speed*dt;
   let bed=surface(point.xz);
-  let floorY=select(bed.x,max(0.,bed.x),plant||kind==5u||flame)+.036;
+  let floorY=select(bed.x,max(0.,bed.x),plant||kind==5u||kind==10u||flame)+.036;
   if(point.y<floorY){
     point.y=floorY;
-    let bounce=select(select(.28,.08,floater),.54+.21*tint,kind==6u);
-    speed=vec3f(speed.x*.75,max(0.,-speed.y)*bounce,speed.z*.75);
+    let normal=normalize(vec3f(-bed.y,1.,-bed.z));
+    let closing=max(0.,-dot(normal,speed));
+    let bounce=select(0.,grain.z*(.91+.34*tint),closing>1.1);
+    speed=(speed+normal*closing)*.75+normal*(closing*bounce);
+    if(dot(speed,speed)<.012&&length(bed.yz)<.45){speed=vec3f(0.);}
     if(kind<=1u&&!bound){
       // Reuse the four terrain loads for the gradient. Snow settles on
       // steeper slopes. Sand rolls and sheds its momentum more slowly.
@@ -205,12 +244,18 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
       let slip=clamp(length(bed.yz)-select(.62,.905,snow),0.,1.);
       let slide=speed.xz*select(.86,.46,snow)-bed.yz*slip*dt*9.;
       speed=vec3f(slide.x,speed.y,slide.y);
-      if(sampleGrain&&slip<.04&&dot(speed,speed)<.36&&parcels[parcel].x!=0u&&parcels[parcel].y==0u){
+      // Cohesive snow binds along both supported grid edges. The raw
+      // diagonal can be steeper than either edge on a fresh mound.
+      let stable=select(slip<.04,max(abs(bed.y),abs(bed.z))<.945,snow);
+      if(sampleGrain&&stable&&dot(speed,speed)<.36&&parcels[parcel].x!=0u&&parcels[parcel].y==0u){
         parcels[parcel].y=cellAt(point.xz);
       }
     }
     if(kind==5u||flame){life=min(life,.16);}
   }
+  // Long lived dust uses the front quarter. At 30 s the rest can be
+  // skipped without freezing any airborne debris or adding a sort pass.
+  if(fine&&!bound){life+=.5*dt;}
   // A small reusable prefix stays on the ground between casts. Queue
   // rotation naturally replaces the old residue as new soil is lifted.
   if(i<min(1024u,arrayLength(&places)/64u)&&kind<=4u){life=max(life,.2);}
@@ -238,6 +283,26 @@ fn inspect(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_ind
   workgroupBarrier();
   if(lane<3u){atomicAdd(&counts[lane],atomicLoad(&sums[lane]));}
 }`;
+
+// A row upload can be tens of bytes instead of a copy of the whole valley.
+// Only reuse the interval when it bridges precisely the last GPU revision.
+// A reset, skipped update or imported map must refresh every height.
+export function syncBed(q,surface,world,version,lastRebuild){
+  const h=world.heights,rows=world.terrainRows;
+  if(version===world.version&&lastRebuild===world.rebuild)return 0;
+  if(version>=0&&world.rebuild===lastRebuild&&rows?.revision===version&&rows.version===world.version){
+    let bytes=0;
+    for(let j=rows.first;j<=rows.last;j++){
+      if(rows.low[j]>rows.high[j])continue;
+      const start=j*world.cols+rows.low[j],size=rows.high[j]-rows.low[j]+1;
+      q.writeBuffer(surface,4*start,h,start,size);
+      bytes+=size*4;
+    }
+    return bytes;
+  }
+  q.writeBuffer(surface,0,h);
+  return h.byteLength;
+}
 
 async function gpuBank(renderer,world,position,velocity){
   const backend=renderer.backend,d=backend.device,q=d.queue;
@@ -274,21 +339,11 @@ async function gpuBank(renderer,world,position,velocity){
   }
   return {
     step(frame,n,collect){
-      if(version!==world.version){
-        if(version<0||world.renderedVersion>version||!world.changed?.size||world.changed.size>12000||world.rebuild!==lastRebuild){
-          q.writeBuffer(surface,0,world.heights);
-        }else{
-          const changes=Array.from(world.changed).sort((a,b)=>a-b);
-          for(let i=0;i<changes.length;){
-            const start=changes[i++];
-            while(i<changes.length&&changes[i]-changes[i-1]<256)i++;
-            q.writeBuffer(surface,start*4,world.heights,start,changes[i-1]+1-start);
-          }
-        }
-        version=world.version;lastRebuild=world.rebuild;
-      }
+      const bytes=syncBed(q,surface,world,version,lastRebuild);
+      version=world.version;lastRebuild=world.rebuild;
       q.writeBuffer(uniforms,0,frame);
       run(move,n,collect);
+      return bytes;
     },
     async collect(accept){
       await receipts.mapAsync(GPUMapMode.READ);
@@ -351,45 +406,76 @@ function cpuBank(world,position,velocity){
         v[i+1]=Math.min(v[i+1],-4-6*seed);
         life=Math.max(life,7+4*seed);
       }
-      v[i]+=(1.6-v[i])*.51*dt;v[i+2]+=(.81-v[i+2])*.51*dt;
-      const plant=kind>=2&&kind<=4;
-      v[i+1]-=(kind===7?-4:kind===0||kind===5||kind===6?12:plant?3+2*seed:4)*dt;
-      if(plant&&!held&&mode!==2){
-        const flutter=1-4*Math.abs(((t*(.47+.55*seed)+seed)%1)-.5);
-        v[i]+=1.5*flutter*dt;v[i+1]+=.81*flutter*dt;
-        v[i+2]+=dt*(3.2*(seed-.5)-.82*flutter);
+      if(mode===8&&dist<r*r){
+        if(kind===6){kind=5;v[i+3]=kind+seed;}
+        else if((kind>=2&&kind<=4)||kind===10){kind=8;v[i+3]=kind+seed;v[i+1]+=2+seed;}
       }
+      const plant=kind>=2&&kind<=4;
+      const floating=plant||kind===1||kind===8||kind===9;
+      const fine=!sample(f,i)&&(floating||kind===0)&&i<4*Math.floor(cap/4)&&seed<.27;
+      let bx=f[air],by=f[air+1],bz=f[air+2];
+      if(!held&&(floating||fine)){
+        const wave=.028*p[i]-.042*p[i+2]+.15*t;
+        const eddy=1-4*Math.abs(wave-Math.floor(wave)-.5);
+        const flutter=1-4*Math.abs(((t*(.37+.58*seed)+seed)%1)-.5);
+        const boost=1+.56*f[air+3];
+        bx+=boost*(1.5*flutter-.83*eddy);by+=boost*(.72*flutter+.63*eddy);
+        bz+=boost*(1.7*eddy-.82*flutter+1.95*(seed-.5));
+      }
+      const k0=4*kind,wind=aero[k0+3];
+      const drag=fine?4.1:aero[k0]*(.82+.38*seed),weight=fine?1.75+1.4*f[air+3]:aero[k0+1];
+      const resistance=1/(1+dt*drag);
+      v[i]=(v[i]+dt*drag*bx)*resistance;
+      v[i+1]=(v[i+1]+dt*(drag*by-weight))*resistance;
+      v[i+2]=(v[i+2]+dt*drag*bz)*resistance;
+      if((mode===9||mode===10)&&kind===7&&dist<r*r)life=Math.min(life,.15);
       if(mode===2&&(dist<r*r*1.4||held)){
-        const a=seed*6.283+t*(1+seed),rad=Math.min(2.25,Math.max(.7,r*.09));
-        const j=(i*31%113)/56-1,scale=rad*Math.sqrt(1-j*j)*(.3+.7*((i%131)/131));
-        const k=Math.min(1,16*dt);
-        v[i]+=k*((x+scale*Math.cos(a))*10-v[i]);
-        v[i+1]+=k*((y+rad*j)*10-v[i+1]);
-        v[i+2]+=k*((z+scale*Math.sin(a))*10-v[i+2]);
-        bound=true;life=Math.max(life,5);
-      }else if(held&&mode>=11){
+        const a=seed*6.283+t*(.7+.6*(i%541)/541);
+        const ball=Math.min(2.25,Math.max(.68,r*.09))*(.74+.26*power);
+        const rad=ball*Math.cbrt(.01+.99*(i%131)/131);
+        const j=(i*31%113)/56-1,scale=rad*Math.sqrt(1-j*j);
+        const ax=x+scale*Math.cos(a),ay=y+rad*j,az=z+scale*Math.sin(a);
+        const spring=Math.min(7+6*power,(18+3*r)*(.42+.58*wind)/Math.sqrt(ax*ax+ay*ay+az*az+.0001));
+        const k=Math.min(1,(10+6*wind)*dt);
+        v[i]+=k*(ax*spring-v[i]);v[i+1]+=k*(ay*spring-v[i+1]);v[i+2]+=k*(az*spring-v[i+2]);
+        bound=true;life=Math.max(life,17+13*(i%223)/223);
+      }else if(held&&(mode===11||mode===12)){
         const wet=mode===12,s=(3+random()*10)*(wet?.83:1),a=random()*6.283185,k=wet?1.5:-6;
         v[i]=f[4]*k+s*Math.cos(a);v[i+1]=f[5]*k+s*(.38+random())*(wet?.55:1);v[i+2]=f[6]*k+s*Math.sin(a);
         if(wet&&kind===5)life=Math.min(life,1.6);
       }else if(held&&(mode===6||mode===7)){
-        const threshold=kind===1?.04+.81*seed:kind===0?.28+.71*seed:.16+.71*seed;
+        const rank=(i*17%293)/293;
+        const threshold=kind===1?.04+.81*rank:kind===0?.28+.71*rank:.16+.71*rank;
         bound=power>threshold&&dist<4*r*r;
-        const push=(mode===6?20+19*power:1.8)*(.84+.32*(i%223)/223);
+        const push=(20+19*power)*(.84+.32*(i%223)/223);
         const angle=i*2.39996,h=(i%397)/198-1,w=Math.sqrt(1-h*h);
-        const scale=(.21+.42*seed)*(bound?22:(mode===6?12:3)*(kind===1?.52:kind===0?1.36:1));
-        v[i]=(bound?x*10:f[4]*push)+Math.cos(angle)*w*scale;
-        v[i+1]=(bound?y*10:f[5]*push)+h*scale;
-        v[i+2]=(bound?z*10:f[6]*push)+Math.sin(angle)*w*scale;
+        const ax=Math.cos(angle)*w*(.21+.42*seed),ay=h*(.21+.42*seed),az=Math.sin(angle)*w*(.21+.42*seed);
+        if(bound){
+          const scale=Math.min(2.25,Math.max(.68,r*.09))*(1.37+.46*(1-power));
+          const gain=1-12*dt;
+          const gx=(x+ax*scale)*12+gain*f[travel],gy=(y+ay*scale)*12+gain*f[travel+1],gz=(z+az*scale)*12+gain*f[travel+2];
+          const rate=Math.min(1,(mode===6?90:13)/Math.sqrt(gx*gx+gy*gy+gz*gz+.0001));
+          v[i]=gx*rate;v[i+1]=gy*rate;v[i+2]=gz*rate;
+        }else{
+          const scale=(mode===6?12:4)*(kind===1?.52:kind===0?1.36:1);
+          const drift=.56*Math.min(1,4/Math.sqrt(v[i]**2+v[i+1]**2+v[i+2]**2+.0001));
+          v[i]=(mode===6?f[4]*push:v[i]*drift+.44*bx-az)+ax*scale;
+          v[i+1]=(mode===6?f[5]*push:v[i+1]*drift+.44*by+.44)+ay*scale;
+          v[i+2]=(mode===6?f[6]*push:v[i+2]*drift+.44*bz+ax)+az*scale;
+        }
       }else if(mode===1&&x*x+z*z<r*r*1.9&&Math.abs(y)<r*2.3){
-        const d=Math.max(.01,Math.sqrt(x*x+z*z)),k=Math.min(1,dt*9);
+        const d=Math.max(.01,Math.sqrt(x*x+z*z)),k=Math.min(1,dt*9*wind);
         const band=r*(.14+.18*seed)+Math.min(r,Math.max(0,-y))*.42;
-        const pull=(d-band)*6/d,spin=(5+r*.75+power*12)/d;
-        v[i]+=k*(x*pull-z*spin-v[i]);v[i+2]+=k*(z*pull+x*spin-v[i+2]);
-        v[i+1]+=k*(r*(.66+seed*.52)-Math.max(0,-y)*.68-v[i+1]);
+        const ax=d===.01?Math.cos(i*2.39996):x/d,az=d===.01?Math.sin(i*2.39996):z/d;
+        const pull=(d-band)*6,spin=5+r*.75+power*12;
+        v[i]+=k*(ax*pull+az*spin-v[i]);v[i+2]+=k*(az*pull-ax*spin-v[i+2]);
+        v[i+1]+=k*(r*(.66+seed*.52)*wind-Math.max(0,-y)*.68-v[i+1]);
+        life=Math.max(life,17+13*(i%223)/223);
       }else if(dist<r*r){
         const push=(1-dist/(r*r))*(.32+power)*dt;
-        if(mode===4)for(let j=0;j<3;j++)v[i+j]+=102*f[4+j]*push;
+        if(mode===4)for(let j=0;j<3;j++)v[i+j]+=102*f[4+j]*wind*push;
         if(mode===10&&kind!==6)for(let j=0;j<3;j++)v[i+j]*=Math.max(0,1-17*push);
+        if(mode===13){for(let j=0;j<3;j++)v[i+j]/=1+21*push;v[i+1]-=13*push;}
         v[i+1]+=(mode===3?61:mode===5?-106:mode===8?19:0)*push;
       }
       if(kind===7&&(mode===1||mode===4)&&dist<r*r*2.25){
@@ -399,21 +485,30 @@ function cpuBank(world,position,velocity){
       }
       p[i]+=v[i]*dt;p[i+1]+=v[i+1]*dt;p[i+2]+=v[i+2]*dt;
       const bed=world.height(p[i],p[i+2]);
-      const h=(plant||kind===5||kind===7?Math.max(0,bed):bed)+.036;
+      const h=(plant||kind===5||kind===7||kind===10?Math.max(0,bed):bed)+.036;
       if(p[i+1]<h){
-        p[i+1]=h;v[i]*=.75;v[i+1]=Math.max(0,-v[i+1])*(kind===6?.54+.21*seed:.18);v[i+2]*=.75;
+        p[i+1]=h;v[i]*=.75;v[i+1]=v[i+1]<-1.1?-v[i+1]*aero[k0+2]*(.91+.34*seed):0;v[i+2]*=.75;
         if(kind<=1&&!bound&&f[extra]>=0){
-          const gx=world.height(p[i]+1,p[i+2])+.036-h,gz=world.height(p[i],p[i+2]+1)+.036-h;
+          // Match the two-metre terrain triangles, including next to
+          // freshly deposited piles. A one-sided one-metre probe can
+          // double a step and push settled snow endlessly downhill.
+          const n=world.cols||513,rows=world.rows||513,h=world.heights;
+          const x=Math.max(0,Math.min(n-1.001,p[i]*.5)),z=Math.max(0,Math.min(rows-1.001,p[i+2]*.5));
+          const k=Math.floor(x)+n*Math.floor(z),other=x%1+z%1>1;
+          const gx=other?(h[k+n+1]-h[k+n])*.5:(h[k+1]-h[k])*.5;
+          const gz=other?(h[k+n+1]-h[k+1])*.5:(h[k+n]-h[k])*.5;
           const slip=Math.min(1,Math.max(0,Math.sqrt(gx*gx+gz*gz)-(kind===1?.905:.62)));
           const drag=kind===1?.46:.86;
           v[i]=v[i]*drag-gx*slip*dt*9;v[i+2]=v[i+2]*drag-gz*slip*dt*9;
-          if(sample(f,i)&&slip<.04&&v[i]**2+v[i+1]**2+v[i+2]**2<.36){
+          const stable=kind===1?Math.max(Math.abs(gx),Math.abs(gz))<.945:slip<.04;
+          if(sample(f,i)&&stable&&v[i]**2+v[i+1]**2+v[i+2]**2<.36){
             const j=4*((i>>2)>>f[extra+1]);
             if(records[j]&&!records[j+1])records[j+1]=cell(p[i],p[i+2]);
           }
         }
         if(kind===5||kind===7)life=Math.min(life,.16);
       }
+      if(fine&&!bound)life+=.5*dt;
       if(i/4<Math.min(1024,Math.floor(cap/64))&&kind<=4)life=Math.max(life,.2);
       if(life<=0||p[i]<0||p[i+2]<0||p[i]>(world.size||1024)||p[i+2]>(world.depth||1024)){p[i+1]=-1e6;p[i+3]=0;}
       else p[i+3]=bound?-life:life;
@@ -453,6 +548,7 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
   const palette=uniformArray(colors.map(x=>new THREE.Color(x)));
   const shade=uniformArray(dark.map(x=>new THREE.Color(x)));
   const centerLight=uniform(new THREE.Vector4()),daylight=uniform(1);
+  const torch=uniform(new THREE.Vector4()),warm=uniform(new THREE.Color(0xffa75c));
   const sun=scene.children.find(child=>child.isDirectionalLight);
   function particleColor(pos,motion){
     const k=uint(motion.w),seed=motion.w.fract();
@@ -463,11 +559,14 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
     const facing=q.y.sub(q.x.mul(.41)).add(q.z.mul(.28)).mul(.88).sub(.37);
     const directional=facing.mul(near).add(1).clamp(.28,1.14);
     const ambient=movement.mul(.39).add(.52).mul(daylight).mul(directional);
-    return paint.mul(k.equal(7).select(1.42,ambient));
+    const offset=pos.sub(torch.xyz);
+    const reflected=warm.mul(torch.w.div(offset.dot(offset).add(6)).clamp(0,1.8));
+    const lit=paint.mul(reflected.add(ambient));
+    return k.equal(7).select(paint.mul(1.62),lit);
   }
   material.colorNode=varying(particleColor(positionGeometry,attribute('grainMotion','vec4')));
   const points=new THREE.Points(geometry,material);
-  points.name='Wild grains';points.frustumCulled=false;points.visible=false;scene.add(points);
+  points.name='Wild grains';points.frustumCulled=false;points.visible=false;points.userData.noMirror=true;scene.add(points);
   // Give a sparse sample of the *same* grains finite silhouettes up close.
   // The points remain the full population. No extra simulated grains, bank
   // copies or camera-facing geometry are generated on the CPU.
@@ -482,20 +581,23 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
     const b=storage(velocity,'vec4',cap).toReadOnly().element(id);
     const m=new THREE.MeshBasicNodeMaterial();
     const seed=b.w.fract(),kind=uint(b.w);
-    const angle=seed.mul(28).add(clock.mul(seed.add(.4)).mul(2.3));
+    const tumble=b.xyz.dot(b.xyz).mul(.64).clamp(0,1);
+    const angle=seed.mul(28).add(clock.mul(seed.add(.4)).mul(2.3).sin().mul(tumble).mul(2.6));
     const axis=vec2(angle.cos(),angle.sin()),cross=vec2(axis.y,axis.x.negate());
-    const scale=seed.mul(.74).add(.54).mul(kind.equal(0).select(.042,.104));
+    const airborne=kind.equal(8).or(kind.equal(9));
+    const scale=seed.mul(.74).add(.54).mul(kind.equal(0).select(.042,airborne.select(.051,.104)));
     const shift=axis.mul(positionGeometry.y).add(cross.mul(positionGeometry.x))
       .mul(scale).add(modelViewMatrix.mul(vec4(b.xyz,0)).xy.mul(positionGeometry.y.mul(.0025)));
     const center=modelViewMatrix.mul(vec4(a.xyz,1));
     m.vertexNode=cameraProjectionMatrix.mul(center.add(vec4(shift,0,0)));
     m.colorNode=varying(particleColor(a.xyz,b).mul(positionGeometry.y.mul(.24).add(1.09)));
     flakes=new THREE.Mesh(g,m);flakes.frustumCulled=false;flakes.visible=false;
-    flakes.name='Near grain silhouettes';scene.add(flakes);
+    flakes.name='Near grain silhouettes';flakes.userData.noMirror=true;scene.add(flakes);
   }
-  const stats={capacity:cap,gpu,submitted:0,emitted:0,live:0,moving:0,captured:0,movedM3:0};
+  const stats={capacity:cap,gpu,submitted:0,emitted:0,live:0,moving:0,captured:0,movedM3:0,terrainBytes:0};
   const settling=createSettling(world,cap,stats);
   const f=new Float32Array(size);
+  f.set(aero,profiles);
   let total=0,queued=0,cursor=0,active=0,serial=0,inactive=0,pending;
   let epoch=0,watch=0,delay=0,reading=null;
   const remnant=Math.min(1024,Math.floor(cap/64));
@@ -515,13 +617,15 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
     const type=Number.isInteger(kind)?kind:materials.indexOf(kind);
     return add(x,y,z,type>=0&&type<colors.length?type:groundType(world),count,force,.48,0);
   }
-  function step(dt,time,p,field){
+  function step(dt,time,p,field,weather=0){
     const m=field?.impact?(field.impact==='water'?12:11):Math.max(0,modes.indexOf(field?.mode));
     const x=field?.x??p.x,y=field?.y??p.y,z=field?.z??p.z;
     const r=Math.max(1,field?.radius||8),strength=Math.min(1,Math.max(0,field?.strength??1));
     dt=Math.max(0,Math.min(dt,.066));
     const inReach=m>5||y-Math.max(0,world.height(x,z))<=r;
-    if(strength>0&&dt>0&&inReach&&((m>=1&&m<=5)||(m>=8&&m<=10))){
+    // Thermal lift advects the grains already here. The vent supplies
+    // its own droplets and ash, so it cannot excavate turf from a lake.
+    if(!field?.thermal&&strength>0&&dt>0&&inReach&&((m>=1&&m<=5)||(m>=8&&m<=10))){
       const rate=m===2?.54:m===1?.36:m===9?.14:.085;
       const type=m===8?7:m===9?5:m===10?6:groundType(world);
       const n=Math.max(1,cap*rate*dt*(.4+strength*.6));
@@ -531,7 +635,10 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
       }
     }
     inactive=total||m?0:inactive+dt;
-    if(inactive>30.1){cursor=active=Math.min(active,remnant);}
+    if(inactive>30.1){
+      const limit=inactive>60.1?remnant:Math.floor(cap/4);
+      cursor=active=Math.min(active,limit);
+    }
     const start=cursor;
     active=Math.min(cap,active+total);cursor=(cursor+total)%cap;
     stats.emitted+=total;stats.submitted=active;
@@ -543,14 +650,34 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
     }
     if(!active)return;
     centerLight.value.set(x,y,z,m===2||m===6||m===7?1/Math.min(4,Math.max(1.15,r*.15)):0);
-    daylight.value=sun?Math.min(1,.26+.32*sun.intensity):1;
+    const daylightAmount=scene.userData.daylight;
+    daylight.value=daylightAmount!==undefined?.15+.85*daylightAmount:sun?Math.min(1,.26+.32*sun.intensity):1;
+    const orb=scene.userData.orb;
+    if(orb?.intensity>0){
+      torch.value.set(orb.position.x,orb.position.y,orb.position.z,.55*orb.intensity);
+      warm.value.copy(orb.color);
+    }else torch.value.w=0;
+    // Ambient wind stays in world space when the camera pans. Squalls
+    // entrain more loose material and push rain toward the ground.
+    const gust=Math.max(0,Math.min(1,weather||0));
+    f[air]=1.52+.55*Math.sin(time*.42)+4.3*gust;
+    f[air+1]=.08*Math.cos(time*.83)-.48*gust;
+    f[air+2]=.72+.67*Math.cos(time*.21)+2.5*gust;
+    f[air+3]=gust;
+    // Measure the actual flight segment. Never carry a new cast across a
+    // teleport, paused frame or a jump in aim. Leave the throw impulse
+    // separate from the velocity of the hand and from gentle settling.
+    const dx=x-f[0],dy=y-f[1],dz=z-f[2],limit=(m===6?58:2)*dt;
+    const reciprocal=(m===6||m===7)&&(f[10]===2||f[10]===m)&&dt>0&&
+      dx*dx+dy*dy+dz*dz<=limit*limit ? 1/dt:0;
+    f[travel]=dx*reciprocal;f[travel+1]=dy*reciprocal;f[travel+2]=dz*reciprocal;
     f[0]=x;f[1]=y;f[2]=z;f[3]=r;
     f[4]=field?.dx||0;f[5]=field?.dy||0;f[6]=field?.dz||0;f[7]=strength;
     f[8]=dt;f[9]=time;f[10]=m;f[11]=serial++%1048576;
     f[12]=start;f[13]=total;f[14]=queued;f[15]=active;
     delay-=dt;
     const collect=watch>0&&!reading&&delay<=0;
-    bank.step(f,active,collect);total=queued=0;
+    stats.terrainBytes+=bank.step(f,active,collect)||0;total=queued=0;
     if(watch>0)watch-=dt;
     if(collect){
       delay=.45;
@@ -575,8 +702,9 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
   }
   function clear(){
     epoch++;settling?.clear();bank.clear();
+    f[10]=0;
     total=queued=cursor=active=inactive=watch=delay=0;
-    stats.emitted=stats.submitted=stats.live=stats.moving=stats.captured=stats.movedM3=0;
+    stats.terrainBytes=stats.emitted=stats.submitted=stats.live=stats.moving=stats.captured=stats.movedM3=0;
     geometry.setDrawRange(0,0);points.visible=false;
     if(flakes){flakes.geometry.instanceCount=0;flakes.visible=false;}
   }

@@ -270,7 +270,8 @@ export function createHero(T,scene){
   scene.add(mesh);
   let phase=0,run=0,flight=0,power=0,lastColor,lastVy=0,land=0,swim=0,release=0,held=false;
   let sway=0,turn=0,lastYaw;
-  const art=new Set(['aurora','spring','lanterns','reef','vine']);
+  const art=new Set(['aurora','spring','lanterns','reef','vine','fault','slip','vent','swarm','bridge']);
+  let heldFor=0,followThrough=1;
   const palms=new Set(['gather','hole','lift','crush','bloom','giant','rain','ice']);
   const blades=new Set(['slash','dash','shear','lance']);
   const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
@@ -344,8 +345,14 @@ export function createHero(T,scene){
       previousX=p.x;previousZ=p.z;
       const blend=1-Math.exp(-dt*10);
       swim+=((p.swimming?1:0)-swim)*blend;
-      if(held&&!casting)release=1;
-      held=casting;release*=Math.exp(-dt*6);
+      if(held&&!casting)followThrough=0;
+      if(casting&&(!held||castingStyle!==id)){heldFor=0;followThrough=1;}
+      if(casting)heldFor+=dt;
+      followThrough=Math.min(1,followThrough+dt);
+      // A short arm impulse starts at rest, peaks after the fingers
+      // open and decays as the traveller recovers their balance.
+      release=followThrough<1?followThrough*26*Math.exp(-followThrough*9.6):0;
+      held=casting;
       if(casting)castingStyle=id;
       const nature=art.has(castingStyle)?1:0;
       const two=palms.has(castingStyle)||nature,slash=blades.has(castingStyle)?power:0;
@@ -387,9 +394,14 @@ export function createHero(T,scene){
         else correction=Math.min(correction,contact(l,p,world,stride,run,speed,phase/(2*Math.PI),dt,cos,sin,air));
       }
       hips.position.y+=Math.max(-.19,correction)*(1-air);
-      const twist=-.137*run*step-(two?.05:.28)*power-.56*slash+.48*release;
+      const fault=castingStyle==='fault',slip=castingStyle==='slip',vent=castingStyle==='vent',
+        cup=castingStyle==='swarm',thread=castingStyle==='bridge';
+      const charge=1-Math.exp(-heldFor*4);
+      const twist=-.137*run*step-(two?.05:.28)*power-.56*slash+(two?.07:.48)*release;
       spine.rotation.set(-.035*run+.017*breath,twist*.4-.41*facing,.055*sway);
       chest.rotation.set(.028*breath-.082*power-.24*release,twist*.6-.48*facing,.09*sway);
+      if(fault)chest.rotation.x+=.19*charge*power-.29*release;
+      if(cup)chest.rotation.x-=.11*power;
       neck.rotation.set(.15*(p.pitch||0),-.36*twist-.11*facing,-.05*sway);
       head.rotation.set(.069*run+flight*(.23+.46*rush)-.057*power+.5*swim+.39*(p.pitch||0)+.13*land,.168*power-.36*sway,.021*breath);
       for(let i=0;i<2;i++){
@@ -415,21 +427,45 @@ export function createHero(T,scene){
         const gather=power*nature;
         const arc=Math.sin(time*2.86+s*.93);
         const sweep=.24*arc;
-        const flourish=castingStyle==='aurora'?.84+sweep:
+        const weave=Math.sin(heldFor*4.8+s*1.35);
+        const flourish=fault?.38+.74*charge:slip?.17+.071*weave:vent?.34+.52*charge:
+          cup?-.45+.07*weave:thread?.24+.26*weave:castingStyle==='aurora'?.84+sweep:
           castingStyle==='lanterns'?.52+s*.39*Math.cos(time*2):
           castingStyle==='vine'?s*.37-.26:castingStyle==='reef'?-.54+.23*Math.sin(time*4):-.31+sweep;
-        const spread=castingStyle==='reef'?.85:castingStyle==='spring'?.22:.41;
+        const spread=fault?.26:slip?.02:vent?.38:cup?-.38:thread?.27+.15*weave:
+          castingStyle==='reef'?.85:castingStyle==='spring'?.22:.41;
         const pitch=clamp(p.pitch||0,-.75,.85);
         l.upper.rotation.set(-.46*gait+.5*swing+(power*1.24+release*1.02)*aim+.41*slash+swim*(1.41+1.24*drift)+flight*(.15+.26*s),
           -.29*s*power,s*(.1+.13*power+.65*slash+.39*swim+.33*land+.73*skate+.91*flight*(1-aim*power)));
         l.lower.rotation.set(.19+.39*run+power*aim*.38+.14*flight,-s*(.15+.43*power),0);
         l.hand.rotation.set(.14*power,s*.25*power,.08*breath);
         l.upper.rotation.x=clamp(l.upper.rotation.x+power*aim*pitch+gather*flourish,-.98,2.74);
-        l.upper.rotation.z+=s*(gather*(spread+sweep)+jump*.46);
+        l.upper.rotation.z+=s*(gather*(spread+(cup||slip||fault?.026*weave:sweep))+jump*.46);
         l.lower.rotation.x+=gather*(.1-sweep);
         l.hand.rotation.y+=s*gather*.38;
+        if(fault){
+          l.upper.rotation.x-=.78*release;
+          l.lower.rotation.x+=.22*power;
+          l.hand.rotation.x+=.44*release;
+        }else if(cup){
+          l.upper.rotation.y+=s*.58*power;
+          l.lower.rotation.x+=.63*power;
+          l.hand.rotation.y+=s*.79*power;
+          l.hand.rotation.z+=s*(.43*power+.48*release);
+        }else if(vent){
+          l.hand.rotation.x-=.69*power;
+          l.hand.rotation.y+=s*.95*power;
+          l.upper.rotation.z+=s*.27*release;
+        }else if(thread){
+          l.hand.rotation.x+=.49*power*weave;
+          l.hand.rotation.z+=s*.44*power*Math.cos(heldFor*4.8+s*1.35);
+        }else if(slip){
+          l.lower.rotation.x-=.22*power;
+          l.upper.rotation.y+=s*(.56*power-.18*release);
+          l.hand.rotation.y+=s*(.35+.22*weave)*power;
+        }
         for(let j=0;j<4;j++){
-          const curl=.33*(1-power)+.21*slash;
+          const curl=.33*(1-power)+.21*slash+power*(cup?.38:fault?.55:thread&&j>0?.61:0);
           l.fingers[j].rotation.z=-s*(curl+.11*(j-1.5)*power);
           l.tips[j].rotation.z=-s*(curl*1.32-.17*gather);
         }
