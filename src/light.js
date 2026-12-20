@@ -40,10 +40,12 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  const sun=new T.DirectionalLight(0xffebc0,2.25),ambient=new T.HemisphereLight(0xfff8ef,0x9e7880,1.3)
  scene.add(sun,sun.target,ambient)
  scene.userData.sun=sun
+ const high=scene.userData.highQuality===true
+ const shadowSize=high?2048:1024
  if(shadows){
   renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap
   sun.castShadow=true;Object.assign(sun.shadow.camera,{left:-51,right:51,top:51,bottom:-51,near:.5,far:240});sun.shadow.camera.updateProjectionMatrix()
-  sun.shadow.mapSize.set(1024,1024);sun.shadow.normalBias=.08;sun.shadow.bias=-.00038
+  sun.shadow.mapSize.set(shadowSize,shadowSize);sun.shadow.normalBias=high?.05:.08;sun.shadow.bias=high?-.00024:-.00038
  }
  const t=uniform(0),skyColor=uniform(C(0x458ac4)),horizon=uniform(C(0xffebbe)),cloudLight=uniform(C(0xfff7e6)),disk=uniform(C(0xffe1a3)),day=uniform(1),sunDir=uniform(new T.Vector3()),fog=uniform(0)
  const night=uniform(0),ribbons=uniform(0),vault=firmament(noiseMap,t,night,ribbons,sunDir),lightsAtNight=lamps(scene,w)
@@ -54,7 +56,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  const leaf=scene.userData.leaf=leaflight?createLeafLight(T,uniform,w.biome):null
  const orb=new T.PointLight(0xffb15d,0,85,1.5);scene.add(orb)
  scene.userData.orb=orb
- const reflection=mirror?createReflection(scene,w,renderer,sun.shadow,phone):null
+ const reflection=mirror?createReflection(scene,w,renderer,sun.shadow,phone&&!high):null
  const atmosphereLight=atmosphere?skylight():null
  const flash=uniform(0),strike=new T.Vector3(),bolt=uniform(new T.Vector3())
  const banks=airlight&&cloudlight?lowBanks(scene,packs,t,sunDir,cloudLight,fog,night,flash):null
@@ -89,7 +91,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
 
  }
  const skyMat=new T.MeshBasicNodeMaterial({side:T.BackSide,depthWrite:false,fog:false})
- skyMat.colorNode=skyShader(normalize(positionWorld.sub(cameraPosition)))
+ skyMat.colorNode=skyShader(normalize(positionWorld.sub(cameraPosition)),high?32:20)
  const sky=new T.Mesh(new T.SphereGeometry(2040,36,18),skyMat);sky.renderOrder=10;scene.add(sky)
  sky.userData.noMirror=true
  // Trace reflected rays against the editable height field at increasing distances.
@@ -127,7 +129,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
    })
    distance.mulAssign(1.44)
   })
-  If(reflected.x.lessThan(0),()=>reflected.assign(skyShader(ray,8,pos)))
+  If(reflected.x.lessThan(0),()=>reflected.assign(skyShader(ray,high?12:8,pos)))
   // Keep the facet direction for the mirror. Weight its brightness by
   // the amount of sky that can escape the surrounding waves.
   const mu=dot(dir,normal).negate().clamp().toVar(),grazing=mu.oneMinus()
@@ -232,7 +234,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
   // Anchor shadow texels in the light's frame to avoid metre-scale jumps.
   const target=sun.target.position
   target.set(p.x,w.height(p.x,p.z),p.z-14)
-  const texel=102/1024,axis=shadowX.set(v.z,0,-v.x).normalize()
+  const texel=102/shadowSize,axis=shadowX.set(v.z,0,-v.x).normalize()
   shadowY.crossVectors(v,axis)
   const x=target.dot(axis),y=target.dot(shadowY)
   target.addScaledVector(axis,Math.round(x/texel)*texel-x)

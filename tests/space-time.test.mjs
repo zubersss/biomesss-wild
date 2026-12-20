@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as T from 'three/webgpu'
 import {createSpaceTime} from '../src/space-time.js'
+import {createProjection} from '../src/camera.js'
 import {createLife} from '../src/life.js'
 
 const near=(n,goal,eps=1e-7)=>assert.ok(Math.abs(n-goal)<eps,n+' differs from '+goal)
@@ -146,4 +147,75 @@ test('Local time changes actor and fish clocks without accelerating other indivi
  assert.ok(g.scene.children[0].count<=64)
  s.reset()
  near(s.pace(a.x,a.y,a.z),1)
+})
+
+test('Whole-map Time reaches the opposite corner and turns scenery without mutating the day preset',()=>{
+ const {g,s,w,hand,aim}=fixture()
+ g.rangeKey='slow';g.whole=true;g.period=2
+ s.hold('slow',5,null,hand,aim.set(1,5,1))
+ near(s.pace(w.size,5,w.depth),.05)
+ s.step(1);near(s.sceneryTime(1),.05)
+ s.hold('slow',5.01,slide(0),hand,aim)
+ near(s.zone.scale,8)
+ s.hold('slow',9,slide(0),hand,aim)
+ near(s.zone.scale,12)
+ s.step(1);near(s.sceneryTime(2),24.05)
+ s.hold('slow',9.1,slide(Math.PI),hand,aim)
+ s.step(1);near(s.sceneryTime(3),22.55)
+ s.cancel();s.step(1);near(s.sceneryTime(4),23.55)
+ assert.equal(g.period,2)
+ s.reset();near(s.sceneryTime(4),4)
+})
+
+test('Small and distant casts leave the sky alone, broad cast fade is independent of frame size',()=>{
+ for(const n of [1,60]){
+  const {g,s,p,hand,aim}=fixture()
+  s.hold('slow',3,null,hand,aim.copy(p))
+  s.step(1);near(s.sceneryTime(1),1)
+  g.rangeKey='slow';g.wideRadius=250
+  aim.x+=260
+  s.hold('slow',4,null,hand,aim)
+  s.step(1);near(s.sceneryTime(2),2)
+  aim.x=p.x+187.5
+  s.release('slow',4,null,hand,aim)
+  for(let i=0;i<n;i++)s.step(2/n)
+  near(s.sceneryTime(4),4-.95*.5*.5)
+ }
+})
+
+test('An open horizon extends Fold to distant ground, keeping a hit and a Blink on the reticle',()=>{
+ const {g,s,w,p,hand,aim}=fixture()
+ Object.assign(p,{z:2000,pitch:0,yaw:0})
+ Object.assign(g,{aim,camera:new T.PerspectiveCamera(58,2,.13,2100),time:0,shake:0,
+  guardian:{active:false},strata:{floor:()=>5,ceiling:()=>Infinity}})
+ const project=createProjection(g,new T.Vector3(),{mesh:{}})
+ w.hit=(_eye,dir)=>dir.z<0?{distance:45}:null
+ project();assert.equal(g.aimMiss,false)
+ s.hold('space',3,null,hand,aim)
+ near(s.lane.bz,p.z-45)
+ s.cancel();w.hit=()=>null
+ w.height=(x,z)=>5+Math.max(0,1000-z)*.1
+ g.strata.floor=w.height
+ project();assert.equal(g.aimMiss,true)
+ s.hold('space',3,null,hand,aim)
+ near(s.lane.bz,978,.1);near(s.lane.by,7.2)
+ near(aim.z,1955);assert.ok(s.lane.k>25)
+ s.cancel();s.release('space',.1,null,hand,aim)
+ near(p.z,1955)
+})
+
+test('The space lane pays back distance beyond its target and keeps transverse travel intact',()=>{
+ const {s,hand,aim}=fixture()
+ for(const [gesture,speed] of [[null,.6],[slide(Math.PI),3]]){
+  s.hold('space',3,gesture,hand,aim)
+  const a={vx:1,vz:-1},next={x:513,z:aim.z-31}
+  s.motion(a,1,next)
+  near(next.x,513);near(next.z,aim.z-30-speed)
+  next.z=aim.z-31
+  next.x=1500
+  const z=next.z
+  s.motion(a,1,next)
+  near(next.z,z)
+  s.cancel()
+ }
 })

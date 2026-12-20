@@ -174,3 +174,26 @@ test('Incremental shading, normals and elevations match a full refresh at edges 
   }
   g.dispose();
 });
+
+test('Distant sunlight crosses a tile seam and opens after a cut without a geometry refresh',()=>{
+  const g=groundFixture(()=>0)
+  // (64,64) is exactly 128 cells along the sun ray from (128,192).
+  const tile=g.tile(2,3),before=tile.position.version
+  const target=tile.ridges
+  const left=g.tile(1,3).ridges
+  g.edit(64,64,64)
+  assert.ok(target.getX(0)>.21&&target.getX(0)<.23)
+  assert.equal(target.getX(0),left.getX(64))
+  assert.equal(target.getY(0),0)
+  assert.equal(tile.position.version,before)
+  g.edit(64,64,0)
+  assert.equal(target.getX(0),0)
+  assert.equal(left.getX(64),0)
+  // The last fractional tap at (173.011,64) is off the sun ray.
+  g.edit(173,64,80)
+  assert.ok(target.getY(0)>.28)
+  assert.equal(target.getX(0),0)
+  g.edit(173,64,0)
+  assert.equal(target.getY(0),0)
+  g.dispose()
+})

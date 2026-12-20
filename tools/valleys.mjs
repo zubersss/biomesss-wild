@@ -42,6 +42,12 @@ try{
   for(const [key,id] of Object.entries(group)){
    await page.tap('.tc-sel.tc-'+key)
    assert.equal(await page.evaluate(()=>wild.key),id)
+   if(id==='gather'||id==='storm'){
+    await page.tap('.tc-sel.tc-'+key)
+    assert.equal(await page.evaluate(()=>wild.key),id==='gather'?'wildgravity':'wildstorm')
+    await page.tap('.tc-sel.tc-'+key)
+    assert.equal(await page.evaluate(()=>wild.key),id)
+   }
   }
   await page.tap('.tc-page')
  }
@@ -129,7 +135,7 @@ try{
   }
   return used.size
  })
- assert.equal(spells,39)
+ assert.equal(spells,41)
  await show('spells')
  console.log(spells,'spells,',errors.length,'errors')
  assert.deepEqual(errors,[])

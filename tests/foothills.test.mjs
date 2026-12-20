@@ -26,14 +26,15 @@ test('The four outlying ranges share every diagonal vertex and leave the playabl
  view(0,0);view(WIDTH,DEPTH)
  const edges=[]
  for(let s=0;s<4;s++){
-  const g=side(s),{position:p,normal:n,earth}=g.attributes
+  const g=side(s),{position:p,normal:n,earth,ridges,horizon}=g.attributes
   const span=s%2?DEPTH:WIDTH
   const first=[],last=[]
   let row=-1,area=0
   for(let i=0;i<p.count;i++){
    // Both signed zeros describe the same coordinate at the north-west corner.
    const x=p.getX(i)+0,z=p.getZ(i)+0,d=depth(x,z)
-   const v=[x,p.getY(i),z,n.getX(i),n.getY(i),n.getZ(i),earth.getY(i)]
+   const v=[x,p.getY(i),z,n.getX(i),n.getY(i),n.getZ(i),earth.getY(i),
+    ridges.getX(i),ridges.getY(i),horizon.getX(i),horizon.getY(i),horizon.getZ(i),horizon.getW(i)]
    assert.ok(v.every(Number.isFinite)&&v[4]>0)
    assert.ok(Math.abs(Math.hypot(v[3],v[4],v[5])-1)<1e-5)
    if(d!==row){first.push(v);row=d}
@@ -63,7 +64,10 @@ test('The four outlying ranges share every diagonal vertex and leave the playabl
 test('A cut reaches the shared rim but never imprints distant terrain or lighting normals',t=>{
  const {w,view,side,mat}=fixture(t)
  view(512,512)
- const rim=g=>['position','normal','earth'].map(key=>g.attributes[key].array.slice(COLS*3))
+ const rim=g=>['position','normal','earth','horizon','ridges'].map(key=>{
+  const a=g.attributes[key]
+  return a.array.slice(COLS*a.itemSize)
+ })
  const before=rim(side(0))
  const k=210
  w.heights[k]-=21;w.version++
@@ -117,4 +121,34 @@ test('The distant skyline has broad mountain saddles instead of isolated one-ver
   assert.ok(high-low>100)
   assert.ok(peak<30)
  }
+})
+
+test('The outer sun and moon rays see separate immutable obstacles at their measured slopes',t=>{
+ for(const [i,u] of [[0,-.46/.91],[1,.32/.91]]){
+  const {w,view,side}=fixture(t)
+  const x=WIDTH/2,z=DEPTH+19,distance=137
+  w.seedHeight=(a,b)=>Math.abs(a-x-u*distance)<1&&Math.abs(b-z+distance)<1?117:23
+  view(x,DEPTH-100)
+  const {position:p,ridges}=side(2).attributes
+  const k=Array.from({length:p.count},(_,j)=>j).find(j=>p.getX(j)===x&&p.getZ(j)===z)
+  const expected=(117-p.getY(k)-.07)/(distance*Math.hypot(u,1))
+  assert.ok(Math.abs(ridges.array[2*k+i]/255-expected)<.5/255)
+  assert.ok(ridges.array[2*k+1-i]<10)
+ }
+})
+
+test('Outer basins lose skylight, bounce stays bounded and editing leaves the static probe intact',t=>{
+ const {view,side}=fixture(t)
+ view(0,0)
+ const {horizon:h}=side(0).attributes
+ let open=0,sheltered=0
+ for(let k=COLS;k<h.count;k++){
+  const visible=h.getW(k)
+  if(visible===1)open++
+  if(visible<.93)sheltered++
+  const bounce=Math.max(h.getX(k),h.getY(k),h.getZ(k))
+  assert.ok(visible+bounce<=1)
+  if(visible<.93)assert.ok(bounce>0)
+ }
+ assert.ok(open>0&&sheltered>0)
 })

@@ -102,12 +102,15 @@ function probe(w,n,rows,x,z,sx,sz,bytes,i){
   bytes[i+3]=Math.round(Math.max(0,1-shade)*255);
 }
 
-// The two ridge angles follow sun and moon. Update them with the same
-// edit halo as diffuse lighting, independent of the time of day.
-export function ridgeSlope(h,n,rows,x,z,dx,dz){
+// The near probes stay dense at an excavation. Longer taps follow
+// the same azimuth across the valley, up to 512 m north. The latter
+// have their own sparse edit mask, independent of the local sky probes.
+const longSteps=[32,64,128,256]
+export function ridgeSlope(h,n,rows,x,z,dx,dz,far=true){
   const base=h[z*n+x]+.07,inv=.5/Math.sqrt(dx*dx+dz*dz)
   let rise=0
-  for(let j=1;j*Math.max(Math.abs(dx),Math.abs(dz))<=radius;j*=2){
+  const end=far?256:radius
+  for(let j=1;j*Math.max(Math.abs(dx),Math.abs(dz))<=end;j*=2){
     const u=x+dx*j,v=z+dz*j
     if(u<0||u>=n||v<0||v>=rows)break
     rise=Math.max(rise,(h[v*n+u]-base)*inv/j)
@@ -118,11 +121,12 @@ export function ridgeSlope(h,n,rows,x,z,dx,dz){
 // The moon moves across 0.32/0.91 of an X cell per northward cell.
 // Integer strides missed small neighbouring walls and the near lip.
 const moonSteps=[1,3,6,12,16],moonDir=.32/.91,moonInv=.5/Math.hypot(1,moonDir);
-export function moonRidge(h,n,x,z){
+export function moonRidge(h,n,x,z,far=true){
   const y=h[z*n+x]+.07;
   let rise=0;
-  for(let i=0;i<moonSteps.length;i++){
-    const d=moonSteps[i],u=x+moonDir*d;
+  const count=moonSteps.length+(far?longSteps.length:0)
+  for(let i=0;i<count;i++){
+    const d=i<moonSteps.length?moonSteps[i]:longSteps[i-moonSteps.length],u=x+moonDir*d;
     if(d>z||u>n-1)break;
     const a=Math.floor(u),k=(z-d)*n+a;
     const level=h[k]+(u-a)*(h[k+1]-h[k]);
@@ -131,7 +135,7 @@ export function moonRidge(h,n,x,z){
   return Math.min(1,rise)
 }
 
-function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film,wind){
+function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film,wind,extended){
   const m=new T.MeshLambertNodeMaterial();
   const shaft=sunMask?varying(sunMask):float(1)
   // Filter indirect diffuse only. Sun, moon, fire and spell lights
@@ -141,7 +145,8 @@ function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film,wind){
       if(!input.lightNode?.light?.isDirectionalLight)return super.direct(input,builder)
       const horizons=attribute('ridges','vec2')
       const edge=mix(horizons.x,horizons.y,sunSlope.y)
-      const shadow=smoothstep(-.075,.075,edge.sub(sunSlope.x))
+      const penumbra=extended?.115:.075
+      const shadow=smoothstep(-penumbra,penumbra,edge.sub(sunSlope.x))
       const light=input.lightColor.mul(shadow.mul(-.81).add(1)).mul(shaft)
       super.direct({...input,lightColor:rough?light.mul(terrainBeam(input.lightDirection,loose,cliff)):light},builder)
     }
@@ -263,21 +268,34 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask,wind,veil){
   ids.forEach((v,i)=>remap[v]=i)
   const buffers=[new T.BufferAttribute(indices,1),new T.BufferAttribute(indices.slice(far).map(i=>remap[i]),1)]
   const film=world.biome!=='snow'&&scene.userData.wetground!==false?{water:uniform(0),sky:uniform(new T.Color())}:null
-  const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope,sunMask,scene.userData.relief!==false,film,wind)
+  const extended=scene.userData.ridgeLight!==false
+  const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope,sunMask,scene.userData.relief!==false,film,wind,extended)
   if(veil){
     // The last few tiles merge with the aerial haze before leaving the
     // streamed circle, including the edges of a wide landscape display.
     const reach=cameraPosition.y.max(0).mul(1.17).add(900)
     const d=positionWorld.xz.sub(cameraPosition.xz).length()
-    const fade=varying(smoothstep(.70,.976,d.div(reach)))
+    const range=d.div(reach)
+    const cutoff=smoothstep(.70,.976,range)
+    // Outside the simulation the mountain strips continue past the
+    // streaming limit. Keep depth and shading on their crests instead
+    // of blending all those ranges into one opaque band of fog.
+    const size=world.size||1024,depth=world.depth||1024
+    const edge=(p)=>p.x.sub(size*.5).abs().sub(size*.5).max(p.z.sub(depth*.5).abs().sub(depth*.5))
+    const beyond=smoothstep(0,210,edge(positionWorld))
+    const open=smoothstep(.04,.37,edge(cameraPosition).div(reach).add(1))
+    const contribution=extended?beyond.mul(open).mul(smoothstep(1.18,2.1,range).oneMinus()):float(0)
+    const fade=varying(cutoff.mul(contribution.oneMinus()))
+    const summit=extended?varying(contribution.mul(smoothstep(32,205,positionWorld.y)).mul(.14).mul(wind?wind.oneMinus():1)):null
     const sceneFog=mat.setupFog.bind(mat)
     mat.setupFog=(builder,output)=>{
       const fogged=sceneFog(builder,output)
-      return vec4(mix(fogged.rgb,veil,fade),fogged.a)
+      const land=mix(fogged.rgb,veil,fade)
+      return vec4(summit?mix(land,output.rgb,summit):land,fogged.a)
     }
   }
   const N=world.cols||513,rows=world.rows||513,h=world.heights,packed=heights.image.data
-  const foothills=createFoothills(T,scene,world,mat,{probe,ridgeSlope,moonRidge})
+  const foothills=createFoothills(T,scene,world,mat,{probe,ridgeSlope,moonRidge,extended})
   const tiles=(N-1)/L,deep=(rows-1)/L,all=new Map(),pool=[[],[]],stride=heights.image.width
   world.groundStep=(x,z)=>{
     if(x<0||z<0||x>=world.size||z>=world.depth)return 0
@@ -385,10 +403,44 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask,wind,veil){
       const inv=-1/normals[b*3+1]
       const u=x+id%S,v=z+Math.floor(id/S)
       probe(world,N,rows,u,v,normals[b*3]*inv,normals[b*3+2]*inv,data,4*b)
-      ridges.setXY(b,ridgeSlope(h,N,rows,u,v,-1,-2),moonRidge(h,N,u,v))
+      ridges.setXY(b,ridgeSlope(h,N,rows,u,v,-1,-2,extended),moonRidge(h,N,u,v,extended))
     })
     if(touched)ridges.needsUpdate=horizon.needsUpdate=true
     tile.patch=null
+  }
+  // Project only changed height bits onto remote receivers. The two
+  // moon samples overlap, so merge them before visiting any vertex.
+  // No texture writes, normal rebuilds or full-radius walks on a hit.
+  function word(row,x){
+    if(x<=-32||x>=N)return 0
+    const k=row+(x>>5),s=x&31
+    return s?changed[k]>>>s|changed[k+1]<<(32-s):changed[k]
+  }
+  function updateDistantShade(t){
+    const {x,z,coarse}=t,ridges=t.g.attributes.ridges
+    let touched=false
+    for(let a=0;a<longSteps.length;a++){
+      const d=longSteps[a],moon=Math.floor(moonDir*d)
+      const low=Math.max(z,edits.first+d),high=Math.min(z+L,edits.last+d)
+      for(let v=low;v<=high;v++){
+        const j=v-d
+        if(edits.low[j]>x+L+moon+1||edits.high[j]<x-d/2)continue
+        const row=(j+radius)*pitch+1
+        for(let q=0;q<=L;q+=32){
+          const u=x+q
+          let bits=word(row,u-d/2)|word(row,u+moon)|word(row,u+moon+1)
+          if(q===L)bits&=1
+          for(;bits;bits&=bits-1){
+            const i=q+31-Math.clz32(bits&-bits),id=(v-z)*S+i,b=coarse?remap[id]:id
+            if(coarse&&ids[b]!==id)continue
+            const sun=ridgeSlope(h,N,rows,x+i,v,-1,-2),night=moonRidge(h,N,x+i,v)
+            if(ridges.array[b*2]===Math.round(sun*255)&&ridges.array[b*2+1]===Math.round(night*255))continue
+            ridges.setXY(b,sun,night);touched=true
+          }
+        }
+      }
+    }
+    if(touched)ridges.needsUpdate=true
   }
   function acquire(coarse){
     if(pool[coarse].length)return pool[coarse].pop()
@@ -419,6 +471,7 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask,wind,veil){
       if(reset)for(const tile of all.values()){tile.dirty=true;tile.patch=null}
       rebuild=world.rebuild
     }
+    const remote=extended&&!reset&&version!==world.version
     if(version!==world.version){
       if(edits.first<=edits.last)changed.fill(0,(edits.first+radius)*pitch,(edits.last+radius+1)*pitch)
       edits.low.fill(N);edits.high.fill(0);edits.revision=version;edits.version=world.version
@@ -465,6 +518,7 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask,wind,veil){
         t=acquire(coarse);t.x=i*L;t.z=j*L;t.mesh.name='Hills '+i+' '+j;t.dirty=true;t.patch=null;t.lod=-1
         scene.add(t.mesh);all.set(k,t)
       }
+      if(remote&&(!t.dirty||t.patch)&&edits.first<=edits.last)updateDistantShade(t)
       if(t.dirty||t.patch){if(t.dirty)fill(t);relight(t)}
       if(t.lod!==lod){t.g.setDrawRange(coarse?0:ranges[lod][0],ranges[lod][1]);t.lod=lod}
     }

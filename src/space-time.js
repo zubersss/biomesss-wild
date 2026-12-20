@@ -3,6 +3,9 @@ import {Vector3} from 'three/webgpu'
 const {abs,min,max,hypot,cos,exp}=Math
 const clamp=(x,a=0,b=1)=>min(b,max(a,x))
 const smooth=t=>t*t*(3-2*t)
+// Integral of smooth(clamp(t)), so the released clock keeps its phase
+// even if a long frame crosses the start or end of the fade.
+const fadeArea=t=>t>=1?t-.5:t*t*t*(1-.5*t)
 const tap=.24,charge=2.2,reach=150
 const down=g=>g?.send&&cos(g.angle)<=-Math.SQRT1_2
 const knee=(t,e)=>clamp(.5+.5*t/e)
@@ -11,11 +14,12 @@ const knee=(t,e)=>clamp(.5+.5*t/e)
 // envelope is in real seconds so a stopped clock can restart itself.
 export function createSpaceTime(g){
  const w=g.world,p=g.p
- const zone={x:0,y:0,z:0,radius:1,scale:1,mode:'',on:0,held:false,hand:new Vector3()}
+ const zone={x:0,y:0,z:0,radius:1,scale:1,mode:'',on:0,whole:false,held:false,hand:new Vector3()}
  const lane={ax:0,ay:0,az:0,bx:0,by:0,bz:0,ux:0,uz:0,length:0,width:0,k:1,
   on:0,held:false,hand:new Vector3()}
  const point=new Vector3(),ray=new Vector3(),arrival=new Vector3()
  let life=0,tail=1,change=0,through=false,remaining=0,lastAge=0,travel=30
+ let castAge=0,modeAge=0,skyChange=0,skyOffset=0
  function pace(x,y,z){
   if(zone.scale===1)return 1
   const d=(x-zone.x)**2+(y-zone.y)**2+(z-zone.z)**2,r=zone.radius**2
@@ -24,7 +28,8 @@ export function createSpaceTime(g){
   return zone.scale+(1-zone.scale)*smooth(2*Math.sqrt(d/r)-1)
  }
  function clearZone(){
-  zone.held=false;zone.on=life=change=0;zone.scale=1;zone.mode=''
+  zone.whole=zone.held=false;zone.on=life=change=0;zone.scale=1;zone.mode=''
+  castAge=modeAge=skyChange=0
  }
  function clearLane(){
   remaining=lastAge=lane.on=0;lane.held=false;lane.k=1
@@ -34,7 +39,7 @@ export function createSpaceTime(g){
   if(lane.held)clearLane()
   through=false
  }
- function reset(){clearZone();clearLane();through=false;travel=30}
+ function reset(){clearZone();clearLane();through=false;travel=30;skyOffset=0}
  function time(id,age,gesture,source,target,released){
   const slide=!!gesture?.send
   const back=id==='rewind'||down(gesture)
@@ -42,16 +47,26 @@ export function createSpaceTime(g){
   if(!released&&stop)return
   const amount=slide?clamp(gesture.strength??1):clamp((age-tap)/charge)
   zone.hand.copy(source)
-  zone.x=target.x;zone.y=target.y;zone.z=target.z
   const timeRange=g.rangeKey==='slow'||g.rangeKey==='rewind'
-  zone.radius=max(.1,(timeRange&&(g.whole?hypot(w.size,w.depth):g.wideRadius))||g.radius)
-  zone.mode=back?'rewind':stop?'freeze':slide?'rush':'slow'
+  zone.whole=timeRange&&!!g.whole
+  zone.x=zone.whole?w.size*.5:target.x
+  zone.y=target.y
+  zone.z=zone.whole?w.depth*.5:target.z
+  zone.radius=max(.1,(timeRange&&(zone.whole?hypot(w.size,w.depth):g.wideRadius))||g.radius)
+  const mode=back?'rewind':stop?'freeze':slide?'rush':'slow'
+  // Holding slow for several seconds should not prime a subsequent flick.
+  const fresh=!zone.held||age<castAge
+  modeAge=(fresh||mode!==zone.mode?0:modeAge)+(fresh?age:age-castAge)
+  castAge=age
+  zone.mode=mode
   zone.held=!released
   zone.on=1
   // The old fast-forward clock keeps doubling, but physics tops out
   // at 12x. Only the recorder can go backwards, never a negative dt.
-  change=back?0:stop?-.98:slide?
-   min(12,(1+7*amount)*2**clamp((age-1)/1.2,0,9))-1:-.45-.5*amount
+  const boost=slide?2**clamp((modeAge-1)/1.2,0,9):1
+  const rush=(1+7*amount)*boost
+  change=back?0:stop?-.98:slide?min(12,rush)-1:-.45-.5*amount
+  skyChange=back?-2.5*min(1,(.2+.8*amount)*boost):slide?min(24,rush)-1:change
   zone.scale=1+change
   if(!released)return
   tail=back?.6:stop?.22:1
@@ -102,12 +117,42 @@ export function createSpaceTime(g){
   lane.ux=x/lane.length;lane.uz=z/lane.length
   return true
  }
+ // The shared reticle falls back to a nearby point on a sky miss. A
+ // held bend follows the same ray onward, leaving Blink and other casts
+ // on the normal reticle. Probe only the part not traced by the camera.
+ function below(t){
+  const x=point.x+t*ray.x,z=point.z+t*ray.z
+  return point.y+t*ray.y<=max(w.height(x,z),w.water.level(x,z))
+ }
+ function farAim(target){
+  if(!g.aimMiss)return target
+  ray.subVectors(target,g.camera.position).normalize()
+  const dx=ray.x,dz=ray.z
+  if(dx*dx+dz*dz<1e-6)return target
+  point.copy(target).addScaledVector(ray,-45)
+  let limit=12000
+  if(dx)limit=min(limit,((dx>0?w.size-1:1)-point.x)/dx)
+  if(dz)limit=min(limit,((dz>0?w.depth-1:1)-point.z)/dz)
+  let d=min(670,limit)
+  for(let stride=10;d<limit;stride*=1.09){
+   let hi=min(limit,d+stride)
+   if(!below(hi)){d=hi;continue}
+   for(let i=0;i<10;i++){
+    const mid=.5*(d+hi)
+    if(below(mid))hi=mid
+    else d=mid
+   }
+   d=hi;break
+  }
+  return point.addScaledVector(ray,d)
+ }
  function bend(age,gesture,source,target,released){
   if(through){if(released)through=false;return}
   if(age<tap&&!gesture?.send){
    if(released)blink(source,target)
    return
   }
+  target=farAim(target)
   lane.hand.copy(source)
   if(!lane.held){
    lane.ax=p.x;lane.ay=p.y;lane.az=p.z
@@ -144,6 +189,15 @@ export function createSpaceTime(g){
  }
  function step(dt){
   travel=30
+  // Wide casts reach the cloud and meadow animation clock. Keep the
+  // absolute phase after release, independent of day/night and game dt.
+  if(zone.on&&zone.radius>40){
+   const r=zone.radius
+   const weight=zone.whole?1:smooth(clamp((r-40)/210))*
+    (1-smooth(clamp(2*hypot(p.x-zone.x,p.z-zone.z)/r-1)))
+   const elapsed=zone.held?dt:tail*(fadeArea(life/tail)-fadeArea(max(0,life-dt)/tail))
+   skyOffset+=elapsed*weight*skyChange
+  }
   if(life>0&&!zone.held){
    life=max(0,life-dt)
    zone.on=smooth(min(1,life/tail))
@@ -175,14 +229,18 @@ export function createSpaceTime(g){
   const mx=a.vx*dt,mz=a.vz*dt,x=next.x-mx-lane.ax,z=next.z-mz-lane.az
   const along=mx*ux+mz*uz,t=x*ux+z*uz,side=abs(x*uz-z*ux)
   const e=min(6,length*.25)
-  if(!along||t<=-e||t>=length||side>=width)return
-  // Reciprocal of the slope of a folded metre, with the two knees
-  // rounded off. Transverse momentum is never multiplied by the bend.
-  const weight=lane.on*(1-smooth(clamp((side/width-.35)/.65)))
-  const ratio=1+(1/k-1)*weight*(knee(t,e)-knee(t-length,e))
+  if(!along||t<=-e)return
+  // Compensate beyond the target so actors passing through the fold
+  // decelerate out of it, with a wider shoulder for very strong bends.
+  const r=1/k-1,offset=length*r,shoulder=.35*width
+  const edge=max(width,shoulder+min(700,.6*abs(offset)))
+  const run=max(length,1.5*abs(offset)),q=offset/run
+  if(side>=edge||t>=length+run*1.25||a===p&&(side>=width||t>=length))return
+  const weight=lane.on*(1-smooth(clamp((side-shoulder)/(edge-shoulder))))
+  const ratio=1+weight*(r*knee(t,e)-(r+q)*knee(t-length,e)+q*knee(t-length-run,.25*run))
   const budget=a===p?travel:30
   let add=clamp(along*(1/max(1/400,ratio)-1),-budget,budget)
-  if(along>0&&add>0)add=min(add,max(0,length-t-along))
+  if(a===p&&along>0&&add>0)add=min(add,max(0,length-t-along))
   if(a===p&&add*along>0&&abs(add)>.3){
    // Fast folded steps must not tunnel through a narrow standing wall.
    const sign=Math.sign(add)
@@ -194,7 +252,7 @@ export function createSpaceTime(g){
   next.x=clamp(next.x+ux*add,1,w.size-1)
   next.z=clamp(next.z+uz*add,1,w.depth-1)
  }
- const api={lane,zone,step,motion,pace,cancel,reset,
+ const api={lane,zone,step,motion,pace,cancel,reset,sceneryTime:t=>t+skyOffset,
   hold:(id,age,gesture,source,target)=>cast(id,age,gesture,source,target,false),
   release:(id,age,gesture,source,target)=>cast(id,age,gesture,source,target,true)}
  if(g.scene)g.scene.userData.spaceTime=api

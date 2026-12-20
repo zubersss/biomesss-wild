@@ -6,11 +6,11 @@ import {catalog} from '../src/controls.js'
 import {SPELLS} from '../src/power-pad.js'
 import {launch} from './browser.mjs'
 
-const gl=process.argv.includes('gl'),browser=await launch(gl)
-const folder='captures/powers-'+(gl?'gl':'gpu'),errors=[],start=performance.now()
+const gl=process.argv.includes('gl'),high=process.argv.includes('high'),browser=await launch(gl)
+const folder='captures/powers-'+(gl?'gl':'gpu')+(high?'-high':''),errors=[],start=performance.now()
 try{
  await mkdir(folder,{recursive:true})
- const page=await browser.newPage({viewport:{width:823,height:384},hasTouch:true})
+ const page=await browser.newPage({viewport:{width:823,height:384},hasTouch:true,deviceScaleFactor:high?3.75:1})
  page.on('pageerror',e=>errors.push(e.stack||e.message))
  page.on('console',m=>{
   if(m.type()==='error'||/validationerror|device lost|shader error|shader compilation failed/i.test(m.text()))
@@ -23,7 +23,7 @@ try{
   window.stopFrame=3
   window.requestAnimationFrame=fn=>raf(t=>{fn(t);if(window.wild?.frame>=window.stopFrame)wild.paused=true})
  })
- await page.goto('http://127.0.0.1:8139/?demo=1&place=prairie&gl='+Number(gl))
+ await page.goto('http://127.0.0.1:8139/?demo=1&place=prairie&gl='+Number(gl)+(high?'&quality=high&million=1':''),{timeout:90000})
  await page.waitForFunction(()=>window.wild?.frame>=3||document.querySelector('#retry'),null,{timeout:90000})
  assert.deepEqual(errors,[])
  const frame=async()=>{
@@ -42,6 +42,12 @@ try{
   assert.deepEqual(errors,[])
  }
  const shot=async name=>page.screenshot({path:folder+'/'+name+'.png'})
+ if(high){
+  const settings=await page.evaluate(()=>[wild.renderer.getPixelRatio(),wild.scene.userData.highQuality,
+   wild.scene.userData.sun.shadow.mapSize.x,wild.grains.stats.capacity,wild.info()])
+  assert.deepEqual(settings.slice(0,4),[1.5,true,2048,gl?12288:1000000])
+  console.log('High',settings)
+ }
  const ui=await page.evaluate(()=>{
   const g=wild
   if(!g.preview||g.bench)throw Error('Expected an unsaved practice world')
@@ -189,6 +195,20 @@ try{
   check(w.gravity.weight(g.aim.x,g.aim.z)>1,'double gravity field')
   cast('hole');ticks();mode('gather')
   g.radius=4;begin('gather',46);check(g.activeSpell==='hole','minimum hold');g.cancel()
+  clean()
+  begin('wildgravity',28);mode('gather')
+  check(f.compact>.98&&f.radius>g.radius,'Wild Gravity failed to pack')
+  end(motion('wildgravity'));mode('throw')
+  check(f.compact>0,'mass lost at release')
+  clean()
+  cast('wildgravity',12);mode('drift')
+  clean()
+  cast('wildstorm',16);ticks(8)
+  check(g.thunderhead.mode==='follow'&&g.rain>0,'Wild Storm failed to follow')
+  clean()
+  cast('wildstorm',18,motion('wildstorm',Math.PI/2));const stormX=g.thunderhead.x
+  ticks(12)
+  check(g.thunderhead.mode==='sent'&&g.thunderhead.x>stormX+1,'Wild Storm did not travel')
   clean()
   cast('slow',2);check(clock.zone.mode==='freeze','time tap')
   cast('slow',12);check(clock.zone.mode==='slow'&&clock.zone.scale<1,'time hold')

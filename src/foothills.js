@@ -54,6 +54,68 @@ function relief(world,x,z){
   return edge+fold*(mountain-edge)
 }
 
+// The rendered strips widen as they recede. At a fixed fraction across
+// a strip the line between two row samples follows that same fan.
+function lineHeight(xyz,start,u){
+  const i=Math.floor(u),k=(start+i)*3+1
+  return xyz[k]+(xyz[k+3]-xyz[k])*(u-i)
+}
+
+// Sample the actual mesh rows towards the two lights. These are metre
+// offsets along -Z, not indices on the changing grid. Across a corner
+// use the same immutable relief from both sides, without building its
+// neighbour. No ray work is repeated when the player edits the rim.
+const reach=[22,58,137,294,522]
+function horizonAngles(w,side,start,steps,xyz,ridges){
+  const span=2*steps
+  for(let channel=0;channel<2;channel++){
+    const xSlope=(channel?.32:-.46)/.91
+    const unit=1/Math.sqrt(1+xSlope*xSlope)
+    const along=side===0?xSlope:side===1?-1:side===2?-xSlope:1
+    const outward=side===0?1:side===1?xSlope:side===2?-1:-xSlope
+    for(let j=1;j<rings.length;j++){
+      const n=steps/strides[j],d=rings[j]
+      let lo=j
+      for(let q=0;q<reach.length;q++){
+        const step=reach[q],depth=d+step*outward
+        if(depth>=rings[rings.length-1])break
+        // A sample on the first segment of a wide triangle cannot
+        // hide anything the next sample of that same face would show.
+        if(step<(rings[j]-rings[j-1])*.55)continue
+        while(lo>0&&rings[lo]>depth)lo--
+        while(rings[lo+1]<=depth)lo++
+        const count=steps/strides[lo],ratio=strides[lo]/strides[lo+1]
+        const scale=count/(span+2*depth),first=(depth-d+along*step)*scale
+        const pitch=(span+2*d)/n*scale,f=(depth-rings[lo])/(rings[lo+1]-rings[lo])
+        const gain=255*unit/step
+        for(let i=0;i<=n;i++){
+          const k=start[j]+i,m=3*k,u=first+i*pitch
+          let h
+          if(depth>0&&u>=0&&u<count&&i!==0&&i!==n){
+            const a=lineHeight(xyz,start[lo],u)
+            h=a+(lineHeight(xyz,start[lo+1],u*ratio)-a)*f
+          }else{
+            const x=xyz[m]+xSlope*step,z=xyz[m+2]-step,limit=rings[rings.length-1]
+            if(x<=-limit||z<=-limit||x>=WIDTH+limit||z>=DEPTH+limit)continue
+            h=x>=0&&z>=0&&x<=WIDTH&&z<=DEPTH?w.seedHeight(x,z):relief(w,x,z)
+          }
+          const rise=(h-xyz[m+1]-.07)*gain,slot=2*k+channel
+          if(rise>ridges[slot])ridges[slot]=Math.min(255,Math.round(rise))
+        }
+      }
+    }
+  }
+}
+
+// Fraction of a sky sector blocked above the tangent plane. A flat
+// hillside sees a full hemisphere even when the slope is steep.
+function blocked(height,dot,up,span2){
+  const above=height*up+dot
+  return above>0?above*above/(span2+height*height):0
+}
+const grass=[.15,.26,.086],leaves=[.067,.19,.084],sand=[.43,.275,.13]
+const stone=[.17,.15,.14],snow=[.51,.57,.63]
+
 // Stitch adjacent rows of unequal density with no hanging vertices.
 // Every coarse point has a corresponding fine point below it.
 function strip(T,scene,w,mat,side,light){
@@ -65,6 +127,8 @@ function strip(T,scene,w,mat,side,light){
   const earth=new T.BufferAttribute(new Float32Array(3*count),3)
   const horizon=new T.BufferAttribute(new Uint8Array(4*count),4,true)
   const ridges=new T.BufferAttribute(new Uint8Array(2*count),2,true)
+  const starts=new Uint16Array(rings.length)
+  const cover=w.biome==='dunes'?sand:w.biome==='snow'?snow:w.biome==='jungle'?leaves:grass
   const index=new Uint16Array(3*(2*(count-rings.length)-steps-steps/strides.at(-1)))
   const xyz=position.array,norm=normal.array,soil=earth.array
   let cursor=0
@@ -85,6 +149,7 @@ function strip(T,scene,w,mat,side,light){
   for(let row=0;row<rings.length;row++){
     const d=rings[row],n=steps/strides[row]
     const start=k
+    starts[row]=start
     for(let i=0;i<=n;i++,k++){
       const t=i*(steps*2+2*d)/n-d
       const x=side===0?t:side===1?WIDTH+d:side===2?WIDTH-t:-d
@@ -120,23 +185,42 @@ function strip(T,scene,w,mat,side,light){
   // differences at their common corners, actual incident faces inside.
   k=steps+1
   for(let row=1;row<rings.length;row++){
-    const n=steps/strides[row]
+    const n=steps/strides[row],pitch=(2*steps+2*rings[row])/n
     for(let i=0;i<=n;i++,k++){
+      const m=k*3,level=xyz[m+1]
+      let shade
       if(i===0||i===n){
         const x=position.getX(k),z=position.getZ(k),span=Math.min(56,2+rings[row]*.085)
-        const dx=(relief(w,x+span,z)-relief(w,x-span,z))/(2*span)
-        const dz=(relief(w,x,z+span)-relief(w,x,z-span))/(2*span)
+        const east=relief(w,x+span,z),west=relief(w,x-span,z)
+        const south=relief(w,x,z+span),north=relief(w,x,z-span)
+        const dx=(east-west)/(2*span),dz=(south-north)/(2*span)
         const inv=1/Math.sqrt(1+dx*dx+dz*dz)
         normal.setXYZ(k,-dx*inv,inv,-dz*inv)
         earth.setY(k,Math.sqrt(dx*dx+dz*dz))
+        shade=blocked(east-level,-dx*inv*span,inv,span*span)+blocked(west-level,dx*inv*span,inv,span*span)
+          +blocked(south-level,-dz*inv*span,inv,span*span)+blocked(north-level,dz*inv*span,inv,span*span)
       }else{
-        const m=k*3,x=norm[m],y=norm[m+1],z=norm[m+2]
+        const x=norm[m],y=norm[m+1],z=norm[m+2]
         const inv=1/Math.sqrt(x*x+y*y+z*z)
         normal.setXYZ(k,x*inv,y*inv,z*inv)
         earth.setY(k,(.56*Math.sqrt(x*x+z*z)+.44*soil[m+1])/y)
+        const u=(side===0?x:side===1?z:side===2?-x:-z)*inv
+        const v=(side===0?-z:side===1?x:side===2?z:-x)*inv
+        const up=y*inv,t=i/n,s=2*t-1
+        shade=blocked(xyz[m-2]-level,-u*pitch,up,pitch*pitch)+blocked(xyz[m+4]-level,u*pitch,up,pitch*pitch)
+        for(let j=row-1;j<=row+1&&j<rings.length;j+=2){
+          const dz=rings[j]-rings[row]
+          const dy=lineHeight(xyz,starts[j],t*steps/strides[j])-level
+          shade+=blocked(dy,(s*u+v)*dz,up,dz*dz*(1+s*s))
+        }
       }
+      const bounce=soil[m+1]>1.18?stone:level>110&&cover!==sand?snow:cover
+      const lost=Math.round(255*.25*shade),b=horizon.array
+      b[4*k]=Math.round(lost*bounce[0]);b[4*k+1]=Math.round(lost*bounce[1])
+      b[4*k+2]=Math.round(lost*bounce[2]);b[4*k+3]=255-lost
     }
   }
+  horizonAngles(w,side,starts,steps,xyz,ridges.array)
   const mesh=new T.Mesh(g,mat)
   mesh.name='Foothills '+side
   mesh.userData.noMirror=true
@@ -153,7 +237,7 @@ function strip(T,scene,w,mat,side,light){
       earth.setY(i,Math.sqrt(dx*dx+dz*dz));earth.setZ(i,Math.min(1,Math.abs(h[j]-base[j])*.91))
       if(light){
         light.probe(w,n,rows,u,v,dx,dz,horizon.array,i*4)
-        ridges.setXY(i,light.ridgeSlope(h,n,rows,u,v,-1,-2),light.moonRidge(h,n,u,v))
+        ridges.setXY(i,light.ridgeSlope(h,n,rows,u,v,-1,-2,light.extended),light.moonRidge(h,n,u,v,light.extended))
       }
     }
     position.needsUpdate=normal.needsUpdate=earth.needsUpdate=true
@@ -183,9 +267,11 @@ export function createFoothills(T,scene,world,mat,light){
         if(!visible)continue
         s=strips[side]=strip(T,scene,world,mat,side,light)
       }
-      // Include the lighting halo of sixteen cells and defer hidden work.
+      // Direct shadows reach the southern border from 256 cells north.
+      // The western and eastern dependency spans follow the azimuths.
+      const halo=light?.extended?(side===0?32:side===1?256:side===2?512:182):32
       if(reset||version!==world.version&&(!edit||edit.revision!==version||
-        distance(side,edit.x,edit.z)<=edit.r+32))s.dirty=true
+        distance(side,edit.x,edit.z)<=edit.r+halo))s.dirty=true
       s.mesh.visible=visible
       if(visible&&s.dirty){s.join();s.dirty=false}
     }

@@ -124,12 +124,18 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
       parcels[parcel]=vec4u(pickup,0u,u32(f.tick.w)+1u,u32(f.bed.w));
     }
     if(src.shape.w==2.){y+=q*11.;}
+    if(src.shape.w==3.){y+=q*26.;}
     let force=src.shape.y*(.4+.6*rand(seed+79u));
     let h=force*(.16+.84*q);
     let lift=select(force*(1.5-q),-force,src.shape.w==2.);
     let seconds=select(17.+13.*rand(seed+83u),.6+1.5*q,kind==7.);
     p=vec4f(xz.x,y,xz.y,seconds);
     v=vec4f(h*dir.x,lift,h*dir.y,kind+.01+.97*rand(seed+7u));
+    if(src.shape.w==3.){
+      // Raindrops enter with downwind velocity. They do not fan
+      // radially outward from the centre like a hand-cast water jet.
+      v=vec4f(f.air.x*.69+dir.x*.78,-force,f.air.z*.69+dir.y*.78,v.w);
+    }
   }else{
     v=motion[i];
   }
@@ -189,7 +195,7 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     let a=6.283185*tint+t*(.7+.6*rand(i+42u));
     let y=rand(i+52u)*2.-1.;
     let s=sqrt(max(0.,1.-y*y));
-    let ball=clamp(.09*radius,.68,2.25)*(.74+.26*strength);
+    let ball=clamp(.09*radius,.68,2.25)*(.74+.26*strength)*(1.-.28*f.localTime.z);
     let offset=vec3f(s*cos(a),y,s*sin(a))*ball*pow(.01+.99*rand(i+5u),.33333);
     let gap=delta+offset;
     bound=true;
@@ -223,7 +229,7 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     let scatter=vec3f(horizontal*cos(angle),vertical,horizontal*sin(angle))*
       (.21+.42*rand(i+16u));
     if(bound){
-      let holdSize=clamp(.09*radius,.68,2.25);
+      let holdSize=clamp(.09*radius,.68,2.25)*(1.-.28*f.localTime.z);
       // Advance with the swept centre, spring only the relative error.
       // A world-space spring alone always trails a fast-moving contact.
       let guide=delta-f.travel.xyz*dt+scatter*holdSize*(1.37+.46*(1.-strength));
@@ -533,9 +539,10 @@ function cpuBank(world,position,velocity){
         const pool=world.water?.level(p[i],p[i+2])||0;
         if(bed<pool&&mode<=5)kind=world.water?.frozen(p[i],p[i+2])?6:5;
         p[i+1]=Math.max(pool,bed)+.14;
-      }else p[i+1]=f[source+1]+random()*(style===2?11:.3);
+      }else p[i+1]=f[source+1]+random()*(style===2?11:style===3?26:.3);
       p[i+3]=kind===7?.6+1.5*random():17+13*random();
       v[i]=c*force;v[i+1]=force*(style===2?-1:1);v[i+2]=s*force;
+      if(style===3){v[i]=f[air]*.69+c*.78;v[i+1]=-force;v[i+2]=f[air+2]*.69+s*.78;}
       const chance=random();
       v[i+3]=((kind===2||kind===3)&&chance>.84?(chance>.965?4:9):kind)+random()*.99;
       if(sample(f,i)){
@@ -589,7 +596,7 @@ function cpuBank(world,position,velocity){
           }
         }
         const a=seed*6.283+t*(.7+.6*(i%541)/541);
-        const ball=Math.min(2.25,Math.max(.68,r*.09))*(.74+.26*power);
+        const ball=Math.min(2.25,Math.max(.68,r*.09))*(.74+.26*power)*(1-.28*f[zones+6]);
         const rad=ball*Math.cbrt(.01+.99*(i%131)/131);
         const j=(i*31%113)/56-1,scale=rad*Math.sqrt(1-j*j);
         const ax=x+scale*Math.cos(a),ay=y+rad*j,az=z+scale*Math.sin(a);
@@ -609,7 +616,7 @@ function cpuBank(world,position,velocity){
         const angle=i*2.39996,h=(i%397)/198-1,w=Math.sqrt(1-h*h);
         const ax=Math.cos(angle)*w*(.21+.42*seed),ay=h*(.21+.42*seed),az=Math.sin(angle)*w*(.21+.42*seed);
         if(bound){
-          const scale=Math.min(2.25,Math.max(.68,r*.09))*(1.37+.46*(1-power));
+          const scale=Math.min(2.25,Math.max(.68,r*.09))*(1.37+.46*(1-power))*(1-.28*f[zones+6]);
           const gain=1-12*dt;
           const gx=(x+ax*scale)*12+gain*f[travel],gy=(y+ay*scale)*12+gain*f[travel+1],gz=(z+az*scale)*12+gain*f[travel+2];
           const rate=Math.min(1,(mode===6?90:13)/Math.sqrt(gx*gx+gy*gy+gz*gz+.0001));
@@ -764,7 +771,8 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
     const offset=pos.sub(torch.xyz);
     const reflected=warm.mul(torch.w.div(offset.dot(offset).add(6)).clamp(0,1.8));
     const glow=cull?torch.w.equal(0).select(vec3(0),reflected):reflected;
-    const lit=paint.mul(glow.add(ambient));
+    const falling=k.equal(5).and(motion.y.lessThan(-5));
+    const lit=falling.select(vec3(.31,.42,.50).mul(seed.mul(.47).add(.62)),paint).mul(glow.add(ambient));
     return k.equal(7).select(paint.mul(1.62),lit);
   }
   const motion=attribute('grainMotion','vec4');
@@ -800,8 +808,12 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
     const axis=vec2(angle.cos(),angle.sin()),cross=vec2(axis.y,axis.x.negate());
     const airborne=kind.equal(8).or(kind.equal(9));
     const scale=seed.mul(.74).add(.54).mul(kind.equal(0).select(.042,airborne.select(.051,.104)));
-    const shift=axis.mul(positionGeometry.y).add(cross.mul(positionGeometry.x))
-      .mul(scale).add(modelViewMatrix.mul(vec4(b.xyz,0)).xy.mul(positionGeometry.y.mul(.0025)));
+    const speed=modelViewMatrix.mul(vec4(b.xyz,0)).xy
+    const fall=kind.equal(5).and(b.y.lessThan(-5))
+    const flake=axis.mul(positionGeometry.y).add(cross.mul(positionGeometry.x))
+      .mul(scale).add(speed.mul(positionGeometry.y.mul(.0025)));
+    const drop=speed.mul(positionGeometry.y.mul(.006)).add(vec2(positionGeometry.x.mul(.027),0))
+    const shift=fall.select(drop,flake)
     const center=modelViewMatrix.mul(vec4(a.xyz,1));
     const project=cameraProjectionMatrix.mul(center.add(vec4(shift,0,0)));
     const color=particleColor(a.xyz,b).mul(positionGeometry.y.mul(.24).add(1.09));
@@ -859,10 +871,11 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
     // Thermal lift advects the grains already here. The vent supplies
     // its own droplets and ash, so it cannot excavate turf from a lake.
     if(!field?.thermal&&strength>0&&dt>0&&inReach&&((m>=1&&m<=5)||(m>=8&&m<=10))){
-      const rate=m===2?.54:m===1?.36:m===9?.14:.085;
+      const rate=m===2?.54+.44*(field.compact||0):m===1?.36:m===9?.14:.085;
       const type=m===8?7:m===9?5:m===10?6:groundType(world);
       const n=Math.max(1,cap*rate*dt*(.4+strength*.6));
-      const added=add(x,m===9?y+5:y,z,type,n,m===9?14:2+strength*5,r*(m===2?.88:.67),m===9?2:1);
+      const rain=m===9&&field.downpour;
+      const added=add(x,m===9?y+(rain?14:5):y,z,type,n,m===9?14:2+strength*5,r*(m===2?.88:rain?1:.67),m===9?(rain?3:2):1);
       if(added&&type===settling?.material){
         f[extra+3]=settling.weight(r,strength);watch=31;
       }
@@ -918,6 +931,7 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
       f[zones+3]=zone.radius;f[zones+4]=zone.scale;
     }
     f[zones+5]=sites?.length||0;
+    f[zones+6]=field?.compact||0;
     for(let i=0;i<f[zones+5];i++){
       const s=sites[i],j=zones+8+4*i;
       f[j]=s.x;f[j+1]=s.z;f[j+2]=1/s.r;f[j+3]=s.delta;

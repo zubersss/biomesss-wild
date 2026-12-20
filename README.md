@@ -1,5 +1,7 @@
 # Wild Nightfall
 
+[Play with High graphics and one million WebGPU particle slots](https://zubersss.github.io/biomesss-wild/nightfall/?quality=high&million=1) · [Benchmark these settings](https://zubersss.github.io/biomesss-wild/nightfall/?quality=high&million=1&bench=all)
+
 [Visit the Moon Garden](https://zubersss.github.io/biomesss-wild/nightfall/?garden=1) · [Compare dusk](https://zubersss.github.io/biomesss-wild/nightfall/?garden=1&sky=1)
 
 Start among the floating lilies. Try a gust across the bridge, freeze the water at its source, then melt it with Fire. The garden is a practice scene with saving disabled.
@@ -12,9 +14,10 @@ Wild is an independent mobile browser game and physics playground. The original 
 
 ## Try the world
 
-- Drag on the left to move and on the right to look. Tap the wing for flight. Tap the double chevrons for extra speed. Rise with the arrow, or look down and fly forward to descend. On a keyboard use WASD, F, B and Space.
-- Tap the dots to switch between Wind, Fire, Water, Gravity and Ice on page one, and Storm, Mist, Bloom, Time and Space on page two. The sword switches to three cuts. The sun cycles through Orb, Local Day, Local Night and Clear. Open **Spells** to find nine spells and the wheel of 39 actions and modes.
-- Drag the vertical slider to set the area or blade reach. Hold the pad to charge. Slide up to send forward or sideways to redirect. With a keyboard use 1–5 on the current page, P to switch pages, G for the blade, L for Light and E or Q for Spells. Hold R and use the arrows to steer. Release R with Shift to throw forward.
+- Drag on the left to move and on the right to look. Tap the wing for flight. Tap the double chevrons for extra speed. Rise with the arrow, or look down and fly forward to descend. On a keyboard use WASD, F, B and Space. C descends in flight.
+- Tap the dots to switch between Wind, Fire, Water, Gravity and Ice on page one, and Storm, Mist, Bloom, Time and Space on page two. The sword switches to three cuts. The sun cycles through Orb, Local Day, Local Night and Clear. Open **Spells** to find nine spells and the wheel of 41 actions and modes.
+- Tap the selected Gravity or Storm icon again to switch between I (original) and II (Wild). **Wild Gravity** packs a heavier mass. Release gently to drift, or flick to throw it on an arc. **Wild Storm** follows you when released gently. Flick to send the storm across the terrain.
+- Drag the vertical slider to set the area or blade reach. Hold the pad to charge. Slide up to send forward or sideways to redirect. With a keyboard use 1–5 on the current page, P to switch pages, G for the blade, L for Light and Q for Spells. Hold E or R and use the arrows to steer. Release R with Shift to throw forward.
 - Pick Sunfall and aim at a slope. Hold Gather over the rubble and slide forward to throw it. Use Sever halfway up the tower and Raise Keep to replace it. Life → Revive repairs terrain and buildings. Wide effects take time to sweep through the valley.
 - Hold Gather over water and throw it onto dry ground. Pour water into a crater, freeze the pool with Ice and strike it with heavy debris. A gust moves surface water. [Practise at the shore](https://zubersss.github.io/biomesss-wild/nightfall/?shore=1) without changing your saved valley.
 - Run through the flower beds. Stems bend, petals fly and a wave travels through nearby flowers. Use Bloom to restore a damaged field.

@@ -180,7 +180,7 @@ export function createVisuals(T,scene){
       X=aX;Y=aY;Z=aZ;
     }
   }
-  function burst(type,from,to,radius=3,color){
+  function burst(type,from,to,radius=3,color,body=null){
     if(!life[type]||!to)return;
     let e=pool[0];
     for(const p of pool){
@@ -189,7 +189,8 @@ export function createVisuals(T,scene){
     }
     from=from||to;
     onBurst?.(type,from,to,radius);
-    e.type=type;e.age=0;e.life=life[type];e.seed=++serial*51;
+    e.type=type;e.age=0;e.life=body?Infinity:life[type];e.seed=++serial*51;
+    e.body=body;e.shot=body?.serial;
     e.x=from.x;e.y=from.y;e.z=from.z;e.X=to.x;e.Y=to.y;e.Z=to.z;
     e.r=clamp(radius,.3,52);
     tint.set(color||'#b3ced4');
@@ -213,27 +214,36 @@ export function createVisuals(T,scene){
     }
   }
   function show(e,p){
+    const body=e.body;
+    if(body){
+      if(!body.live||body.serial!==e.shot){e.life=0;e.body=null;return;}
+      // Resolve the same moving core used for collisions. A short wake
+      // follows its velocity, never a line back to the original glove.
+      e.x=body.x;e.y=body.y;e.z=body.z;
+      e.X=e.x+body.vx;e.Y=e.y+body.vy;e.Z=e.z+body.vz;
+    }
     const {type,x,y,z,X,Y,Z,r,color:c,seed}=e;
-    const t=clamp(e.age/e.life),fade=1-t,dx=X-x,dy=Y-y,dz=Z-z;
+    const t=body?body.age:clamp(e.age/e.life),fade=1-t,dx=X-x,dy=Y-y,dz=Z-z;
     const d=sqrt(dx*dx+dz*dz),ax=d>.01?-dz/d:rx,az=d>.01?dx/d:rz;
     if(type==='sun'||type==='fireball'){
-      const sun=type==='sun',q=t*(sun?.44+.56*t:1);
+      const sun=type==='sun',q=body?0:t*(sun?.44+.56*t:1);
       // A fist-sized core clears the hand before swelling into the shot.
       // The hot wake is a short cloud of detached, cooling embers.
       const distance=sqrt(dx*dx+dy*dy+dz*dz);
       const size=sun?clamp(r*.39,1.5,6.8):clamp(r*.19,.38,1.46);
-      const s=.13+min((size-.13)*clamp(t*4.5),q*distance*.31);
-      const a=x+q*dx,b=y+q*dy,h=z+q*dz,l=min(q,3.4*s/max(.1,distance));
+      const s=body?min(.13+t*3,body.size*body.heat):.13+min((size-.13)*clamp(t*4.5),q*distance*.31);
+      const a=x+q*dx,b=y+q*dy,h=z+q*dz,l=min(body?min(t,.1):q,3.4*s/max(.1,distance));
+      const wake=body?t:q;
       card(GLOW,FLAME,.67,a,b,h,s*1.85);
       card(SUN,WHITE,1.17,a,b,h,s,s,now*.62);
       card(CURL,GOLD,.73,a,b,h,1.19*s,1.19*s,-now*2.7);
-      for(let j=0;j<22&&q>0;j++){
+      for(let j=0;j<22&&wake>0;j++){
         const u=(hash(j+seed)+t*2.1)%1,angle=j*2.4+t*4;
         const sway=s*(.42+.67*hash(j+8))*(1-.4*u);
         const k=a-dx*l*u+ax*cos(angle)*sway,v=h-dz*l*u+az*cos(angle)*sway;
         const m=b-dy*l*u+sin(angle)*sway+.52*s*u*u;
         const d=s*(.08+.31*(1-u));
-        card(j%3?FIRE:STAR,j%2?GOLD:FLAME,clamp(q*16)*sin(u*Math.PI),k,m,v,d,d*1.25,angle);
+        card(j%3?FIRE:STAR,j%2?GOLD:FLAME,clamp(wake*16)*sin(u*Math.PI),k,m,v,d,d*1.25,angle);
       }
       return;
     }
@@ -290,7 +300,10 @@ export function createVisuals(T,scene){
     }
     if(type==='bolt'){
       const pulse=fade*(.32+1.26*abs(cos(t*11))),span=sqrt(dx*dx+dy*dy+dz*dz);
-      const width=clamp(.071*r,.17,.82),salt=seed+Math.floor(4*t)*137;
+        // A cloud discharge retains the same branching path on return
+        // strokes, then dims. Keep a thinner channel than short hand arcs.
+        const sky=span>65&&dy<0;
+        const width=sky?clamp(.024*r,.065,.21):clamp(.071*r,.17,.82),salt=sky?seed:seed+Math.floor(4*t)*137;
       let a=x,b=y,h=z;
       for(let j=1;j<=23;j++){
         const u=j/23,wiggle=sin(Math.PI*u)*min(12,.139*span);

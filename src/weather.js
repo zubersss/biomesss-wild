@@ -163,7 +163,7 @@ export function lowBanks(scene,pack,t,sun,lit,storm,night,flash){
  const geometry=new T.SphereGeometry(17,192,72,0,Math.PI*2,start,Math.PI-start)
  const mat=new T.MeshBasicNodeMaterial({side:T.BackSide,transparent:true,depthWrite:false,fog:false})
  const dir=positionLocal.normalize()
- const bank=varying(cloudMarch(pack,dir,t,sun,lit,null,storm,16,cameraPosition,night,true,true))
+ const bank=varying(cloudMarch(pack,dir,t,sun,lit,null,storm,scene.userData.highQuality?24:16,cameraPosition,night,true,true))
  const weight=varying(smoothstep(420,481,cameraPosition.y).mul(smoothstep(.075,.275,dir.y).oneMinus()))
  mat.colorNode=bank.rgb.div(bank.a.max(.001)).add(vec3(.32,.41,.53).mul(flash))
  mat.opacityNode=bank.a.mul(weight)

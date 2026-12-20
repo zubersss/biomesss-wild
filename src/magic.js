@@ -1,19 +1,24 @@
 import * as T from 'three/webgpu'
 import {createSpaceTime} from './space-time.js'
-import {gravityFields,gravityLevel,movingFronts,localPatch} from './field-powers.js'
+import {gravityFields,gravityLevel,movingFronts,localPatch,flyingFire,thunderhead} from './field-powers.js'
 import {catalog} from './controls.js'
 import {packedRadius,sweepThrow} from './throw.js'
 import {traverse,clearGate} from './rift.js'
 const rate=x=>Math.max(0,Math.min(1,x))
 const ground=(world,q)=>world.height(q.x,q.z)
 const surface=(w,q)=>Math.max(ground(w,q),w.water.level(q.x,q.z))
-const actions={gather:'gather',hole:'gather',whirl:'whirl',lift:'lift',crush:'crush',push:'push',fire:'fire',rain:'rain',ice:'ice',storm:'rain'}
-const waits={sun:.78,fireball:.48,wave:.85}
+const actions={gather:'gather',wildgravity:'gather',hole:'gather',whirl:'whirl',lift:'lift',crush:'crush',push:'push',fire:'fire',rain:'rain',ice:'ice',storm:'rain'}
+const waits={sun:.78,wave:.85}
 export function magic(g){
  const {p,world:w,meadow:m,field:f,grains,visuals:fx,guardian:boss,aim}=g
  const clock=g.spaceTime=w.spaceTime=createSpaceTime(g)
  const gravity=w.gravity=gravityFields(),fronts=movingFronts(g)
- const wind=new T.Vector3(),strike=new T.Vector3()
+ const fire=g.fireballs=flyingFire(g,impact)
+ const head=g.thunderhead=thunderhead(g,downstroke)
+ const core=new T.Vector3(),heavyMotion=new T.Vector3()
+ let heavy=0,heft=0,intake=0
+ const wind=new T.Vector3(),strike=new T.Vector3(),velocity=new T.Vector3()
+ let guiding=''
  let steer=null,wide=0,blade=0,whole=false,vacuum=0,windLife=0,windMode=''
  const gale={},sink={},storms=[],mist={}
  const focus={x:0,z:0,r:0},squall={x:0,z:0,r:0,life:0},cold={x:0,z:0,r:0,life:0}
@@ -64,11 +69,44 @@ export function magic(g){
   if(!undo){g.note('Cast a spell first');return}
   grains.clear?.();w.restore(undo.land);m.restore(undo.plants);g.nature.restore(undo.nature)
   g.period=undo.period;g.rocks.restore(undo.rocks);g.strata.restore(undo.strata)
-  undo=null;fronts.clear();gravity.reset();scheduled.length=storms.length=0
+  undo=null;fronts.clear();fire.clear();head.clear();gravity.reset();scheduled.length=storms.length=0
   pendingTap=null;hot=storm=vacuum=windLife=cloud=squall.life=cold.life=arc=0;g.note('Last change undone')
  }
  g.undoMagic=undoMagic
- g.steer=v=>{steer=v}
+ // A late slide sends the already gathered mass from where it is. The
+ // thumb pilots it until lift-off, without moving the launch point to a
+ // fresh point on the camera ray or firing again on pointer-up.
+ g.steer=v=>{
+  if(v?.send&&!v.early&&age>0&&(held==='gather'||held==='whirl')){
+   const id=held
+   release(true,v)
+   guiding=g.activeSpell=id;g.casting=true
+  }
+  steer=v
+ }
+ function pilot(dt){
+  if(!guiding)return
+  age+=dt
+  if(guiding==='whirl'&&windLife>0){
+   const extra=Math.max(0,3+Math.min(22,age*2.4)-gale.life)
+   windLife+=extra;gale.life+=extra
+  }
+  if(!steer?.send)return
+  const u=rate(steer.strength??1)
+  if(guiding==='whirl'&&windLife>0){
+   orient(steer);dir.y=0;dir.setLength(10+12*(.37+.63*u))
+   velocity.copy(wind).multiplyScalar(gale.v).lerp(dir,1-Math.exp(-dt/.12))
+   gale.v=velocity.length()
+   wind.copy(velocity).normalize()
+  }else if(guiding==='gather'&&travel>0&&f.mode==='throw'){
+   orient(steer)
+   dir.multiplyScalar((39+(.37+.63*u)*16)*(.64+.36*u))
+   velocity.set(f.dx,f.dy,f.dz).multiplyScalar(flight).lerp(dir,1-Math.exp(-dt/.15))
+   flight=velocity.length()
+   dir.copy(velocity).normalize()
+   f.dx=dir.x;f.dy=dir.y;f.dz=dir.z
+  }
+ }
  function orient(gesture){
   g.camera.getWorldDirection(dir)
   if(gesture?.send){
@@ -129,6 +167,32 @@ export function magic(g){
   boss.hit(q.x,q.y,q.z,r,u*38)
   g.shake=Math.max(g.shake,u*.19)
  }
+ // The hand seeds the cloud once. Further discharges connect the
+ // moving cloud base to terrain, connected water or the first roof.
+ function downstroke(sky,q,strength){
+  // Do not charge a pool through an intact roof just above the water.
+  const wet=q.y<=surface(w,q)+.05&&discharge(q,8)
+  const power=.42+.58*strength
+  fx.burst('bolt',sky,q,4.2+2.6*power,'#d2e7ff')
+  w.flash?.(q.x,q.y,q.z)
+  w.disturb?.(q.x,q.z,23,power)
+  if(wet){
+   w.ripple?.(q.x,q.z,power,6)
+   w.water.splash(q.x,q.z,6,power)
+   fx.burst('splash',q,q,3.5,'#bdddf6')
+  }else{
+   const r=2.6+1.7*power
+   w.damage(q.x,q.y,q.z,r,power*.56)
+   m.damage(q.x,q.y,q.z,r,power*.85,'blast')
+   g.rocks.blast(q.x,q.y,q.z,r,power)
+   if(Math.abs(q.y-w.height(q.x,q.z))<1){
+    w.water.heat(q.x,q.z,r,.4*power)
+    w.dust(q.x,q.y,q.z,power*.46)
+   }
+   grains.emit(q.x,q.y+.45,q.z,'ash',130,8)
+  }
+  boss.hit(q.x,q.y,q.z,8,14*power)
+ }
  function launch(id,q,u,r){
   const color=catalog.get(id).color
   g.hero.palm(source)
@@ -141,18 +205,35 @@ export function magic(g){
   // The input pad cancels a matching double before starting its alternate
   // cast. A different power must see the first impact in its undo snapshot.
   finishTap()
-  if(held)cancel()
+  if(held||guiding)cancel()
   steer=null;wide=g.rangeKey===id?g.wideRadius||0:0;whole=g.rangeKey===id&&g.whole
   if(whole&&wide)wide=Math.hypot(w.size,w.depth)+160
   blade=g.rangeKey===id?g.swordReach:0
   spill(f.x,f.z)
   g.key=id;held=variant;g.activeSpell=held;g.charge=age=0;releaseAt=seconds;send=throwIt;travel=delay=0;f.mode='idle'
-  f.impact='';loaded=false
+  f.impact='';f.compact=heavy=heft=intake=0;loaded=false
   if(!['slow','rewind','space','light','day','localday','localnight','clear','door','loop','mist','guard'].includes(id))backup()
+  if(id==='wildstorm'||id==='wildgravity'){
+   g.hero.palm(source)
+   core.copy(source)
+   if(id==='wildstorm'){
+    head.charge(aim,g.radius,0,0)
+    target.copy(aim);target.y=surface(w,target)+96
+    fx.burst('bolt',source,target,2.7,catalog.get(id).color)
+   }else{
+    g.camera.getWorldDirection(dir)
+    target.copy(source).addScaledVector(dir,2.6)
+    fx.burst('rift',source,target,1.4,catalog.get(id).color)
+   }
+  }
   target.copy(aim)
   g.casting=true
  }
- function cancel(){clock.cancel();steer=null;spill();held='';g.activeSpell='';g.casting=false;travel=0;f.mode='idle';f.strength=0;f.impact=''}
+ function cancel(){
+  if(held==='wildstorm')head.clear()
+  clock.cancel();steer=null;spill();guiding=held='';g.activeSpell='';g.casting=false
+  travel=heavy=f.compact=0;f.mode='idle';f.strength=0;f.impact=''
+ }
  function aimField(id,r){
   if(id==='hole'){
    target.copy(aim);target.y+=.7
@@ -165,6 +246,7 @@ export function magic(g){
   f.x=target.x;f.y=target.y;f.z=target.z
  }
  function release(flick=false,gesture){
+  if(guiding){guiding=g.activeSpell='';g.casting=false;steer=null;return}
   if(!held)return
   const tap=age<.24&&!flick,early=flick&&gesture?.early
   let id=held
@@ -184,7 +266,7 @@ export function magic(g){
    return
   }
   if(flick&&(id==='grow'||id==='fireball')){
-   const d=Math.min(110,source.distanceTo(q))
+   const d=id==='fireball'?(15+95*rate(gesture?.strength??1))/Math.max(.1,Math.hypot(dir.x,dir.z)):Math.min(110,source.distanceTo(q))
    q.copy(source).addScaledVector(dir,d)
    q.x=Math.max(1,Math.min(w.size-1,q.x));q.z=Math.max(1,Math.min(w.depth-1,q.z))
    q.y=surface(w,q)
@@ -208,6 +290,23 @@ export function magic(g){
    vacuum=g.key==='gather'?9:14
    Object.assign(sink,{x:f.x,y:f.y,z:f.z})
    fx.burst('rift',source,sink,4,c);return
+  }
+  if(id==='wildstorm'){
+   head.release(dir,flick,rate(gesture?.strength??1))
+   return
+  }
+  if(id==='wildgravity'){
+   if(!age){g.note('Hold Nightfall Gravity to gather material');return}
+   heavy=.53+.47*rate(age/1.35)
+   const solids=(g.rocks.captured||0)+(w.structures.captured||0)
+   heft=rate(carried/140+solids/36)
+   loaded=loaded||solids>0
+   f.mode=flick?'throw':'drift';f.strength=1;f.compact=heavy
+   ballRadius=packedRadius(r,heavy)
+   travel=duration=flick?1.85:3.1
+   flight=flick?(35+20*heavy)*(.66+.34*rate(gesture?.strength??1))/(1+.16*heft):1.14
+   heavyMotion.copy(dir).multiplyScalar(flight)
+   return
   }
   if(id==='gather'){
    // A sideways pull draws material into the point under the reticle.
@@ -297,7 +396,12 @@ export function magic(g){
    m.damage(q.x,q.y,q.z,size,1,'cut',dir.x,dir.z);debris(q,Math.min(25,size));boss.hit(q.x,q.y,q.z,size,28)
    return
   }
-  if(id==='sun'||id==='fireball'||id==='wave'){launch(id,q,u,r*u*(id==='sun'?.93:.58));return}
+  if(id==='fireball'){
+   const shot=fire.launch(source,q,r,u)
+   fx.burst('fireball',source,q,shot.blast,c,shot)
+   return
+  }
+  if(id==='sun'||id==='wave'){launch(id,q,u,r*u*(id==='sun'?.93:.58));return}
   if(id==='bolt'){launch('bolt',q,u,Math.min(16,r*.55));return}
   if(id==='orb'){
    arc=14;chain=0;ball.copy(source);arcDir.copy(dir);return
@@ -329,6 +433,7 @@ export function magic(g){
   }
  }
  function quench(q,r){
+  fire.quench(q,2*r)
   const rr=r*r
   for(const k of w.water.fire.keys()){
    if((k%w.cols*2-q.x)**2+(Math.floor(k/w.cols)*2-q.z)**2<rr)w.water.fire.delete(k)
@@ -346,7 +451,7 @@ export function magic(g){
  function step(dt){
   if(pendingTap&&performance.now()>=pendingTap.at)finishTap()
   const r=g.radius
-  gravity.step(dt);clock.step(dt);fronts.step(dt)
+  gravity.step(dt);clock.step(dt);fronts.step(dt);pilot(dt)
   if(vacuum>0){
    vacuum-=dt
    if(vacuum<=0)impact('hole',sink,22,2.45)
@@ -356,13 +461,16 @@ export function magic(g){
    gale.x+=wind.x*gale.v*dt;gale.z+=wind.z*gale.v*dt
    gale.y=surface(w,gale)+.55
   }
-  f.impact='';f.downpour=false;f.reach=0;rippleDelay-=dt
+  f.impact='';f.downpour=false;f.reach=f.compact=0;rippleDelay-=dt
   g.guard=Math.max(0,g.guard-dt);g.slow=Math.max(0,g.slow-dt)
   if(held){
    age+=dt
-   const u=rate(age/2.2)
+   const dense=held==='wildgravity'
+   const u=rate(age/(dense?1.35:2.2))
    g.charge=u
-   orient(steer)
+   // A launch direction chosen on the pad must not swing the packed
+   // mass around the player before release.
+   orient(dense?null:steer)
    let mode=actions[held]||'idle'
    // The first touch in a double must not rip grass out, extract
    // material or change the weather while the gesture is undecided.
@@ -372,7 +480,14 @@ export function magic(g){
     if(held==='gather'){spill();held=g.activeSpell='hole'}
     if(held==='bloom')held=g.activeSpell='giant'
    }
-   aimField(held,r)
+   if(dense){
+    g.hero.palm(source)
+    target.copy(source).addScaledVector(dir,9)
+    target.y=Math.max(target.y+1.1,surface(w,target)+2.8)
+    core.lerp(target,1-Math.exp(-dt*13))
+    f.x=core.x;f.y=core.y;f.z=core.z
+   }else aimField(held,r)
+   if(held==='wildstorm')head.charge(aim,r,age,dt)
    if(held==='slow'||held==='rewind'||held==='space')clock.hold(held,age,steer,g.hero.palm(source),aim,dir)
    if(held==='out')quench(aim,r)
    if(held==='fields')mode=gravityLevel(steer)<2?'lift':'crush'
@@ -386,13 +501,19 @@ export function magic(g){
    if(held==='hole'){
     if((delay-=dt)<=0){delay=.16;fx.burst('rift',target,target,Math.min(4,r*.18),'#aa78ff')}
    }
-   if(held==='gather'&&mode==='gather'&&f.y-Math.max(w.water.level(f.x,f.z),ground(w,f))<=r){
+   const reach=dense?Math.min(82,2+r*(1.16+.8*u)):r
+   if((dense||held==='gather')&&mode==='gather'&&f.y-surface(w,f)<=reach){
     loaded=true
     if(!carried){intakeX=f.x;intakeZ=f.z}
-    const room=Math.max(0,Math.min(180,r*r*.22)-carried)
-    if(room)carried+=w.water.take(f.x,f.z,Math.max(3,r*.55),Math.min(room,dt*r*1.83))
+    const room=Math.max(0,(dense?Math.min(300,r*r*.4):Math.min(180,r*r*.22))-carried)
+    intake+=dt
+    if(room&&(!dense||intake>=.1||age===dt)){
+     carried+=w.water.take(f.x,f.z,Math.max(3,r*(dense?.7:.55)),Math.min(room,intake*r*(dense?3.2:1.83)))
+     intake=0
+    }
    }
    f.mode=mode;f.dx=dir.x;f.dy=dir.y;f.dz=dir.z;f.radius=r;f.strength=.48+.52*u
+   if(dense){f.compact=.53+.47*u;f.radius=reach;f.strength=.76+.24*u}
    if(held==='gather'&&mode==='gather')f.radius=r*(1+.85*rate(age/4.7))
    if(held==='hole'){f.radius=32+118*u;f.reach=32+288*u;f.centreX=f.x;f.centreZ=f.z}
    if(wide&&(held==='whirl'||held==='push'||held==='rain'||held==='ice')){
@@ -400,7 +521,7 @@ export function magic(g){
     focusField(focus,held==='whirl'||held==='push'?125:50)
     if(held==='rain')f.downpour=true
    }
-   if(steer?.send&&steer.early)f.strength=.12+.88*steer.strength
+   if(!dense&&steer?.send&&steer.early)f.strength=.12+.88*steer.strength
    if(held==='light'){
     torch=45;lamp.position.copy(aim);lamp.position.y+=2.6
     power.vx=power.vz=0;power.intensity=12+260*u*u;power.distance=r*(1+11*u*u)
@@ -409,8 +530,19 @@ export function magic(g){
    if(held==='lance'&&(delay-=dt)<=0){launch('lance',aim,.3,2.6);delay=.42}
    if(age>=releaseAt)release(send)
   }else if(travel>0){
-   const dist=Math.min(travel,dt)*flight
-   travel=Math.max(0,travel-dt);f.strength=rate(travel/duration*1.4)
+   const step=Math.min(travel,heavy?dt*clock.pace(f.x,f.y,f.z):dt)
+   if(heavy&&f.mode==='throw'){
+    // The swept segment uses the midpoint velocity. Heavy loads depart
+    // slower, local gravity changes their arc, and time can hold them aloft.
+    const dv=9.8*step*gravity.weight(f.x,f.z)
+    dir.copy(heavyMotion);dir.y-=.5*dv
+    flight=dir.length();dir.normalize()
+    heavyMotion.y-=dv
+    f.dx=dir.x;f.dy=dir.y;f.dz=dir.z
+   }
+   const dist=step*flight
+   travel=Math.max(0,travel-step);f.strength=rate(travel/duration*1.4)
+   f.compact=heavy*f.strength
    const contact=f.mode==='throw'&&loaded?sweepThrow(w,g.strata,boss,f,dir,dist,ballRadius*(.45+.55*f.strength),target):''
    if(contact){
     if(contact!=='exit'){
@@ -420,7 +552,8 @@ export function magic(g){
       spill(target.x,target.z);fx.burst('splash',target,target,6,'#80caff')
       grains.emit(target.x,target.y+.22,target.z,'water',4700,11)
       boss.hit(target.x,target.y,target.z,6,12)
-     }else impact('throw',target,Math.min(f.radius*.55,14),.8)
+     }else if(heavy)impact('throw',target,Math.min(18,f.radius*(.55+.21*heavy)),.8+.47*heavy+.36*heft)
+     else impact('throw',target,Math.min(f.radius*.55,14),.8)
     }
     spill(f.x,f.z);f.strength=travel=0
    }else{
@@ -479,6 +612,21 @@ export function magic(g){
    storm=Math.max(storm,.32+.68*rate(age/5))
    setArea(focus,aim,wide||r,0);localPatch(shower,focus,p,50)
   }
+  if(head.mode!=='idle'){
+   head.step(dt)
+   const distance=Math.hypot(p.x-head.x,p.z-head.z)
+   const weight=head.strength*rate(1.5-distance/Math.max(165,head.r*2))
+   if(weight>storm){
+    storm=weight;localPatch(shower,head,p,50)
+   }
+   // Rainfall continues through the separate shower record. In gusts
+   // only, drive trees, loose stones, waves and already airborne grains.
+   if(f.mode==='idle'&&head.gust>.32){
+    f.mode='push';f.downpour=true;f.strength=head.gust*.73
+    f.x=head.x;f.z=head.z;f.y=surface(w,head)+2
+    f.radius=Math.min(head.r,44);f.dx=head.wx;f.dy=.09;f.dz=head.wz
+   }
+  }
   if(storm>0&&f.mode==='idle'){
    f.mode='rain';f.downpour=true;f.x=shower.x;f.z=shower.z;f.y=surface(w,f)+2
    f.radius=shower.radius;f.strength=.9*storm
@@ -499,6 +647,11 @@ export function magic(g){
   g.nature.step(dt,g.time,p,f,g.period,g)
   if(cloud>0)cloud-=dt
   g.rain=shower.strength=storm
+  if(windLife>0){
+   gale.mode=windMode;gale.radius=gale.r;gale.dx=wind.x;gale.dz=wind.z
+   gale.strength=gale.u*rate(windLife*2/gale.life)
+  }
+  fire.step(dt,windLife>0?gale:null,vacuum>0?sink:null)
   if(cloud>0){
    mist.x+=dt*1.1;mist.z+=dt*.45
    if(f.mode==='fire'||f.mode==='ice')cloud-=dt*3
@@ -534,5 +687,10 @@ export function magic(g){
    power.intensity=hot>0?24:0;power.x=burn.x;power.y=burn.y;power.z=burn.z;power.distance=14
   }
  }
- Object.assign(g,{cast,release,cancel,updateMagic:step,resetMagic(){pendingTap=null;clock.reset();gravity.reset();fronts.clear();storms.length=0;power.zone=null;vacuum=windLife=cold.life=squall.life=0;latch=false;reentry=0;g.nature.restore(null);carried=0;cancel();a=b=undo=null;fx.portals(null,null,false);arc=storm=hot=cloud=torch=0;scheduled.length=0}})
+ Object.assign(g,{cast,release,cancel,updateMagic:step,resetMagic(){
+  pendingTap=null;clock.reset();gravity.reset();fronts.clear();fire.clear();head.clear();storms.length=0
+  power.zone=null;vacuum=windLife=cold.life=squall.life=0;latch=false;reentry=0
+  g.nature.restore(null);carried=0;cancel();a=b=undo=null;fx.portals(null,null,false)
+  arc=storm=hot=cloud=torch=g.weather=g.rain=shower.strength=0;scheduled.length=0
+ }})
 }

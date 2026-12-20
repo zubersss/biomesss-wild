@@ -59,7 +59,8 @@ export function createProjection(g,dir,hero){
    if(ray.set(eye,dir).intersectSphere(sphere,contact))d=Math.min(d,contact.distanceTo(eye))
   }
   d=trace(dir,d,0)
-  aim.copy(eye).addScaledVector(dir,d===670?45:d)
+  g.aimMiss=d===670
+  aim.copy(eye).addScaledVector(dir,g.aimMiss?45:d)
   aim.x=Math.max(1,Math.min(world.size-1,aim.x))
   aim.z=Math.max(1,Math.min(world.depth-1,aim.z))
  }

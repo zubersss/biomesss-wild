@@ -49,10 +49,43 @@ function sprayMap(T){
   return map;
 }
 
+// Compact sprays for the intermediate view. A dense interior holds
+// through the mip chain. Light and dark clusters overlap at the ends,
+// leaving irregular gaps along the silhouette. Bark uses a solid corner.
+function clusterMap(T){
+  const n=128,rng=random(4962),pixels=new Uint8Array(n*n*4);
+  function tuft(x,y,r,shade){
+    const a=Math.max(0,Math.floor(x-r)),b=Math.min(n-1,x+r);
+    const c=Math.max(0,Math.floor(y-r)),d=Math.min(n-1,y+r);
+    for(let j=c;j<=d;j++)for(let i=a;i<=b;i++){
+      const u=(i-x)/r,v=(j-y)/r;
+      if(u*u+v*v>1)continue;
+      const k=(j*n+i)*4,lit=Math.min(255,shade*(.96+.09*v-.08*u));
+      pixels[k]=pixels[k+1]=pixels[k+2]=lit;pixels[k+3]=255;
+    }
+  }
+  for(let i=0;i<pixels.length;i+=4)pixels[i]=pixels[i+1]=pixels[i+2]=178;
+  tuft(64,64,40,188);
+  for(let i=0;i<65;i++){
+    const a=i*2.4,r=Math.sqrt(rng())*51,x=64+r*Math.cos(a),y=64+r*Math.sin(a);
+    const shade=139+110*rng(),size=7+8*rng();
+    tuft(x,y,size*.68,shade*.8);
+    for(let j=0;j<14;j++){
+      const t=j*2.4,d=size*Math.sqrt(rng());
+      tuft(x+d*Math.cos(t),y+d*Math.sin(t),2+3.6*rng(),shade*(.87+.23*rng()));
+    }
+  }
+  for(let j=0;j<13;j++)pixels.fill(255,n*j*4,(n*j+13)*4);
+  const map=new T.DataTexture(pixels,n,n);
+  map.generateMipmaps=true;map.minFilter=T.LinearMipmapLinearFilter;
+  map.magFilter=T.LinearFilter;map.needsUpdate=true;
+  return map;
+}
+
 // At a few pixels a crown still needs volume when looking straight down.
 // The five outside tips span the branch clusters. A darker lower fan
 // and two narrow crossed trunk triangles keep it rooted from the side.
-function skyline(T,biome){
+function skyline(T,biome,branchCrown){
   const pine=biome==='snow',palm=biome==='dunes',jungle=biome==='jungle';
   const radius=pine?2.52:palm?2.45:jungle?5.16:4.33;
   const height=pine?10.9:palm?7.44:jungle?12.5:8.86;
@@ -68,6 +101,20 @@ function skyline(T,biome){
     normals.push(x/len,radius*1.24/len,z/len);
     flex.push(v);
   }
+  if(branchCrown&&!pine){
+    // Ten facets with raised branch ends and lower saddles. The
+    // crossing trunk faces still reach the ridge in an overhead view.
+    point(.48,height*.96,-.31,1);
+    for(let j=0;j<10;j++){
+      const a=j*tau/10+.08*Math.sin(4*j);
+      const r=radius*(j%2?(palm?.38:.72):1.09)*(.99+.11*Math.cos(5.3*j));
+      const h=palm?(j%2?.92:.77):.58+.147*Math.sin(4.51*j+.32);
+      point(.31+r*Math.cos(a),height*h,r*Math.sin(a),palm?.44:(h-.31)*1.66);
+      faces.push(0,(j+1)%10+1,j+1);
+    }
+    point(-.32,-.18,0,0);point(.32,-.18,0,0);point(0,-.18,-.32,0);point(0,-.18,.32,0);
+    faces.push(11,12,0,13,14,0);
+  }else{
   point(.52,height,-.27,1);
   point(0,pine?.55:palm?5.86:1.86,0,0);
   for(let j=0;j<5;j++){
@@ -80,6 +127,7 @@ function skyline(T,biome){
   }
   point(-.39,-.18,0,0);point(.39,-.18,0,0);point(0,-.18,-.39,0);point(0,-.18,.39,0);
   faces.push(7,8,0,9,10,0);
+  }
   const g=new T.BufferGeometry();
   g.setAttribute('position',new T.Float32BufferAttribute(points,3));
   g.setAttribute('normal',new T.Float32BufferAttribute(normals,3));
@@ -91,7 +139,7 @@ function skyline(T,biome){
 
 // All tiers share branch and crown centres. The most distant silhouette
 // is still three-dimensional when viewed straight down from a flight.
-function grow(T,biome,lod,crownLight){
+function grow(T,biome,lod,crownLight,branchCrown){
   const pine=biome==='snow',palm=biome==='dunes',jung=biome==='jungle';
   const vertices=[],colors=[],flex=[],indices=[],uv=[],g=new T.BufferGeometry();
   const rand=random(45639),leafRand=random(875);
@@ -119,7 +167,7 @@ function grow(T,biome,lod,crownLight){
       indices.push(j,k,j+1,j+1,k,k+1);
     }
   }
-  function crown(x,y,z,r,a){
+  function crown(x,y,z,r,a,p){
     if(lod<2&&!pine&&!palm){
       // Tilted shoots, each rooted at its branch tip. The first six
       // are identical at both levels, with finer offshoots near us.
@@ -140,6 +188,45 @@ function grow(T,biome,lod,crownLight){
           if(k)indices.push(i-2,i-1,i,i,i-1,i+1);
         }
       }
+      return;
+    }
+    // A bough runs from the fork to the shadowed underside of its
+    // spray. Use a folded shelf so it reads in profile and from above.
+    if(branchCrown&&lod===2&&!pine){
+      const dx=Math.cos(a),dz=Math.sin(a);
+      if(palm){
+        // Long arched blades spread from a common point over the stem.
+        const root=pt(x,y,z,mid,.78,.1);
+        const base=pt(p.x,p.y-.14,p.z,bark,.91,0);
+        pt(p.x,p.y+.14,p.z,bark,1.05,0);
+        indices.push(base,base+1,root);
+        for(let j=0;j<4;j++){
+          const t=a+1.15*(j-1.5),c=Math.cos(t),s=Math.sin(t);
+          const reach=r*(1.17+.49*leafRand()),bend=.17+.39*leafRand();
+          const k=pt(x+.51*c*reach-.25*s*r,y+bend*r,z+.51*s*reach+.25*c*r,high,.91,.76);
+          pt(x+.5*c*reach+.24*s*r,y+.5*bend*r,z+.5*s*reach-.24*c*r,mid,.94,.52);
+          pt(x+reach*c,y-r*(.21+.42*leafRand()),z+reach*s,rim,.64,.89);
+          indices.push(root,k,k+1,k,k+2,k+1);
+        }
+        return;
+      }
+      const k=pt(x+.06*dx*r,y+.75*r,z+.06*dz*r,high,1.06,.7,.5,.5);
+      for(let j=0;j<6;j++){
+        const t=a+j*tau/6+.31*(leafRand()-.5);
+        const d=r*(1.07+.26*leafRand()),h=(j%2?.18:-.31)+.46*(leafRand()-.5);
+        const u=t-a+.44;
+        pt(x+d*Math.cos(t),y+h*r,z+d*Math.sin(t),j%2?rim:mid,.84+.31*h,.62,
+          .5+.49*Math.cos(u),.5+.49*Math.sin(u));
+        indices.push(k,k+1+(j+1)%6,k+1+j);
+      }
+      const foot=pt(x-.19*dx*r,y-.52*r,z-.19*dz*r,low,.74,.13,.5,.5);
+      indices.push(foot,k+1,k+2,foot,k+5,k+6);
+      // Separate the bark endpoint from the leaf UV: interpolation
+      // through transparent texels would cut a hole in the branch.
+      const base=pt(p.x,p.y-.14,p.z,bark,.91,0);
+      pt(p.x,p.y+.14,p.z,bark,1.05,0);
+      pt(x-.19*dx*r,y-.52*r,z-.19*dz*r,bark,.84,.13);
+      indices.push(base,base+1,base+2);
       return;
     }
     if(lod===2&&!pine){
@@ -235,8 +322,8 @@ function grow(T,biome,lod,crownLight){
     // All levels see the same occluders, even when the coarse outline
     // spans several lobes with a single enlarged branch cluster.
     if(crowns)crowns.push({x:end.x,y:end.y,z:end.z,r});
-    if(lod===2&&(pine||palm?j%2:j!==0&&j!==1&&j!==2&&j!==6&&j!==8))continue;
-    crown(end.x,end.y,end.z,r*(lod===2?(pine||palm?1.14:1.26):1),a);
+    if(lod===2&&(pine||palm?j%2:branchCrown?j===5||j===7:j!==0&&j!==1&&j!==2&&j!==6&&j!==8))continue;
+    crown(end.x,end.y,end.z,r*(lod===2?(pine||palm?1.14:branchCrown?1.225:1.26):1),a,p);
     if(jung&&!lod)endpoints.push(end);
   }
   if(jung&&!lod){
@@ -262,7 +349,7 @@ function grow(T,biome,lod,crownLight){
   g.setIndex(indices);g.computeVertexNormals();
   if(crowns)shadeCrown(g,biome,crowns);
   if(!pine&&!palm){
-    if(lod<2)g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+    if(lod<2||branchCrown)g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
     // Light a leaf spray as a volume. Its two sides share the same
     // soft normal so that swaying across the view never flips it black.
     const normal=g.attributes.normal;
@@ -356,6 +443,8 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     return peak+maxGiants;
   }
   const sprays=!dunes&&w.biome!=='snow'?sprayMap(T):null;
+  const branchCrown=scene.userData.branchCrown!==false;
+  const clusters=branchCrown&&sprays?clusterMap(T):null;
   // Thicker air over jungle and snow already hides fine silhouettes
   // sooner. Keep those batches within their natural visibility range.
   const extent=jungle?974:w.biome==='snow'?1080:1240;
@@ -379,7 +468,10 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
       const motion=gust.add(flick.mul(tip).mul(.19)).mul(tip).mul(weather.mul(.105).add(.115)).mul(state.max(0).mul(-.8).add(1));
       mat.positionNode=positionLocal.add(vec3(motion,motion.mul(.36),motion.mul(.52)));
     }
-    const prototype=i===3?skyline(T,w.biome):grow(T,w.biome,i,scene.userData.crownLight!==false);
+    if(i===2&&clusters){
+      mat.map=clusters;mat.alphaTest=.46;
+    }
+    const prototype=i===3?skyline(T,w.biome,branchCrown):grow(T,w.biome,i,scene.userData.crownLight!==false,branchCrown);
     const m=new T.InstancedMesh(prototype,mat,capacity([51,189,575,extent][i]));
     const coating=new T.InstancedBufferAttribute(new Float32Array(m.instanceMatrix.count),1);
     // upload() marks each changed range. DynamicDrawUsage would resend
@@ -845,7 +937,7 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
   return {step,damage,save,restore,bloom,nourish,scorch(x,y,z,r,force){damage(x,y,z,r,force,'fire');},
     get count(){return trees.length;},dispose(){
     if(w.canopyAt===canopyAt)delete w.canopyAt;
-    sprays?.dispose();shade.dispose();
+    sprays?.dispose();clusters?.dispose();shade.dispose();
     for(const m of batches){m.removeFromParent();m.geometry.dispose();m.material.dispose();m.dispose();}
   }};
 }

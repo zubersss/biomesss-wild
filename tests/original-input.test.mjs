@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {catalog,schools} from '../src/controls.js'
-import {castInput,pages,blades,SPELLS,rangeFor} from '../src/power-pad.js'
+import {catalog,schools,travelQuery} from '../src/controls.js'
+import {powerPad,castInput,pages,blades,SPELLS,rangeFor,choosePower} from '../src/power-pad.js'
 
-test('Only original powers, with ten bases, three blades and the nine hand-cast spells',()=>{
- const ids='whirl push fire fireball out rain gather lift crush hole fields ice storm orb mist bloom grow heal giant slow rewind space dash split slash light day localday localnight clear guard door loop shear sun bolt lance wave keep'.split(' ')
+test('Original powers plus selectable Wild Gravity and Wild Storm on the same arc',()=>{
+ const ids='whirl push fire fireball out rain gather wildgravity lift crush hole fields ice storm wildstorm orb mist bloom grow heal giant slow rewind space dash split slash light day localday localnight clear guard door loop shear sun bolt lance wave keep'.split(' ')
  assert.deepEqual([...catalog.keys()].sort(),ids.sort())
  assert.equal(schools.flatMap(s=>s.slice(4)).length,ids.length)
  assert.deepEqual(pages.map(page=>page.map(row=>row[1])),[
@@ -97,10 +97,11 @@ test('Wide radii and sword settings do not leak into a different choice. The min
  for(const id of ['whirl','rain','storm','bloom','ice','mist','slow']){
   assert.equal(rangeFor(id,0).radius,4)
   assert.equal(rangeFor(id,95).wideRadius,1500)
-  assert.equal(rangeFor(id,95).whole,false)
+  assert.equal(rangeFor(id,94.999).whole,false)
+  assert.equal(rangeFor(id,95).whole,true)
   assert.equal(rangeFor(id,100).whole,true)
  }
- for(const id of ['fire','space','gather','guard','keep','light']){
+ for(const id of ['fire','space','gather','guard','keep','light','wildgravity','wildstorm']){
   assert.deepEqual(rangeFor(id,100),{rangeKey:id,radius:50,wideRadius:0,swordReach:0,whole:false})
  }
  for(const [id,lo,hi] of [['dash',6,500],['split',4,1500],['slash',3,150]]){
@@ -108,5 +109,80 @@ test('Wide radii and sword settings do not leak into a different choice. The min
   assert.equal(rangeFor(id,100).swordReach,hi)
   assert.equal(rangeFor(id,100).whole,id==='split')
   assert.equal(rangeFor(id,100).wideRadius,0)
+ }
+})
+
+test('Re-tapping a dual icon toggles its version without hijacking the double tap on the cast pad',()=>{
+ for(const [base,wild,title] of [['gather','wildgravity','Wild Gravity'],['storm','wildstorm','Wild Storm']]){
+  assert.equal(catalog.get(wild).title,title)
+  assert(pages.flat().find(row=>row[1]===base).includes(wild))
+  assert.equal(choosePower(base,'whirl'),base)
+  assert.equal(choosePower(base,base),wild)
+  assert.equal(choosePower(base,wild),base)
+  const {pad,tick,casts,releases}=fixture(wild)
+  pad.begin();tick(120);pad.finish()
+  tick(80);pad.begin();tick(100);pad.move(1.35,0);pad.finish()
+  assert.deepEqual(casts,[[wild,wild],[wild,wild]])
+  assert.equal(releases[0].flick,false)
+  assert.deepEqual(releases[1].gesture,{id:wild,angle:Math.PI/2,early:true,send:true,strength:1})
+ }
+ for(const [,id] of pages.flat())if(!['storm','gather'].includes(id))assert.equal(choosePower(id,id),id)
+})
+
+test('Changing biome and starting a benchmark carry over the rendering options only',()=>{
+ const search='?place=prairie&bench=all&million=1&gl=1&aa=0&quality=high&ignore=x'
+ const params=q=>Object.fromEntries(new URLSearchParams(travelQuery(search,q)))
+ const options={quality:'high',million:'1',gl:'1',aa:'0'}
+ assert.deepEqual(params('place=snow'),{place:'snow',...options})
+ assert.deepEqual(params('bench=all&place=dunes&gl=0'),{bench:'all',place:'dunes',...options,gl:'0'})
+ assert.equal(travelQuery('?million=0','bench=all&million=1'),'bench=all&million=1')
+ assert.equal(travelQuery('','place=snow'),'place=snow')
+})
+
+test('Two page phone pad switches versions without losing range, arming whole-map casts or crowding flight',()=>{
+ function element(){
+  const children=[]
+  return {children,style:{setProperty(){}},dataset:{},classList:{toggle(){}},
+   setAttribute(){},append:b=>children.push(b),querySelector:()=>({}),firstChild:{},lastChild:{value:73.856,setAttribute(){}}}
+ }
+ const ids={},el=id=>ids[id]??=element()
+ const context={document:{createElement:element,getElementById:el},innerWidth:749,innerHeight:298,addEventListener(){}}
+ const previous={}
+ for(const key in context){previous[key]=globalThis[key];globalThis[key]=context[key]}
+ try{
+  for(const [width,height] of [[749,298],[823,384]]){
+   globalThis.innerWidth=width;globalThis.innerHeight=height
+   ids.dock=element()
+   const g={key:'whirl',radius:20,note(){}},select=id=>{g.key=id;pad.sync()}
+   const pad=powerPad(g,select,catalog)
+   pad.sync()
+   assert.equal(g.cutDepth,30)
+   const size=el('range').lastChild
+   size.value=94.999;size.oninput()
+   assert.equal(g.whole,false)
+   pad.pick(3);assert.equal(g.key,'gather')
+   pad.pick(3);assert.equal(el('cast').ariaLabel,'Cast Wild Gravity')
+   assert.equal(g.radius,20)
+   assert.equal(el('dock').children[3].dataset.variant,'II')
+   pad.next();assert.equal(g.key,'wildgravity')
+   pad.pick(0);assert.equal(g.key,'storm')
+   assert.equal(g.whole,false)
+   assert.equal(+size.value,94.999)
+   size.value=100;size.oninput()
+   assert.equal(g.whole,true)
+   pad.pick(0);assert.equal(el('cast').ariaLabel,'Cast Wild Storm')
+   assert.equal(g.whole,false)
+   pad.pick(0);assert.equal(g.whole,true)
+   const circles=[...el('dock').children,el('cast'),el('jump'),el('fly'),el('boost')].map(({style},i)=>{
+    const r=parseFloat(style.width)/2
+    return {x:parseFloat(style.right)+r,y:parseFloat(style.bottom)+r,r:i===0?r*1.16:r}
+   })
+   for(const [i,a] of circles.entries()){
+    assert(a.x>=a.r&&a.y>=a.r&&a.x+a.r<=width&&a.y+a.r<=height)
+    for(const b of circles.slice(i+1))assert(Math.hypot(a.x-b.x,a.y-b.y)>=a.r+b.r)
+   }
+  }
+ }finally{
+  for(const key in previous)if(previous[key]===undefined)delete globalThis[key];else globalThis[key]=previous[key]
  }
 })

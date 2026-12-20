@@ -43,7 +43,8 @@ function fail(e){
  }
 }
 async function start(){
- const renderer=new T.WebGPURenderer({canvas:$('world'),antialias:params.get('aa')==='1',forceWebGL:params.get('gl')==='1',powerPreference:'high-performance'})
+ const high=params.get('quality')==='high'
+ const renderer=new T.WebGPURenderer({canvas:$('world'),antialias:params.has('aa')?params.get('aa')==='1':high,forceWebGL:params.get('gl')==='1',powerPreference:'high-performance'})
  const packs=weatherPacks()
  await renderer.init()
  // The game resets counters in draw(). A separate display tick between
@@ -52,6 +53,7 @@ async function start(){
  renderer.toneMapping=T.ACESFilmicToneMapping
  renderer.toneMappingExposure=1.08
  const scene=new T.Scene(),camera=new T.PerspectiveCamera(58,1,.13,2100)
+ scene.userData.highQuality=high
  function fit(){
   renderer.setPixelRatio(Math.min(devicePixelRatio,1.5,Math.sqrt(2304000/(innerWidth*innerHeight))))
   renderer.setSize(innerWidth,innerHeight,false)
@@ -64,6 +66,8 @@ async function start(){
  world.strata=strata
  scene.userData.craft=params.get('craft')!=='0'
  scene.userData.treeCull=params.get('treecull')!=='0'
+ scene.userData.branchCrown=params.get('branchcrown')!=='0'
+ scene.userData.ridgeLight=params.get('ridgelight')!=='0'
  scene.userData.crownLight=params.get('crownlight')!=='0'
  scene.userData.grovelight=params.get('grovelight')!=='0'
  scene.userData.grainCull=params.get('graincull')==='1'
@@ -94,7 +98,7 @@ async function start(){
  const nature=createNature(T,scene,world,meadow)
  const g={nature,world,scene,camera,renderer,p,aim,grains,visuals,guardian,life,meadow,field,rocks,strata,light,hero,frame:0,radius:20,bench,preview,note,
   key:'gather',guard:0,weather:0,rain:0,wetness:afterRain?1:0,shake:0,period:0,time:0,slow:0,paused:false,
-  info:()=>[renderer.backend.isWebGPUBackend?'WebGPU':'WebGL2',grains.stats.capacity.toLocaleString()+' slots',g.fps+' fps',renderer.domElement.width+' × '+renderer.domElement.height].join('   ·   '),
+  info:()=>[(renderer.backend.isWebGPUBackend?'WebGPU':'WebGL2')+(high?' · High':''),grains.stats.capacity.toLocaleString()+' slots',g.fps+' fps',renderer.domElement.width+' × '+renderer.domElement.height].join('   ·   '),
   save(){
    if(bench||preview)return false
    try{localStorage.setItem(key,JSON.stringify({world:world.save(),plants:meadow.save(),nature:nature.save(),period:g.period,strata:strata.save(),rocks:rocks.save()}));return true}catch{return false}
@@ -136,7 +140,7 @@ async function start(){
   const forward=fwd*(p.flying?Math.cos(p.pitch):1)
   const drag=1-Math.exp(-dt*(p.flying?5:sliding?(.83+Math.hypot(side,fwd)*1.75):swim?5.6:13))
   p.vx+=((forward*s+side*c)*speed+drift.x-p.vx)*drag;p.vz+=((side*s-forward*c)*speed+drift.z-p.vz)*drag
-  if(p.flying)p.vy+=((g.up?(p.boost?84:34):Math.sin(p.pitch)*fwd*speed)-p.vy)*drag
+  if(p.flying)p.vy+=(((g.up||g.descend)?((+!!g.up)-(+!!g.descend))*(p.boost?84:34):Math.sin(p.pitch)*fwd*speed)-p.vy)*drag
   else if(swim)p.vy+=((pool-.68-p.y)*36-p.vy*8)*dt
   else p.vy-=(19.6-13*nature.lift(p))*dt
   p.x=clamp(p.x+dt*p.vx,1,world.size-1);p.z=clamp(p.z+dt*p.vz,1,world.depth-1)
@@ -166,8 +170,11 @@ async function start(){
   project()
   const sim=dt
   g.time+=sim;g.shake*=Math.exp(-dt*7)
-  hero.step(dt,g.time,p,g.casting,catalog.get(g.activeSpell||g.key).color,g.activeSpell||g.key,world,strata,field,g.weather)
+  const spell=g.activeSpell||g.key
+  const gesture=spell==='wildgravity'?'gather':spell==='wildstorm'?'storm':spell
+  hero.step(dt,g.time,p,g.casting,catalog.get(spell).color,gesture,world,strata,field,g.weather)
   g.updateMagic(sim)
+  const sceneTime=g.spaceTime.sceneryTime(g.time)
   g.wetness=biome==='snow'?0:rainFilm(g.wetness,g.rain,light.night,sim)
   g.sound.step()
   world.water.step(sim,field,grains.emit,meadow.scorch,g.shower)
@@ -180,12 +187,12 @@ async function start(){
   guardian.step(bossTime,g.time,p,g.guard>0,visuals.burst)
   if(p.health<=0){g.journey(512,512);g.guard=1.5;note('You fell · back in the meadow')}
   life.step(sim,g.time,p,field,g.period,g.rain)
-  light.step(dt,g.time,p,camera,g.period,g.weather,g.power,g.nature,prime,g.wetness,field)
+  light.step(dt,sceneTime,p,camera,g.period,g.weather,g.power,g.nature,prime,g.wetness,field)
   meadow.night(light.night)
-  meadow.step(sim,g.time,p,field,camera)
+  meadow.step(sim,sceneTime,p,field,camera)
   petals.step(sim,g.time,p,field)
   grains.step(sim,g.time,p,field,g.weather)
-  visuals.step(sim,g.time,p,field,g.casting?g.activeSpell||g.key:'')
+  visuals.step(sim,g.time,p,field,g.casting?gesture:'')
   renderer.info.reset()
   light.reflection?.capture(camera)
   renderer.render(scene,camera)

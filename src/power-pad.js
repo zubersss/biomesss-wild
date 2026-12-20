@@ -54,15 +54,19 @@ export const SPELLS = [
 
 export const spellByKey = new Map(SPELLS.map(spell => [spell.key, spell]));
 export const pages=[
- [['wind','whirl','push'],['fire','fire','fireball','out'],['water','rain'],['gravity','gather','lift','hole','crush','fields'],['ice','ice']],
- [['lightning','storm','orb'],['mist','mist'],['growth','bloom','grow','heal','giant'],['time','slow','rewind'],['space','space']]
+ [['wind','whirl','push'],['fire','fire','fireball','out'],['water','rain'],['gravity','gather','lift','hole','crush','fields','wildgravity'],['ice','ice']],
+ [['lightning','storm','orb','wildstorm'],['mist','mist'],['growth','bloom','grow','heal','giant'],['time','slow','rewind'],['space','space']]
 ]
 export const blades=[['iaido','dash'],['oneline','split'],['crescent','slash']]
+const variants={gather:'wildgravity',storm:'wildstorm'}
+export function choosePower(base,current){
+ return base===current&&variants[base]||base
+}
 const lights=['light','localday','localnight','clear']
 const double={fire:'out',gather:'fields',storm:'orb',bloom:'heal',light:'day'}
 const destructiveTap=id=>id==='gather'||id==='storm'
 const launch={whirl:'Tornado',fire:'Fireball',gather:'Throw',bloom:'Overgrowth'}
-const directional={whirl:'Stream',fire:'Fire stream',rain:'Surge',ice:'Ice wall',storm:'Bolt chain',mist:'Fog bank',bloom:'Wild growth'}
+const directional={wildgravity:'Throw',wildstorm:'Send storm',whirl:'Stream',fire:'Fire stream',rain:'Surge',ice:'Ice wall',storm:'Bolt chain',mist:'Fog bank',bloom:'Wild growth'}
 const icon=k=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+ICONS[k]+'</svg>'
 
 // The first crossing, not time spent dragging, distinguishes a sweep
@@ -118,28 +122,35 @@ export function rangeFor(id,step){
  const [lo,hi]=blade||[4,large?1500:50],max=large?95:100
  const reach=Math.round(lo*(hi/lo)**clamp(step/max,0,1))
  return {rangeKey:id,radius:clamp(reach,4,50),wideRadius:!blade&&reach>50?reach:0,
-  swordReach:blade?reach:0,whole:large&&step>max}
+  swordReach:blade?reach:0,whole:large&&step>=max}
 }
 function reachSlider(g){
  const el=id=>document.getElementById(id)
  const main=el('range'),depth=el('depth'),size=main.lastChild,cut=depth.lastChild
- const memory={regular:g.radius,wide:g.radius}
+ // Store the raw thumb position. Converting a rounded 1500 m back into
+ // a slider step could inadvertently arm a whole-map cast.
+ const initial=g.radius||20,memory={}
  function slot(){return limits[g.key]?g.key:wide.has(g.key)?'wide':'regular'}
  function resize(){
   const r=rangeFor(g.key,+size.value)
   Object.assign(g,r)
-  const reach=memory[slot()]=r.swordReach||r.wideRadius||r.radius
-  const text=main.firstChild.textContent=r.whole?'Whole map':reach+' m'
+  const reach=r.swordReach||r.wideRadius||r.radius
+  memory[slot()]=+size.value
+  const text=main.firstChild.textContent=r.whole?'Whole map':spellByKey.has(g.key)?Math.round(+size.value)+'%':reach+' m'
+  main.classList.toggle('whole',r.whole)
+  main.style.setProperty('--fill',size.value+'%')
   size.setAttribute('aria-valuetext',text)
  }
  function changeDepth(){
-  g.cutDepth=+cut.value;depth.firstChild.textContent=g.cutDepth+' m'
+  g.cutDepth=Math.round(100**(+cut.value/100))
+  depth.firstChild.textContent=g.cutDepth+' m'
+  cut.setAttribute('aria-valuetext',g.cutDepth+' m')
+  depth.style.setProperty('--fill',cut.value+'%')
  }
  function sync(){
   const k=slot(),large=k==='wide'||k==='split'
-  const [lo,hi,def]=limits[k]||[4,large?1500:50,20]
-  size.value=large&&g.rangeKey===g.key&&g.whole?100:
-   (large?95:100)*Math.log((memory[k]||def)/lo)/Math.log(hi/lo)
+  const [lo,hi,def]=limits[k]||[4,large?1500:50,initial]
+  size.value=memory[k]??(large?95:100)*Math.log(def/lo)/Math.log(hi/lo)
   depth.hidden=g.key!=='split'
   resize()
  }
@@ -154,9 +165,11 @@ function reachSlider(g){
 export function powerPad(g,select,catalog){
  const el=id=>document.getElementById(id)
  const dock=el('dock'),pad=el('cast'),knob=el('rune'),label=pad.querySelector('strong'),arrow=pad.querySelector('.tc-padarrow')
- const title=id=>catalog.get(id).title,input=castInput(g),range=reachSlider(g)
+ const title=id=>catalog.get(id).title,padName=id=>id==='gather'?'Gravity':title(id)
+ const input=castInput(g),range=reachSlider(g)
  let page=0,previous='whirl',blade='dash',drawn=false,radius=46
  let px=0,py=0,tm=0,over=null,bounds=null
+ let castX=0,castY=0,last=0,turnX=0,turnY=0,moved=false
  function button(name,fn){
   const b=document.createElement('button')
   b.className='tc-btn tc-'+name;b.onclick=()=>{if(!input.id&&!g.casting)fn()};dock.append(b)
@@ -165,7 +178,15 @@ export function powerPad(g,select,catalog){
  function pick(i){
   const row=(drawn?blades:pages[page])[i]
   if(!row)return
-  select(row[1]);g.note(catalog.get(row[1]).school[3])
+  const id=choosePower(row[1],g.key)
+  select(id)
+  const tip={
+   gather:'Gravity · Hold to gather. Tap the icon again for Wild Gravity.',
+   wildgravity:'Wild Gravity · Hold to pack. Flick to throw or release to drift.',
+   storm:'Storm · Double tap the pad for ball lightning. Tap the icon again for Wild Storm.',
+   wildstorm:'Wild Storm · Hold to charge. Flick to send or release to follow.'
+  }
+  g.note(tip[id]||catalog.get(id).school[3])
  }
  function next(){
   if(drawn)pick((blades.findIndex(row=>row[1]===g.key)+1)%blades.length)
@@ -208,7 +229,11 @@ export function powerPad(g,select,catalog){
    if(!row)return
    const selected=row.slice(1).includes(g.key)
    b.className='tc-btn tc-sel tc-'+(drawn?'sword':row[0])+(selected?' sel':'')
-   b.innerHTML=icon(row[0]);b.ariaLabel=title(row[1]);b.title=b.ariaLabel
+   const alt=variants[row[1]],wild=!!alt&&alt===g.key
+   b.dataset.variant=alt?(wild?'II':'I'):''
+   b.classList.toggle('tc-wild',wild)
+   b.innerHTML=icon(row[0]);b.ariaLabel=title(wild?alt:row[1])
+   b.title=alt&&selected?'Switch to '+title(wild?row[1]:alt):b.ariaLabel
    b.setAttribute('aria-keyshortcuts',String(i+1));b.setAttribute('aria-pressed',selected)
   })
   const light=lights.includes(g.key)
@@ -227,16 +252,23 @@ export function powerPad(g,select,catalog){
   const spell=spellByKey.get(g.key)
   const group=row||pages[bank]?.find(row=>row.slice(1).includes(g.key))
   const symbol=({fireball:'fireball',out:'out',hole:'hole',fields:'fields'})[g.key]||group?.[0]||'sun'
-  knob.innerHTML=spell?.icon||icon(symbol)
+  const mode=lights.indexOf(g.key)
+  knob.classList.toggle('tc-sky-mode',mode>0)
+  if(mode>0)knob.textContent=['Orb','Day','Night','Clear'][mode]
+  else knob.innerHTML=spell?.icon||icon(symbol)
   pad.className='tc-pad tc-'+(drawn?'sword':spell?'spell':group?.[0]||'sun')
-  label.textContent=title(g.key);pad.ariaLabel='Cast '+title(g.key)
-  pad.setAttribute('aria-keyshortcuts','R')
+  pad.classList.toggle('tc-wild',g.key==='wildgravity'||g.key==='wildstorm')
+  label.textContent=padName(g.key);pad.ariaLabel='Cast '+title(g.key)
+  pad.setAttribute('aria-keyshortcuts','E R')
   paint();range.sync()
  }
- function begin(){
+ function begin(e){
   if(!input.begin())return false
   px=py=0;over=null;tm=performance.now()
-  if(drawn)bounds=sword.getBoundingClientRect()
+  if(drawn){
+   bounds=sword.getBoundingClientRect()
+   turnX=turnY=0;last=tm;moved=false;castX=e?.clientX||0;castY=e?.clientY||0
+  }
   pad.classList.add('on')
   return true
  }
@@ -248,13 +280,14 @@ export function powerPad(g,select,catalog){
    const t=clamp((speed-150)/750,0,1),gain=.3+.7*t*t*(3-2*t)
    g.p.yaw+=dx*gain*.0054;g.p.pitch=clamp(g.p.pitch-dy*gain*.0045,-1.43,1.2)
    px=x;py=y;tm=now
+   if(e&&Math.hypot(x,y)>.32*radius)moved=true
    const b=bounds
    if(e&&Math.hypot(e.clientX-b.left-b.width/2,e.clientY-b.top-b.height/2)<b.width*.57)over??=now
    else{over=null;sword.classList.remove('cancel')}
    return
   }
   const gesture=input.move(x/radius,y/radius)
-  const k=Math.min(.6*radius/(Math.hypot(x,y)||1),.6/1.35)
+  const k=Math.min(radius/(Math.hypot(x,y)||1),1/1.35)
   knob.style.transform='translate('+x*k+'px,'+y*k+'px)'
   arrow.style.opacity=gesture?.send?1:0;arrow.style.transform='rotate('+(gesture?.angle||0)+'rad)'
  }
@@ -263,7 +296,7 @@ export function powerPad(g,select,catalog){
   else input.finish()
   over=null;sword.classList.remove('cancel')
   pad.classList.remove('on');knob.style.transform='';arrow.style.opacity=0
-  label.textContent=title(g.key);pad.style.removeProperty('--c')
+  label.textContent=padName(g.key);pad.style.removeProperty('--c')
  }
  function feedback(){
   const id=input.id,v=input.gesture
@@ -275,9 +308,22 @@ export function powerPad(g,select,catalog){
   if(id==='space')return vertical<=-Math.SQRT1_2?'Stretch':'Fold'
   return directional[id]||title(id)
  }
+ // Turn near the screen edge only after a deliberate drag. A stationary
+ // thumb at the far side of the pad must still hold a steady aim.
+ function edge(at,start,end){
+  const width=radius*32/46,left=Math.min(width,start),right=Math.max(end-width,start)
+  return clamp((at-right)/Math.max(1,end-right),0,1)
+   -clamp((left-at)/Math.max(1,left),0,1)
+ }
+ function aimBlade(){
+  const now=performance.now(),dt=clamp((now-last)*.001,0,.1);last=now
+  const x=moved?edge(castX+px,castX,innerWidth):0,y=moved?edge(castY+py,castY,innerHeight):0
+  g.p.yaw+=dt*(turnX*Math.PI/2+x*.698)
+  g.p.pitch=clamp(g.p.pitch-dt*(turnY*Math.PI/2+y*.698),-1.43,1.2)
+ }
  return {sync,begin,slide,clear,pick,next,changeLight,changeSword,nudge:range.nudge,
   arrows(x,y,strength){
-   if(drawn)return
+   if(drawn){turnX=x;turnY=y;return}
    const k=radius*(.32+1.03*strength)/(Math.hypot(x,y)||1)
    slide(x*k,y*k)
   },
@@ -287,7 +333,10 @@ export function powerPad(g,select,catalog){
    pad.style.setProperty('--c',ratio*360+'deg')
    const cancel=over!==null&&performance.now()-over>=300
    if(cancel)sword.classList.add('cancel')
-   const text=cancel?'Cancel':feedback()+' '+Math.round(100*ratio)+'%'
+   if(drawn&&!cancel)aimBlade()
+   const text=cancel?'Cancel':drawn?(g.whole?'Whole map':g.swordReach+' m'):
+    input.id==='light'?Math.round(g.radius*(1+11*ratio*ratio))+' m':
+    input.gesture?.send?feedback():Math.round(100*ratio)+'%'
    if(label.textContent!==text)label.textContent=text
   }}
 }
