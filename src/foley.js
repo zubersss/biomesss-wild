@@ -1,59 +1,204 @@
-// Impact, flower and air effects. One noise buffer and two looping
-// voices are shared for the lifetime of the page, with no remote assets.
-export function createFoley(g){
- let ac,buffer,master,wind,windTone,rumble,quiet=false,next=0,level=0
- function noise(high){
-  const s=ac.createBufferSource(),f=ac.createBiquadFilter(),gain=ac.createGain()
-  s.buffer=buffer;s.loop=true;f.type='lowpass';f.frequency.value=high;gain.gain.value=0
-  s.connect(f);f.connect(gain);gain.connect(master);s.start(0,Math.random())
-  return {s,f,gain:gain.gain}
+// Nonmusical field sounds. Two short mono noise buffers feed three gently
+// changing beds and a bounded set of one-shots, all local to this valley.
+const {hypot,min,max,sin,cos}=Math
+const clamp=n=>min(1,max(0,n))
+const ignore=()=>{}
+const surfaces={
+ // air cutoff, footfall cutoff, dry rustle, dry decay
+ prairie:[650,2300,.21,.22],jungle:[880,3050,.22,.28],
+ snow:[360,980,.24,.29],dunes:[485,1660,.18,.33]
+}
+
+export function createFoley(g,host=globalThis.window){
+ const doc=host?.document
+ const {world:w,p}=g,water=w.water,terrain=surfaces[w.biome]||surfaces.prairie
+ const drift={x:0,z:0},voices=[]
+ let ac,master,air,pressure,spray,noise,grit,quiet=false,closed=false
+ let stride=0,x=p.x,z=p.z,vy=p.vy,shore=0,bank=0,probe=0,seed=1941
+ // Don't perturb the randomness used by the simulation when audio is toggled.
+ function random(){seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296}
+ function silent(){return quiet||doc.hidden||g.paused||closed}
+ function ready(){return ac&&ac.state==='running'&&!silent()}
+ function channel(){
+  const filter=ac.createBiquadFilter(),gain=ac.createGain(),pan=ac.createStereoPanner?.()
+  filter.type='lowpass';filter.Q.value=-3
+  gain.gain.value=0
+  filter.connect(gain)
+  if(pan){gain.connect(pan);pan.connect(master)}else gain.connect(master)
+  return {filter,gain:gain.gain,pan:pan?.pan,end:0,source:null}
+ }
+ function loop(buffer,hz,rate){
+  const v=channel(),s=ac.createBufferSource()
+  s.buffer=buffer;s.loop=true;s.playbackRate.value=rate
+  v.filter.frequency.value=hz;s.connect(v.filter);s.start(0,random()*2)
+  return v
  }
  function open(){
-  if(!window.AudioContext||g.bench)return
-  if(ac){ac.resume().catch(()=>{});return}
-  ac=new AudioContext()
-  buffer=ac.createBuffer(1,ac.sampleRate*3,ac.sampleRate)
-  const data=buffer.getChannelData(0)
-  for(let i=0;i<data.length;i++)data[i]=Math.random()*2-1
-  master=ac.createGain();master.gain.value=.38;master.connect(ac.destination)
-  const air=noise(800);wind=air.gain;windTone=air.f.frequency
-  rumble=noise(135).gain
+  if(closed||quiet||doc.hidden)return
+  const Context=host.AudioContext||host.webkitAudioContext
+  if(!Context)return
+  try{
+   if(!ac){
+    ac=new Context()
+    master=ac.createGain();master.gain.value=g.paused?0:.42;master.connect(ac.destination)
+    noise=ac.createBuffer(1,66150,22050);grit=ac.createBuffer(1,66150,22050)
+    const a=noise.getChannelData(0),b=grit.getChannelData(0)
+    // Short irregular clusters suggest impacts on leaves, sand or water.
+    for(let i=0,envelope=0;i<a.length;i++){
+     a[i]=2*random()-1
+     envelope=random()<.002?.35+.65*random():envelope*.994
+     b[i]=(2*random()-1)*(.07+.93*envelope)
+    }
+    air=loop(noise,terrain[0],.88);pressure=loop(noise,175,.61);spray=loop(grit,3400,1.04)
+    for(let i=0;i<7;i++)voices.push(channel())
+   }
+   if(ac.state!=='running')ac.resume().catch(ignore)
+  }catch{dispose()}
  }
- function burst(power,cutoff=860){
-  if(!ac||quiet||ac.currentTime<next)return
-  const t=ac.currentTime;next=t+.095
-  const {s,f,gain}=noise(cutoff)
-  f.frequency.exponentialRampToValueAtTime(120,t+.51)
-  gain.setValueAtTime(0,t);gain.linearRampToValueAtTime(.68*power,t+.008)
-  gain.exponentialRampToValueAtTime(.0001,t+.6+power*.47)
-  s.stop(t+1.18)
+
+ // One slot per family, so a storm, a collapsing wall or a school of fish
+ // cannot monopolise the mixer. Reuse the pan/filter/gain chain after decay.
+ function hit(slot,x,y,z,level,hz,endHz,seconds,attack=.007,rough=false,delay=0){
+  if(!ready()||!Number.isFinite(x+y+z+level)||level<=0)return
+  const v=voices[slot],now=ac.currentTime
+  if(v.end>now)return
+  const dx=x-p.x,dz=z-p.z,d=hypot(dx,y-p.y,dz)
+  if(d>(slot===0?240:115))return
+  const blocked=d>9&&w.height(p.x+dx*.5,p.z+dz*.5)>(p.y+y)*.5+1.2
+  const range=slot===0?40:15
+  const gain=level*(blocked?.48:1)/hypot(1,d/range)
+  if(gain<.012)return
+  const start=now+delay+d/343,end=start+seconds,top=(blocked?.32:1)/(1+d*.008)
+  const s=ac.createBufferSource()
+  s.buffer=rough?grit:noise;s.connect(v.filter)
+  v.filter.frequency.setValueAtTime(max(80,hz*top),start)
+  v.filter.frequency.exponentialRampToValueAtTime(max(65,endHz*top),end)
+  v.pan?.setValueAtTime(.86*(dx*cos(p.yaw)+dz*sin(p.yaw))/(d+1),start)
+  v.gain.setValueAtTime(0,start)
+  v.gain.linearRampToValueAtTime(gain,start+attack)
+  v.gain.exponentialRampToValueAtTime(gain*.24,start+seconds*.55)
+  v.gain.exponentialRampToValueAtTime(.0001,end)
+  v.end=end;v.source=s
+  s.onended=()=>{s.disconnect();if(v.source===s)v.source=null}
+  s.start(start,random()*(3-seconds),seconds)
  }
- // Colours in a flower bank share one note. The meadow rate-limits
- // attacks, so an individual blade can never trigger its own voice.
- function chime(i){
-  if(!ac||quiet||g.paused)return
-  const t=ac.currentTime,note=[293.66,329.63,440,493.88,587.33,659.26][i]
-  const osc=ac.createOscillator(),env=ac.createGain()
-  osc.frequency.value=note
-  env.gain.setValueAtTime(0,t);env.gain.linearRampToValueAtTime(.09,t+.04)
-  env.gain.exponentialRampToValueAtTime(.0001,t+1.43)
-  osc.connect(env);env.connect(master);osc.start(t);osc.stop(t+1.48)
+ function thunder(x,y,z){hit(0,x,y,z,1.1,360,78,1.95,.066,false,.049)}
+ function splash(x,z,strength,radius=1){
+  if(!ready())return
+  const n=clamp(.76*strength+.024*radius)
+  if(n<.12&&hypot(x-p.x,z-p.z)>8)return
+  hit(1,x,water.level(x,z),z,.14+.57*n,4500,680,.2+.43*n,.015,true)
+ }
+ function debris(x,y,z,power){
+  if(power>.12)hit(2,x,y,z,.16+.53*clamp(power),terrain[1],490,.41,.007,true,.041)
+ }
+ function chime(){hit(3,p.x,p.y,p.z,.21,1800,4400,.34,.076,true)}
+ function impact(type,from,to,r=3){
+  if(!ready())return
+  const {x,y,z}=to,u=.4+.6*clamp(r/11)
+  switch(type){
+   case 'explosion':hit(4,x,y,z,u,1380,95,.64);break
+   case 'fault':hit(4,x,y,z,u,780,125,.27);break
+   case 'splash':splash(x,z,u,r);break
+   case 'ice':hit(5,x,y,z,.58*u,6400,1200,.47,.004,true);break
+   case 'bolt':hit(5,x,y,z,.49,4900,780,.19,.003,true);break
+   case 'mist':hit(5,x,y,z,.19*u,2200,5200,1.18,.19);break
+   case 'heal':hit(3,x,y,z,.33,3200,960,.63,.082,true);break
+   case 'guard':hit(5,x,y,z,.39,1840,360,.28);break
+   case 'rift':hit(5,x,y,z,.33,340,1450,.52,.22);break
+   case 'sun':hit(5,x,y,z,.49*u,450,1800,.74,.39);break
+   case 'lance':if(r>=1)hit(5,from.x,from.y,from.z,.27,2600,700,.17);break
+   case 'shear':hit(5,from.x,from.y,from.z,.34,2900,490,.29,.048);break
+   case 'fireball':case 'wave':hit(5,from.x,from.y,from.z,.44*u,1400,310,.41,.075);break
+  }
+ }
+
+ // Probe the shoreline only a few times per second. A moving current sounds
+ // brighter, a frozen reach goes quiet, and the near bank follows the camera.
+ function listen(t){
+  let best=0,bx=0,bz=0
+  for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++){
+   const a=p.x+i*7,b=p.z+j*7
+   if(!water.liquid(a,b))continue
+   const distance=hypot(a-p.x,water.level(a,b)-p.y,b-p.z)
+   if(distance>16)continue
+   water.current(a,b,drift)
+   const amount=(.42+.58*clamp(.25*hypot(drift.x,drift.z)))*(1-distance/16)
+   if(amount>best){best=amount;bx=a-p.x;bz=b-p.z}
+  }
+  shore=best;bank=.75*(bx*cos(p.yaw)+bz*sin(p.yaw))/(1+hypot(bx,bz))
+  if(water.fire.size&&random()<.72){
+   let d=15,a,b
+   for(const k of water.fire.keys()){
+    const u=2*(k%w.cols),v=2*Math.floor(k/w.cols),dist=hypot(u-p.x,v-p.z)
+    if(dist<d){d=dist;a=u;b=v}
+   }
+   if(d<15)hit(3,a,w.height(a,b),b,.19+random()*.2,4800,850,.11+.22*random(),.004,true)
+  }
+  probe=t+.28
+ }
+ function footfall(){
+  const delta=hypot(p.x-x,p.z-z),landing=vy< -3&&p.vy===0
+  x=p.x;z=p.z;vy=p.vy
+  if(p.flying||p.swimming||vy!==0||delta>3){stride=0;return}
+  if(!delta&&!landing)return
+  // Follow the traveller's two contacts per stride, with a much longer
+  // glide on ice. Keep a fast step's tail clear of the next foot.
+  const speed=hypot(p.vx,p.vz),length=min(3.48,1.15+.285*speed)
+  const ice=water.frozen(x,z)&&Math.abs(water.level(x,z)-p.y)<.15
+  stride+=delta*2*(ice?.33:1)/length
+  if(!landing&&stride<1)return
+  stride=landing?0:stride%1
+  if(water.liquid(x,z)&&water.level(x,z)>p.y)return // world.ripple handles wading
+  const level=terrain[2]*(landing?1.9:.54+.46*clamp(speed/8))
+  const decay=min(terrain[3],.36*length/max(1,speed))
+  hit(6,x,p.y,z,level,(ice?5100:terrain[1])*(.86+.28*random()),ice?1500:460,decay,.009,true)
  }
  function step(){
-  if(!ac||g.frame%4)return
+  if(!ready())return
+  footfall()
+  if(g.frame%4)return
   const t=ac.currentTime,f=g.field
-  const force=f.mode==='whirl'||f.mode==='gather'||f.mode==='push'?f.strength:0
-  const movement=Math.min(1,Math.hypot(g.p.vx,g.p.vy,g.p.vz)*.024)
-  wind.setTargetAtTime(.073+.019*Math.sin(g.time*.49)+.36*force+.185*movement,t,.17)
-  windTone.setTargetAtTime(540+force*580+g.weather*1000+movement*220,t,.16)
-  rumble.setTargetAtTime(.36*force+.35*g.weather,t,.21)
-  if(g.shake>level+.022)burst(.55+g.shake*2)
-  level=g.shake
+  if(t>=probe)listen(t)
+  const dx=f.x-p.x,dz=f.z-p.z,d=hypot(dx,f.y-p.y,dz)
+  const force=(f.mode==='whirl'||f.mode==='gather'||f.mode==='push'||f.mode==='throw'||f.mode==='crush'||f.mode==='lift')?
+   clamp(f.strength)/hypot(1,d/max(16,f.radius)):0
+  const movement=clamp(hypot(p.vx,p.vy,p.vz)*.024)
+  const weather=f.mode==='rain'?clamp(f.strength)/hypot(1,d/max(16,f.radius)):g.weather*.33
+  const swell=sin(g.time*.57)+.5*sin(g.time*1.34)
+  air.gain.setTargetAtTime(.074+.016*swell+.24*force+.185*movement,t,.17)
+  air.filter.frequency.setTargetAtTime(terrain[0]+swell*68+force*590+weather*660+movement*420,t,.16)
+  pressure.gain.setTargetAtTime(.41*force+.26*weather,t,.17)
+  pressure.filter.frequency.setTargetAtTime(f.mode==='gather'?138:240+42*sin(g.time*4),t,.15)
+  pressure.pan?.setTargetAtTime(.81*force*(dx*cos(p.yaw)+dz*sin(p.yaw))/(d+1),t,.12)
+  spray.gain.setTargetAtTime(.29*weather+shore*(.22+.044*swell),t,.31)
+  spray.filter.frequency.setTargetAtTime(1970+weather*2580+shore*940,t,.24)
+  spray.pan?.setTargetAtTime(bank*(1-weather),t,.22)
  }
  function mute(){quiet=!quiet;volume();return quiet}
- function volume(){if(ac)master.gain.setTargetAtTime(quiet||document.hidden||g.paused?0:.38,ac.currentTime,.045)}
- addEventListener('visibilitychange',volume)
- addEventListener('pointerdown',open,{once:true})
- addEventListener('keydown',open,{once:true})
- return {step,burst,chime,mute,volume}
+ function volume(){
+  if(!ac||closed)return
+  const t=ac.currentTime
+  master.gain.setTargetAtTime(silent()?0:.42,t,.021)
+  if(silent())for(const v of voices){
+   if(v.source&&v.end>t){
+    v.source.stop(t+.04);v.filter.frequency.cancelScheduledValues(t);v.pan?.cancelScheduledValues(t)
+    v.gain.cancelScheduledValues(t);v.gain.setTargetAtTime(0,t,.008);v.end=t+.04
+   }
+  }
+ }
+ function dispose(){
+  if(closed)return
+  closed=true
+  g.visuals?.onBurst?.(null)
+  doc?.removeEventListener('visibilitychange',volume)
+  host?.removeEventListener('pointerdown',open);host?.removeEventListener('keydown',open)
+  if(ac&&ac.state!=='closed')ac.close().catch(ignore)
+ }
+ if(!g.bench&&doc){
+  g.visuals?.onBurst?.(impact)
+  doc.addEventListener('visibilitychange',volume)
+  host.addEventListener('pointerdown',open);host.addEventListener('keydown',open)
+ }
+ return {step,impact,splash,thunder,debris,chime,mute,volume,dispose}
 }

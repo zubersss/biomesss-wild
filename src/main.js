@@ -25,7 +25,9 @@ const biome=['prairie','jungle','dunes','snow'].includes(params.get('place'))?pa
 const clamp=(v,a,b)=>Math.min(b,Math.max(a,v))
 const bench=params.get('bench')==='all',key='nightfall.1.'+biome
 const garden=!bench&&biome==='prairie'&&params.get('garden')==='1'
-const shore=!bench&&params.get('shore')==='1',preview=garden||shore||params.has('demo')
+const shore=!bench&&params.get('shore')==='1'
+const breach=!bench&&!shore&&!garden&&biome==='prairie'&&params.get('breach')==='1'
+const preview=garden||shore||breach||params.has('demo')
 const heroData=()=>({x:512,y:0,z:512,vx:0,vy:0,vz:0,yaw:.035,pitch:-.11,flying:false,swimming:false,nextSplash:0,health:100})
 const note=t=>{clearTimeout(note.timer);$('notice').textContent=t;note.timer=setTimeout(()=>{$('notice').textContent=''},3400)}
 function fail(e){
@@ -39,6 +41,9 @@ async function start(){
  const renderer=new T.WebGPURenderer({canvas:$('world'),antialias:params.get('aa')==='1',forceWebGL:params.get('gl')==='1',powerPreference:'high-performance'})
  const packs=weatherPacks()
  await renderer.init()
+ // The game resets counters in draw(). A separate display tick between
+ // two paced frames must not erase the last submitted frame's stats.
+ renderer.info.autoReset=false
  renderer.toneMapping=T.ACESFilmicToneMapping
  renderer.toneMappingExposure=1.08
  const scene=new T.Scene(),camera=new T.PerspectiveCamera(58,1,.13,2100)
@@ -51,12 +56,17 @@ async function start(){
  const world=new World(biome),p=heroData(),aim=new T.Vector3(),dir=new T.Vector3()
  const strata=createStrata(T,scene,world),rocks=createFracture(T,scene,world),dust=createDust(T,scene,world)
  world.strata=strata
+ scene.userData.craft=params.get('craft')!=='0'
  world.attach(T,scene)
  const phone=matchMedia('(pointer: coarse)').matches
  const light=createLight(scene,world,renderer,params.get('shadow')!=='0',await packs,{
   phone,mirror:params.get('mirror')!=='0',atmosphere:params.get('air')!=='0',
   cloudshade:params.get('cloudshade')!=='0',leaflight:params.get('leaflight')!=='0'
  })
+ // Reserve the practice keep's footprint when planting the village.
+ // The same clearing field already protects the permanent buildings.
+ const practiceHouse=breach&&world.structures.buildings[2]
+ if(practiceHouse)world.raise(practiceHouse.x,practiceHouse.z+11)
  const meadow=createMeadow(T,scene,world)
  const life=createLife(T,scene,world),petals=createPetals(T,scene,world)
  const hero=createHero(T,scene),guardian=createGuardian(T,scene,world)
@@ -65,6 +75,7 @@ async function start(){
  const visuals=createVisuals(T,scene)
  world.petals=petals.emit
  world.treeParticles=grains.emit
+ world.debrisParticles=grains.emit
  const field={mode:'idle',x:0,y:0,z:0,dx:0,dy:0,dz:-1,radius:20,strength:0}
  const nature=createNature(T,scene,world,meadow)
  const g={nature,world,scene,camera,renderer,p,aim,grains,visuals,guardian,life,meadow,field,rocks,strata,light,frame:0,radius:20,bench,preview,note,
@@ -82,7 +93,7 @@ async function start(){
     flying:!home,pitch:home?-.11:x===552?-.18:-.16,yaw:x===552?.52:.035})
   },
   jump(){if(!p.flying&&p.y<Math.max(world.water.level(p.x,p.z),strata.floor(p.x,p.z,p.y))+.14)p.vy=7.6+6.8*nature.lift(p)}}
- g.sound=createFoley(g);world.chime=g.sound.chime
+ g.sound=createFoley(g);world.chime=g.sound.chime;world.foley=g.sound
  magic(g)
  if(!bench&&!preview){
   try{const saved=JSON.parse(localStorage.getItem(key));if(saved?.world&&world.restore(saved.world)){meadow.restore(saved.plants);nature.restore(saved.nature);strata.restore(saved.world.cols?saved.strata:saved.strata?.map(([k,h])=>[expandPairs([k,0],513,COLS)[0],h]));rocks.restore(saved.rocks);g.period=clamp(saved.period|0,0,2)}}catch{note('Could not read saved valley')}
@@ -94,6 +105,7 @@ async function start(){
  if(garden)Object.assign(p,{x:562,z:512,y:1.32,yaw:.004,pitch:-.095,flying:true})
  if(+params.get('alt')>0){p.y+=clamp(+params.get('alt'),1,500);p.flying=true;p.pitch=-.86}
  const input=controls(g)
+ let reveal=0
  const drift={x:0,z:0}
  const move=(dt)=>{
   const n=Math.max(1,Math.hypot(g.side,g.forward)),fwd=g.forward/n,side=g.side/n
@@ -126,7 +138,7 @@ async function start(){
  }
  const project=createProjection(g,dir,hero)
  const boss=document.createElement('div');boss.id='boss';$('hud').appendChild(boss)
- function draw(dt){
+ function draw(dt,prime=false){
   input()
   move(dt*.5);move(dt*.5);project()
   const sim=dt*(g.slow>0?.24:1)
@@ -141,7 +153,7 @@ async function start(){
   if(p.health<=0){g.journey(512,512);g.guard=1.5;note('You fell · back in the meadow')}
   life.step(sim,g.time,p,field,g.period)
   hero.step(dt,g.time,p,g.casting,catalog.get(g.key).color,g.activeSpell||g.key,world,strata,field,g.weather)
-  light.step(dt,g.time,p,camera,g.period,g.weather,g.power,g.nature)
+  light.step(dt,g.time,p,camera,g.period,g.weather,g.power,g.nature,prime)
   meadow.night(light.night)
   meadow.step(sim,g.time,p,field,camera)
   petals.step(sim,g.time,p,field)
@@ -151,6 +163,7 @@ async function start(){
   light.reflection?.capture(camera)
   renderer.render(scene,camera)
   g.frame++
+  if(reveal&&g.time>=reveal){reveal=0;$('hud').hidden=false;note('Try Gather on the fallen blocks · Practice only')}
   if(g.frame%5===1){
    const alt=Math.round(p.y-world.height(p.x,p.z))
    $('height').textContent=alt+' m'+(params.has('fps')?' · '+(g.fps||'–')+' fps':'')
@@ -177,10 +190,11 @@ async function start(){
   rocks.blast(p.x,p.y,p.z-5,6,.6)
   world.dust(p.x,p.y+1,p.z-5,.32)
   visuals.burst('splash',p,p,1,'#ffffff')
+  petals.emit(p.x,p.y+1.5,p.z-4,0xeabab0,1)
   g.casting=true
-  draw(1/30)
+  draw(1/30,true)
   await renderer.backend.device?.queue.onSubmittedWorkDone()
-  grains.clear();rocks.restore(keep);dust(10,camera,field)
+  grains.clear();petals.clear();rocks.restore(keep);dust(10,camera,field)
   visuals.step(10,0,p,{...field,mode:'idle'})
   g.casting=false
  }
@@ -194,9 +208,24 @@ async function start(){
   place('bridge',566,494,20);place('bridge',538,494,20)
   place('vent',558,501,14)
  }
+ if(practiceHouse){
+  g.journey(practiceHouse.x-14.5,practiceHouse.z+5.5)
+  Object.assign(p,{y:practiceHouse.y+6.1,yaw:Math.PI/2,pitch:-.16})
+  const action=document.createElement('button')
+  action.id='sever-keep'
+  action.innerHTML='<svg aria-hidden="true" viewBox="0 0 32 32"><path d="M8 17V9L6 7V3h4v3h4V3h4v3h4V3h4v4l-2 2v2M24 17v7l2 4H6l2-4v-1M3 23l26-12"/></svg>Sever the keep'
+  document.body.appendChild(action)
+  action.onclick=()=>{
+   const keep=world.structures.summon,reach=g.radius
+   action.remove();g.cancel()
+   g.aim.set(keep.x,keep.y+2.05,keep.z)
+   g.radius=8;g.cast('shear');g.release();g.radius=reach
+   reveal=g.time+3.6
+  }
+ }
  draw(1/30);window.wild=g
- $('load').hidden=true;$('hud').hidden=bench
- if(!bench)note(garden?'Moon garden · Try a gust across the water · Practice only':
+ $('load').hidden=true;$('hud').hidden=bench||breach
+ if(!bench&&!breach)note(garden?'Moon garden · Try a gust across the water · Practice only':
   shore?'Hold Gather, then swipe up to throw across the water · Practice only':'Drag to look · Open Spells to choose a power')
  addEventListener('pagehide',()=>{g.cancel();g.save()})
  addEventListener('visibilitychange',()=>{if(document.hidden&&!bench){g.cancel();g.save()}})

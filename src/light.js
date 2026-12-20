@@ -9,6 +9,7 @@ import * as T from 'three/webgpu'
 import {attribute,Fn,vec3,vec2,uniform,positionWorld,cameraPosition,normalize,mix,smoothstep,texture,dot,reflect,clamp,float,texture3D,If,Loop,Break} from 'three/tsl'
 import {createTerrain} from './terrain.js'
 import {createRipples} from './ripples.js'
+import {waterColumn} from './water-column.js'
 function noise(){
  const n=512, a=new Uint8Array(n*n*4)
  let seed=157
@@ -52,7 +53,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  const atmosphereLight=atmosphere?skylight():null
  const flash=uniform(0),strike=new T.Vector3()
  const altitude=uniform(0)
- w.flash=(x,y,z)=>{strike.set(x,y,z);flash.value=1}
+ w.flash=(x,y,z)=>{strike.set(x,y,z);flash.value=1;w.foley?.thunder(x,y,z)}
  const lamp=uniform(new T.Vector3()),watts=uniform(0)
  scene.fog=new T.FogExp2(0xffecd0,.0025)
  const skyShader=(dir,steps=14)=>{
@@ -71,8 +72,10 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  const sky=new T.Mesh(new T.SphereGeometry(1620,36,18),skyMat);sky.renderOrder=10;scene.add(sky)
  sky.userData.noMirror=true
  // Trace reflected rays against the editable height field at increasing distances.
- const ripples=createRipples(w)
- w.ripple=ripples.impact
+ const ripples=createRipples(w),column=waterColumn(T,uniform,w.biome)
+ w.ripple=(x,z,strength,radius)=>{
+  if(ripples.impact(x,z,strength,radius))w.foley?.splash(x,z,strength,radius)
+ }
  const waterMat=new T.MeshBasicNodeMaterial()
  waterMat.colorNode=Fn(()=>{
   const pos=positionWorld.toVar(),dir=normalize(pos.sub(cameraPosition))
@@ -107,9 +110,9 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
   const shift=sunDir.xz.div(sunDir.y.max(.28)).mul(depth.min(3.5)).mul(.48)
   const focus=fft(travel.add(shift).div(11)).w
   const bright=focus.mul(focus.mul(1.15).add(1.85)).clamp(.28,2.85)
-  const bed=mix(vec3(.32,.284,.172),vec3(.055,.158,.121),smoothstep(0,1.55,depth))
+  const bed=mix(column.near,column.mid,smoothstep(.15,1,depth))
   const shallows=bed.mul(mix(1,bright,fade.mul(.55).mul(beam).mul(day)))
-  const deep=mix(shallows,vec3(.016,.063,.076),smoothstep(1,5,depth))
+  const deep=mix(shallows,column.deep,smoothstep(1,4,depth))
   const alignment=dot(ray,sunDir).clamp(0,1)
   const glint=atmosphereLight?atmosphereLight.glint(alignment,fog):alignment.pow(164).mul(1.8)
   const sparkle=glint.mul(disk).mul(beam)
@@ -131,7 +134,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  const mask=smoothstep(.32,.68,attribute('frost','float').add(chip.b.sub(.5).mul(.28)))
  const film=attribute('film','float')
  flood.opacityNode=smoothstep(.004,.14,film).mul(.73).add(smoothstep(.08,.34,film).mul(.27))
- const pool=mix(vec3(.067,.134,.122).mul(day.add(.06)).mul(diffuse),waterMat.colorNode,smoothstep(.03,.81,film).mul(.4).add(.29))
+ const pool=mix(column.near.mul(day.add(.06)).mul(diffuse),waterMat.colorNode,smoothstep(.03,.81,film).mul(.4).add(.29))
  // Flow maps use two phase-shifted samples. Each one reaches zero weight
  // before wrapping, so a winding channel never stretches its foam forever.
  const current=attribute('currentXZ','vec2')
@@ -155,7 +158,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  let key=0,fill=0
  let initial=true,elevation=.46
  const shadowX=new T.Vector3(),shadowY=new T.Vector3()
- return {orb,reflection,get night(){return night.value},step(dt,time,p,camera,period,weather,power,nature){
+ return {orb,reflection,get night(){return night.value},step(dt,time,p,camera,period,weather,power,nature,prime=false){
   ripples.step(dt)
   const state=states[period],u=initial?1:1-Math.exp(-2.2*dt)
   if(atmosphereLight)atmosphereLight.phase.value+=(period-atmosphereLight.phase.value)*u
@@ -177,6 +180,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
   // White balance relative to the observer, retaining the warm beam
   // and the measured cooler sky. The ground returns a soft earth bounce.
   sun.color.setRGB(1,e[1]/e[0],e[2]/e[0]).lerp(moon,n)
+  column.update(v.y,fog.value,sun.color,n)
   ambient.color.setRGB(.36+.64*e[3]/e[5],.36+.64*e[4]/e[5],1).lerp(starlight,n).lerp(overcast,fog.value*.58)
   ambient.groundColor.setRGB(.31-.18*n,.267-.113*n,.185+.035*n)
   ambient.intensity=(fill+.16*n)*diffuse.value+key*scattered*v.y
@@ -198,6 +202,6 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
    (w.biome==='jungle'?.0018:w.biome==='snow'?.001:0)*(1-.7*altitude.value)
   orb.position.copy(power);orb.intensity=power.intensity;orb.distance=power.distance;lamp.value.copy(orb.position);watts.value=orb.intensity
   lightsAtNight.step(time,p,camera,night.value,weather,nature,flash.value,strike)
-  land(p,time);updateWater()
+  land(p,time);updateWater(prime)
  }}
 }

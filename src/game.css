@@ -4,6 +4,9 @@
 body,#world,#hud,#load,#sheet,#journal{position:fixed;inset:0;margin:0;overflow:hidden}
 [hidden]{display:none!important}
 #world{width:100%;height:100%}
+#sever-keep{position:fixed;left:50%;transform:translateX(-50%);bottom:max(5%,calc(env(safe-area-inset-bottom) + 12px));grid-template-columns:auto auto;gap:9px;align-items:center;white-space:nowrap;min-height:52px;padding:0 24px 0 17px;background:#102624ed;border-color:#f5d194;color:#fff5d8;box-shadow:0 5px 20px #0b150f50;font:600 16px system-ui,sans-serif}
+#sever-keep svg{width:25px;fill:none;stroke:var(--gold);stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+#sever-keep:active{background:#385140}
 button{display:grid;place-content:center;color:inherit;background:var(--ink);border:1px solid #fff7d766;border-radius:40px;min-height:42px;min-width:42px;cursor:pointer;font:inherit;padding:0}
 button:active,.active{background:#fff3ce;color:#15322c}
 button svg{display:block;height:27px;width:27px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;margin:auto}

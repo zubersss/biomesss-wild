@@ -201,36 +201,70 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
   // A second consumer (the airborne grain solver) runs after land has
   // cleared the dirty set. Retain exact spans for this revision only.
   const edits=world.terrainRows={low:new Uint16Array(rows),high:new Uint16Array(rows)}
+  // Adjacent craters can leave most of the rectangle between them
+  // untouched. Keep one bit per changed cell, padded for the longest
+  // ray and the neighbouring word on either side of a 32-cell span.
+  const pitch=Math.ceil(N/32)+2,changed=new Uint32Array((rows+2*radius)*pitch)
+  function affected(k,halo){
+    if(halo===1)return changed[k]|changed[k-pitch]|changed[k+pitch]|
+      changed[k]<<1|changed[k]>>>1|changed[k-1]>>>31|changed[k+1]<<31
+    let bits=changed[k]
+    for(let d=1;d<=radius;d*=2){
+      const dz=d*pitch,up=k-dz,down=k+dz
+      // All eight probe directions, including diagonals that start
+      // across a word boundary. This also covers the normal stencil.
+      const row=changed[k]|changed[up]|changed[down]
+      bits|=row|row<<d|row>>>d|
+        (changed[k-1]|changed[up-1]|changed[down-1])>>>(32-d)|
+        (changed[k+1]|changed[up+1]|changed[down+1])<<(32-d)
+      // The two directional ridge rays read (-d,-2d) and (d,-3d).
+      if(2*d<=radius)bits|=changed[k-2*dz]<<d|changed[k-2*dz-1]>>>(32-d)
+      if(3*d<=radius)bits|=changed[k-3*dz]>>>d|changed[k-3*dz+1]<<(32-d)
+    }
+    return bits
+  }
   let ox=-1,oz=-1,version=-1,rebuild=-1
-  function encode(x,z){
+  function encode(x,z,init){
     const i=z*N+x,k=4*((z-oz)*stride+x-ox),height=Math.min(65535,Math.max(0,Math.round((h[i]+64)*128)))
     packed[k]=height>>>8;packed[k+1]=height&255
-    packed[k+2]=Math.round(grassTint(x*2,z*2)*255);packed[k+3]=255
+    if(init){packed[k+2]=Math.round(grassTint(x*2,z*2)*255);packed[k+3]=255}
   }
   function eachSample(tile,halo,visit){
     const {x,z,coarse,patch}=tile
     if(!patch){
       const count=coarse?ids.length:S*S
       for(let b=0;b<count;b++)visit(b,coarse?ids[b]:b)
-      return
+      return true
     }
     const left=Math.max(0,patch.left-x-halo),right=Math.min(L,patch.right-x+halo)
     const top=Math.max(0,patch.top-z-halo),bottom=Math.min(L,patch.bottom-z+halo)
-    for(let j=top;j<=bottom;j++)for(let i=left;i<=right;i++){
-      const id=j*S+i,b=coarse?remap[id]:id
-      if(!coarse||ids[b]===id)visit(b,id)
+    let touched=false
+    for(let j=top;j<=bottom;j++){
+      const start=(z+j+radius)*pitch+1+(x>>5)
+      for(let q=left>>5;q<=right>>5;q++){
+        let bits=affected(start+q,halo)
+        // The third word contains just our shared right-hand edge.
+        if(q===2)bits&=1
+        for(;bits;bits&=bits-1){
+          const id=j*S+32*q+31-Math.clz32(bits&-bits),b=coarse?remap[id]:id
+          if(!coarse||ids[b]===id){visit(b,id);touched=true}
+        }
+      }
     }
+    return touched
   }
   function fill(tile){
     const {g,x,z}=tile,{position,normal,earth}=g.attributes
-    eachSample(tile,1,(b,id)=>{
+    const touched=eachSample(tile,1,(b,id)=>{
       const u=x+id%S,v=z+Math.floor(id/S),k=v*N+u
       const dx=(h[k+(u<N-1?1:0)]-h[k-(u>0?1:0)]) * (u===0||u===N-1 ? .5 : .25)
       const dz=(h[k+(v<rows-1?N:0)]-h[k-(v>0?N:0)]) * (v===0||v===rows-1 ? .5 : .25)
       const inv=1/Math.sqrt(dx*dx+dz*dz+1)
       position.setXYZ(b,u*2,h[k],v*2);normal.setXYZ(b,-dx*inv,inv,-dz*inv)
-      earth.setXYZ(b,grassTint(u*2,v*2),Math.sqrt(dx*dx+dz*dz),sat(Math.abs(h[k]-world.base[k])*.91))
+      earth.setXYZ(b,tile.patch?earth.getX(b):grassTint(u*2,v*2),Math.sqrt(dx*dx+dz*dz),sat(Math.abs(h[k]-world.base[k])*.91))
     })
+    tile.dirty=false
+    if(!touched)return
     // Recalculate exact bounds even when the edit removes an old summit.
     let lo=Infinity,hi=-Infinity
     const xyz=position.array
@@ -238,18 +272,18 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
     position.needsUpdate=normal.needsUpdate=earth.needsUpdate=true
     g.boundingSphere.center.set(2*x+64,(lo+hi)*.5,2*z+64)
     g.boundingSphere.radius=Math.sqrt(8192+(hi-lo)**2*.25)
-    tile.dirty=false
   }
   function relight(tile){
     const {g,x,z}=tile,{horizon,normal,ridges}=g.attributes
     const data=horizon.array,normals=normal.array
-    eachSample(tile,radius,(b,id)=>{
+    const touched=eachSample(tile,radius,(b,id)=>{
       const inv=-1/normals[b*3+1]
       const u=x+id%S,v=z+Math.floor(id/S)
       probe(world,N,rows,u,v,normals[b*3]*inv,normals[b*3+2]*inv,data,4*b)
       ridges.setXY(b,ridgeSlope(h,N,rows,u,v,-1,-2),ridgeSlope(h,N,rows,u,v,1,-3))
     })
-    ridges.needsUpdate=horizon.needsUpdate=true;tile.patch=null
+    if(touched)ridges.needsUpdate=horizon.needsUpdate=true
+    tile.patch=null
   }
   function acquire(coarse){
     if(pool[coarse].length)return pool[coarse].pop()
@@ -275,20 +309,22 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
     const reset=world.rebuild!==rebuild
     if(x!==ox||z!==oz||reset){
       ox=x;oz=z;origin.value.set(x*2,z*2)
-      for(let j=z;j<z+stride;j++)for(let i=x;i<x+stride;i++)encode(i,j)
+      for(let j=z;j<z+stride;j++)for(let i=x;i<x+stride;i++)encode(i,j,true)
       heights.needsUpdate=true
       if(reset)for(const tile of all.values()){tile.dirty=true;tile.patch=null}
       rebuild=world.rebuild
     }
     if(version!==world.version){
+      if(edits.first<=edits.last)changed.fill(0,(edits.first+radius)*pitch,(edits.last+radius+1)*pitch)
       edits.low.fill(N);edits.high.fill(0);edits.revision=version;edits.version=world.version
       let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity
       function dirty(k){
         const u=k%N,v=Math.floor(k/N)
         edits.low[v]=Math.min(edits.low[v],u);edits.high[v]=Math.max(edits.high[v],u)
         left=Math.min(left,u);top=Math.min(top,v);right=Math.max(right,u);bottom=Math.max(bottom,v)
-        if(u>=ox&&u<ox+stride&&v>=oz&&v<oz+stride){encode(u,v);heights.needsUpdate=true}
+        if(u>=ox&&u<ox+stride&&v>=oz&&v<oz+stride){encode(u,v,false);heights.needsUpdate=true}
         if(reset)return
+        changed[(v+radius)*pitch+1+(u>>5)]|=1<<(u&31)
         // A changed height affects positions/normals one sample away.
         // A horizon can cross a tile edge up to sixteen samples away.
         for(let j=Math.max(0,(v-radius-1)>>6);j<=Math.min(deep-1,(v+radius)>>6);j++)

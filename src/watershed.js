@@ -434,7 +434,16 @@ export function runoff(T,scene,w,water){
  function publish(a,count){
    a.clearUpdateRanges();a.addUpdateRange(0,count*a.itemSize);a.needsUpdate=true
  }
- return ()=>{
+ let primed=false
+ return (prime=false)=>{
+   // Let the regular water pipeline encounter one invisible degenerate
+   // triangle behind the loading curtain, even in a dry initial valley.
+   // Never add a wet cell or replace an existing saved pool.
+   if(primed){m.visible=false;g.setDrawRange(0,0);primed=false}
+   if(prime&&!hyd.wet.size&&rev<0){
+     m.visible=primed=true;g.setDrawRange(0,3)
+     return
+   }
    const version=hyd.surfaceRevision??hyd.revision
    if(version===rev&&w.version===land)return
    rev=version;land=w.version

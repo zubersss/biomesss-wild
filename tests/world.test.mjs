@@ -89,6 +89,11 @@ test('Three draws cover the village, including turning sails, loose timbers and 
   assert.equal(meshes.length,3);
   assert.ok(meshes.every(m=>m.isInstancedMesh&&m.instanceMatrix.array.every(Number.isFinite)));
   assert.equal(meshes.reduce((n,m)=>n+m.count,0),w.structures.parts.length);
+  const tile=meshes[0].geometry.attributes.craftTile;
+  assert.equal(tile.count,meshes[0].instanceMatrix.count);
+  const coords=tile.array.slice(0,meshes[0].count*2);
+  assert.ok(coords.every(c=>c>0&&c<1));
+  assert.ok(new Set(coords).size>=6);
   const mill=w.structures.buildings[1],x=mill.blades[0].x;
   advance(w,12);assert.notEqual(mill.blades[0].x,x);
   const player={x:514,y:8.5,z:466};
@@ -96,6 +101,7 @@ test('Three draws cover the village, including turning sails, loose timbers and 
   w.slice(476,mill.y+5,455,4);
   advance(w,35);
   assert.ok(w.structures.moving>0);
+  assert.deepEqual(tile.array.slice(0,meshes[0].count*2),coords);
   w.reset();
   assert.ok(meshes.every((m,i)=>m===scene.children[i]&&m.instanceMatrix.array.every(Number.isFinite)));
   assert.equal(w.structures.buildings[1].blades[0].x,x);
@@ -104,10 +110,20 @@ test('Three draws cover the village, including turning sails, loose timbers and 
 test('Raise Keep reuses one slot, saves mid-fall and Revive restores it and the ground',()=>{
   const w=new World('prairie'),scene=new THREE.Scene();
   w.attach(THREE,scene);
+  const stone=scene.children[0];
+  stone.instanceMatrix.clearUpdateRanges();stone.instanceColor.clearUpdateRanges();
   const old=scene.children[0].count,roof=w.raise(520,506);
   assert.ok(w.clearAt(520,506));
   const limit=scene.children[0].count;
   assert.equal(limit,old+roof.parts.length);
+  // A spinning sail commits a second matrix update before the GPU
+  // receives the summoned keep. The tail must survive the second write.
+  advance(w,1);
+  for(const attr of [stone.instanceMatrix,stone.instanceColor]){
+    assert.equal(attr.updateRanges.length,1);
+    const {start,count}=attr.updateRanges[0];
+    assert.ok(start<=old*attr.itemSize&&start+count>=limit*attr.itemSize);
+  }
   w.raise(510,494);assert.equal(scene.children[0].count,limit);
   assert.equal(w.clearAt(520,506),false);
   const h=w.height(510,494);

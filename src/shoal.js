@@ -54,9 +54,9 @@ export function createShoal(w,batch){
  }))
  const stream={x:0,z:0}
  const deep=(x,z)=>x>2&&z>2&&x<w.size-2&&z<w.depth-2&&w.height(x,z)<-.69
- let lastX=-999,lastZ=-999,rev=-1
+ let lastX=-999,lastZ=-999,rev=-1,wake=0
  function reset(){
-  lastX=lastZ=-999
+  lastX=lastZ=-999;wake=0
   for(const g of groups)g.valid=false
   for(const a of fish)a.active=false
  }
@@ -83,17 +83,25 @@ export function createShoal(w,batch){
     const angle=a.i*1.2
     a.x=group.x+1.43*sin(angle);a.z=group.z+1.43*cos(angle)
     if(!deep(a.x,a.z)){a.x=group.x;a.z=group.z}
-    a.y=-.37;a.vx=a.vy=a.vz=a.panic=a.curious=0
+    a.y=w.water.level(a.x,a.z)-.37;a.vx=a.vy=a.vz=a.panic=a.curious=a.pull=0
     a.angle=angle;a.leaping=false;a.cooldown=.68+a.i*1.14
    }
   }
  }
  function disturb(x,z,r,power){
   for(const a of fish)if(a.active&&hypot(a.x-x,a.z-z)<r){
+   if(w.water.frozen?.(a.x,a.z))continue
    const d=atan2(a.x-x,a.z-z)+.29*sin(a.i)
+   if(!a.panic&&!a.leaping&&a.y>w.water.level(a.x,a.z)-.36)ripple(a,.071)
    a.panic=max(a.panic,1.15+min(2.2,power));a.curious=0
-   a.vx=sin(d)*4.1;a.vz=cos(d)*4.1
+   if(!a.leaping){a.vx=sin(d)*4.1;a.vz=cos(d)*4.1}
   }
+ }
+ // A startled school should not evict every player or spell ripple.
+ function ripple(a,size){
+  if(wake>0)return
+  w.ripple?.(a.x,a.z,size,.62)
+  wake=.28
  }
  function attract(x,z,r,seconds){
   for(const a of fish)if(a.active&&!a.panic&&hypot(a.x-x,a.z-z)<r){
@@ -120,11 +128,31 @@ export function createShoal(w,batch){
    vx+=clamp(stream.x,-3,3);vz+=clamp(stream.z,-3,3)
   }
   const dx=a.x-p.x,dz=a.z-p.z,near=dx*dx+dz*dz
-  if(near<6&&p.y<1.8&&!a.panic)disturb(p.x,p.z,3.85,.25)
-  const force=f?.strength>0&&f.mode!=='idle'&&hypot(f.x-a.x,f.y,f.z-a.z)<f.radius
-  if(force&&!ice&&!a.panic&&(f.mode==='fire'||f.mode==='crush'||f.mode==='throw'))disturb(f.x,f.z,f.radius,.69)
-  const lift=force&&f.strength>.2&&(f.mode==='lift'||f.mode==='whirl')
-  const gain=1-exp(-dt*(a.leaping?.54:3.5))
+  if(!ice&&!a.panic&&near<49&&Math.abs(p.y-w.water.level(a.x,a.z))<1.8){
+   const impact=clamp(-(p.vy||0)*.12,0,1)
+   if(near<6+42*impact)disturb(p.x,p.z,3.85+4*impact,.25+impact)
+  }
+  const distance=!ice&&f?.strength>0&&f.mode!=='idle'?hypot(f.x-a.x,f.y-a.y,f.z-a.z):Infinity
+  const field=distance<f?.radius?f.strength*(1-distance/f.radius):0
+  const mode=field?f.mode:''
+  if(!a.panic&&(mode==='fire'||mode==='crush'||mode==='throw'))disturb(f.x,f.z,f.radius,.69)
+  const lift=mode==='lift'||mode==='whirl'
+  // Stagger the reaction by body size and distance. Sustained updrafts
+  // launch each fish once, without resetting a jump already in flight.
+  if(!lift&&!a.leaping)a.pull=0
+  else if(lift&&a.pull>=0)a.pull+=dt*field
+  const swept=lift&&a.pull>.035+.35*(a.scale-.73)+.009*a.i
+  if(mode==='whirl'||mode==='gather'){
+   const sx=a.x-f.x,sz=a.z-f.z,r=max(.45,hypot(sx,sz))
+   const inward=clamp((r-(mode==='gather'?1.24:2.1))*1.7,-2,5.2)
+   const spin=mode==='whirl'?7.6:1.3
+   const k=min(1,field*1.7)
+   vx+=k*((-sx*inward-sz*spin)/r-vx)
+   vz+=k*((-sz*inward+sx*spin)/r-vz)
+  }else if(mode==='push'){
+   vx+=(f.dx||0)*5*field;vz+=(f.dz||0)*5*field
+  }
+  const gain=1-exp(-dt*(mode==='whirl'?6.2:a.leaping?.54:3.5))
   a.vx+=gain*(vx-a.vx);a.vz+=gain*(vz-a.vz)
   const x=a.x+a.vx*dt,z=a.z+a.vz*dt
   if(deep(x,z)){
@@ -138,19 +166,20 @@ export function createShoal(w,batch){
   const turnRate=v>.1?turn(atan2(a.vx,a.vz)-a.angle):0
   a.angle+=turnRate*(1-exp(-dt*5.1))
   const surface=w.water.level(a.x,a.z)
-  if(!a.leaping&&!ice&&a.cooldown<=0&&!a.panic&&near<40*40){
-   a.vy=lift?6.7:3.42+.63*sin(a.i)
+  if(!a.leaping&&!ice&&(swept||(!lift&&a.cooldown<=0&&!a.panic&&near<40*40))){
+   a.vy=swept?3.9+field*3.32/a.scale:3.42+.63*sin(a.i)
+   if(swept)a.pull=-1
    a.leaping=true;a.cooldown=10.43+3.1*cos(a.i)
-   w.ripple?.(a.x,a.z,.056,.6)
+   ripple(a,.056)
   }
   if(a.leaping){
    a.y+=a.vy*dt-4.905*dt*dt;a.vy-=9.81*dt
    if(a.vy<0&&a.y<surface-.045){
     a.leaping=false;a.vy=0
-    if(!ice)w.ripple?.(a.x,a.z,.125,.65)
+    if(!ice)ripple(a,.125)
    }
   }else{
-   const depth=ice||a.panic?.53:a.curious?.059:.122+.097*cos(t*1.17+.74*a.i)
+   const depth=ice||a.panic?.53:mode==='gather'||lift?.035:a.curious?.059:.122+.097*cos(t*1.17+.74*a.i)
    a.y+=(surface-depth-a.y)*(1-exp(-dt*4.7))
   }
   a.beat+=dt*(4.2+v*3.6)
@@ -166,6 +195,7 @@ export function createShoal(w,batch){
  }
  return {fish,disturb,attract,reset,step(dt,t,p,f){
   if(p.y-w.height(p.x,p.z)>95)return
+  wake=max(0,wake-dt)
   if(Math.abs(p.x-lastX)+Math.abs(p.z-lastZ)>22||rev!==w.version)seed(p)
   for(const a of fish)if(a.active)swim(a,dt,t,p,f)
  }}

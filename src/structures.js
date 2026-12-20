@@ -1,4 +1,5 @@
 import {moveBody,rigidBed,snare} from './throw.js';
+import {masonry} from './masonry.js'
 
 // One static instance buffer per primitive, shared by the entire village.
 // A stone or timber keeps its instance when its support fails.
@@ -51,6 +52,64 @@ function bottom(p){
     p.h*Math.abs(1-2*(p.qx*p.qx+p.qz*p.qz))+
     p.d*Math.abs(2*(p.qy*p.qz-p.qx*p.qw)));
 }
+// A vault carries the building until its roof actually breaks. Water and
+// loose ice do not serve as load-bearing foundations.
+function bearingHeight(w,x,z,y){
+  return w.strata?.floor(x,z,y)??w.height(x,z);
+}
+function bearings(b){
+  const w=b.owner.world;
+  b.feet=[];
+  for(const p of b.parts){
+    if(p.level||!p.load)continue;
+    b.feet.push(p);
+    const a=p.anchors=[];
+    // Sample both ends of each long footing so it can span a narrow
+    // hole but loses bearing when most of the span is excavated.
+    function point(x,z){
+      const u=p.x+x*b.c+z*b.s,v=p.z+z*b.c-x*b.s;
+      a.push(u,v,Math.min(b.y,bearingHeight(w,u,v,p.y)));
+    }
+    point(0,0);
+    if(p.w>2){point(-p.w*.38,0);point(p.w*.38,0);}
+    if(p.d>2){point(0,-p.d*.38);point(0,p.d*.38);}
+  }
+}
+function undermined(w,p){
+  const a=p.anchors;
+  let lost=0;
+  for(let i=0;i<a.length;i+=3){
+    if(bearingHeight(w,a[i],a[i+1],p.home[1])<a[i+2]-.58)lost++;
+  }
+  return lost*6>a.length;
+}
+
+// An intact building has a cheap whole-footprint collision. After damage,
+// only surviving components at the traveller's height still block a breach.
+function pushPiece(player,p,r){
+  if(p.state!==FIXED)return false;
+  const dx=player.x-p.x,dz=player.z-p.z;
+  if(dx*dx+dz*dz>(r+.5*(p.w+p.h+p.d))**2)return false;
+  const half=bottom(p);
+  if(player.y+1.64<=p.y-half||player.y+.11>=p.y+half)return false;
+  const a=p.qx,b=p.qy,c=p.qz,d=p.qw;
+  // Project all three oriented axes onto XZ, retaining the horizontal
+  // extents of tilted frames, shutters and rafters.
+  const xx=1-2*(b*b+c*c),xz=2*(a*c-b*d),length=Math.hypot(xx,xz);
+  const ux=length>.0001?xx/length:1,uz=length>.0001?xz/length:0;
+  const yx=2*(a*b-c*d),yz=2*(b*c+a*d),zx=2*(a*c+b*d),zz=1-2*(a*a+b*b);
+  const w=.5*(length*p.w+Math.abs(ux*yx+uz*yz)*p.h+Math.abs(ux*zx+uz*zz)*p.d);
+  const h=.5*(Math.abs(ux*yz-uz*yx)*p.h+Math.abs(ux*zz-uz*zx)*p.d);
+  const x=dx*ux+dz*uz,z=dz*ux-dx*uz;
+  let u=x-clamp(x,-w,w),v=z-clamp(z,-h,h);
+  const dist=Math.hypot(u,v);
+  if(dist>=r)return false;
+  if(dist>.0001){u*=r/dist-1;v*=r/dist-1;}
+  else if(w-Math.abs(x)<h-Math.abs(z)){u=(x<0?-1:1)*(w+r)-x;v=0;}
+  else{v=(z<0?-1:1)*(h+r)-z;u=0;}
+  player.x+=u*ux-v*uz;player.z+=u*uz+v*ux;
+  return true;
+}
 function freeze(p){
   p.ax=p.qx;p.ay=p.qy;p.az=p.qz;p.aw=p.qw;p.angle=0;
 }
@@ -93,7 +152,7 @@ function house(b,i){
   const w=6.3+(i%3)*.42,d=4.6+(i%2)*.57,h=3.62+(i%3)*.22;
   const wall=[0xffe3b4,0xe8c697,0xf4dfbb,0xe4c6a6][i%4];
   const snowy=b.owner.world.biome==='snow';
-  const roof=snowy?0xcbd9e0:[0x34606b,0xce522a,0xb63929,0x28727b][i%4];
+  const roof=snowy?0xcbd9e0:[0x49585a,0xb36b46,0x994d35,0x4d6362][i%4];
   const face=d*.5,peak=h+2.34;
   b.h=peak+.95;b.r=Math.hypot(w,d)*.5;
   b.halfX=w*.5+.22;b.halfZ=face+.26;
@@ -135,7 +194,7 @@ function house(b,i){
     for(let j=0;j<4;j++){
       const t=span*(j+.5)/4;
       part(b,2,0,peak-t*Math.sin(angle),s*t*Math.cos(angle),w+.94,.21,span*.25+.08,
-        roof+(j%2?0x070504:0),0,0,s*angle);
+        roof+(j%2?0x070504:0),0,0,s*angle).shingles=!snowy;
     }
     for(const a of [-1,1])
       part(b,2,a*(w*.5+.46),peak-.09-span*.5*Math.sin(angle),s*span*.5*Math.cos(angle),
@@ -273,9 +332,30 @@ function gable(T){
   const flat=g.toNonIndexed();flat.computeVertexNormals();g.dispose();return flat;
 }
 
+// A spell and the windmill can both update the village before a render.
+// Retain earlier writes until Three consumes this range on GPU upload.
+function pendingRange(attribute,lo,hi){
+  const start=lo*attribute.itemSize,end=(hi+1)*attribute.itemSize
+  const pending=attribute.updateRanges[0]
+  if(pending){
+    const until=Math.max(end,pending.start+pending.count)
+    pending.start=Math.min(start,pending.start)
+    pending.count=until-pending.start
+  }else attribute.addUpdateRange(start,end-start)
+  attribute.needsUpdate=true
+}
+
+const plaster=new Set([0xffe3b4,0xe8c697,0xf4dfbb,0xe4c6a6])
+function finishTile(p){
+  if(p.shingles)return 6
+  if(timber.has(p.color))return p.h>Math.max(p.w,p.d)?5:4
+  if(plaster.has(p.color))return 3
+  return stone.includes(p.color)||p.color===0x807668?p.id%3:7
+}
 class Batch {
-  constructor(T,geometry,n,scene){
-    const mat=new T.MeshStandardMaterial({roughness:.88,metalness:0});
+  constructor(T,geometry,n,scene,craft){
+    this.finish=craft?masonry(T,geometry,n):null
+    const mat=this.finish?.material||new T.MeshStandardMaterial({roughness:.88,metalness:0});
     const mesh=this.mesh=new T.InstancedMesh(geometry,mat,n);
     mesh.name='Village';mesh.castShadow=true;mesh.receiveShadow=true;
     mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
@@ -290,6 +370,7 @@ class Batch {
     o.quaternion.set(p.qx,p.qy,p.qz,p.qw);
     o.scale.set(p.w,p.h,p.d);o.updateMatrix();
     m.setMatrixAt(p.id,o.matrix);
+    if(init&&this.finish)this.finish.set(p.id,finishTile(p))
     // Apply a finish on the same instance, including when its support
     // lets go. Quantization keeps melting frost from uploading every frame.
     const coat=Math.round(16*p.frost)+32*Math.round(16*p.scorch);
@@ -305,13 +386,10 @@ class Batch {
   commit(init){
     const m=this.mesh;
     if(this.max<0)return;
-    m.instanceMatrix.clearUpdateRanges();
-    m.instanceMatrix.addUpdateRange(this.min*16,16*(this.max-this.min+1));
-    m.instanceMatrix.needsUpdate=true;
+    pendingRange(m.instanceMatrix,this.min,this.max);
+    if(init&&this.finish)pendingRange(this.finish.finish,this.min,this.max)
     if(this.end>=0){
-      m.instanceColor.clearUpdateRanges();
-      m.instanceColor.addUpdateRange(this.start*3,3*(this.end-this.start+1));
-      m.instanceColor.needsUpdate=true;
+      pendingRange(m.instanceColor,this.start,this.end);
       this.start=m.count;this.end=-1;
     }
     this.min=m.count;this.max=-1;
@@ -323,6 +401,7 @@ export class Structures {
     this.world=world;
     this.head=new Int32Array(128*128);
     this.flow={x:0,z:0};
+    this.leading={};
     this.reset();
   }
   reset(){
@@ -330,6 +409,7 @@ export class Structures {
     this.chilled=this.thaw=0;
     this.bedVersion=this.world.version;this.wetVersion=this.world.water?.revision;
     this.splash=this.splashDelay=this.driftDelay=0;
+    this.chipDelay=this.chipPower=0;
     this.contactStrength=0;
     this.captured=this.flying=this.strikes=this.arc=this.cursor=this.sweeps=0;
     for(let i=0;i<town.length;i++){
@@ -350,6 +430,7 @@ export class Structures {
     else if(b.kind==='vane')vane(b);
     else house(b,i);
     b.top=b.h;b.baseCount=b.parts.length;
+    bearings(b);
     return b;
   }
   // A second tower has reserved instances at the tail of the stone batch.
@@ -371,7 +452,7 @@ export class Structures {
       for(const p of b.parts){
         if(p.state===FIXED&&p.health===1&&!p.frost&&!p.scorch)continue;
         [p.x,p.y,p.z,p.qx,p.qy,p.qz,p.qw]=p.home;
-        p.vx=p.vy=p.vz=p.spin=p.rest=p.held=p.flight=0;
+        p.vx=p.vy=p.vz=p.spin=p.rest=p.held=p.flight=p.caveIn=0;
         p.frost=p.scorch=0;p.health=1;p.state=FIXED;p.dirty=true;count++;
       }
       for(const p of b.blades)rotor(b,p);
@@ -386,12 +467,13 @@ export class Structures {
   attach(T,scene){
     if(this.batches)return;
     const geometry=[new T.BoxGeometry(),new T.ConeGeometry(.5,1,12),gable(T)];
-    this.batches=geometry.map((g,i)=>new Batch(T,g,this.counts[i]+(i===box&&!this.summon?this.spare:0),scene));
+    this.batches=geometry.map((g,i)=>new Batch(T,g,this.counts[i]+(i===box&&!this.summon?this.spare:0),scene,i===box&&scene.userData?.craft!==false&&T.MeshStandardNodeMaterial));
     this._sync(true);
   }
   dispose(){
     if(!this.batches)return;
-    for(const {mesh} of this.batches){
+    for(const {mesh,finish} of this.batches){
+      finish?.map.dispose()
       mesh.removeFromParent();mesh.geometry.dispose();mesh.material.dispose();mesh.dispose();
     }
     this.batches=null;
@@ -425,6 +507,12 @@ export class Structures {
     for(let i=0;i<this.buildings.length;i++){
       const b=this.buildings[i];if(!b.top||p.y>b.y+b.top||p.y<b.y-2)continue;
       const x=p.x-b.x,z=p.z-b.z,rr=b.r+r;
+      if(b.baseCount<b.parts.length){
+        if(x*x+z*z<(rr+2.4)**2){
+          for(let j=0;j<b.parts.length;j++)if(pushPiece(p,b.parts[j],r))touched=true;
+        }
+        continue;
+      }
       if(b.kind==='house'){
         // Resolve the player's circle against the rotated wall footprint.
         // A circumscribed circle used to block the street outside a door.
@@ -445,7 +533,10 @@ export class Structures {
     return touched;
   }
   _kick(b,p,vx,vy,vz){
-    if(p.state===FIXED){b.support[p.level]-=p.load;b.baseCount--;}
+    if(p.state===FIXED){
+      b.support[p.level]-=p.load;b.baseCount--;
+      if(p.anchors)p.caveIn=.11+.022*(p.id%4);
+    }
     freeze(p);p.state=FREE;p.rest=p.held=p.flight=0;
     p.vx=vx;p.vy=vy;p.vz=vz;
     const d=Math.hypot(vx,vz);
@@ -453,15 +544,22 @@ export class Structures {
     p.spin=.8+2.1*Math.sin(p.id*19.234);
     this.moving++;
   }
-  _scatter(b){
+  _scatter(b,impact=false){
     const g=b.fall;if(!g)return;
+    // A handful of the faster fragments can strike a neighbouring wall.
+    // The existing swept projectile budget still caps all contacts.
+    let flying=0;
     for(let i=0;i<b.parts.length;i++){
       const p=b.parts[i];if(p.state!==BONDED)continue;
       const impulse=.24+.25*Math.sin(i*9.3);
       this._kick(b,p,p.vx+impulse*(p.x-g.x),Math.max(-5,.53*p.vy)+Math.sin(i*2.5),
         p.vz+impulse*(p.z-g.z));
       p.spin+=g.spin;
+      if(impact&&flying<8&&p.mass>.3&&p.vx*p.vx+p.vz*p.vz>36){
+        p.flight=.23;flying++;
+      }
     }
+    if(flying)b.cool=Math.max(b.cool,.25);
     b.fall=null;
   }
   _tip(b,level,dx,dz,blast){
@@ -499,7 +597,7 @@ export class Structures {
     }
     return n;
   }
-  _check(b,dx,dz){
+  _check(b,dx,dz,gravity=false){
     if(!b.baseCount){b.top=0;return 0;}
     for(let j=0;j<b.total.length;j++){
       if(!b.total[j]||b.support[j]*2>b.total[j])continue;
@@ -508,10 +606,60 @@ export class Structures {
         const p=b.parts[i];
         if(p.state===FIXED&&p.level>=j){above=true;break;}
       }
-      if(above)return this._tip(b,j,dx,dz,true);
+      if(above){
+        const n=this._tip(b,j,dx,dz,!gravity);
+        if(gravity&&b.fall){
+          // A support failure tips down into the gap without a fictitious
+          // explosion launching the whole building into the air.
+          b.fall.vy=-.34;b.fall.speed=1.34;b.fall.spin=.36;b.fall.t=-.06;
+        }
+        return n;
+      }
       break;
     }
     return 0;
+  }
+  _undercut(b){
+    if(!b.support[0])return 0;
+    let lost=0,x=0,z=0;
+    for(const foot of b.feet){
+      if(foot.state!==FIXED||!undermined(this.world,foot))continue;
+      const dx=foot.x-b.x,dz=foot.z-b.z;
+      this._kick(b,foot,.21*dx,-.81,.21*dz);
+      x+=dx;z+=dz;lost++;
+    }
+    return lost?lost+this._check(b,x,z,true):0;
+  }
+  _shedBay(b,foot){
+    // The fractured base is moving already. Locate the wall resting on
+    // its original position, keeping adjacent corners on their own sills.
+    const fx=foot.home[0],fz=foot.home[2],dx=fx-b.x,dz=fz-b.z;
+    const length=Math.hypot(dx,dz);
+    if(length<.1)return;
+    // A ring of staggered stone can bridge an isolated missing block.
+    // Losing a neighbour as well opens the unsupported course.
+    if(b.kind!=='house'){
+      let gap=false;
+      for(const other of b.feet){
+        if(other!==foot&&other.state!==FIXED&&(other.home[0]-fx)**2+(other.home[2]-fz)**2<3.6){
+          gap=true;break;
+        }
+      }
+      if(!gap)return;
+    }
+    const nx=dx/length,nz=dz/length,house=b.kind==='house';
+    const span=house?.42*Math.max(foot.w,foot.d):.82;
+    let lost=0;
+    for(const p of b.parts){
+      if(p.state!==FIXED||p.level>1||p.anchors)continue;
+      const x=p.x-fx,z=p.z-fz;
+      const side=x*nz-z*nx,depth=x*nx+z*nz;
+      if(Math.abs(side)>span||depth<-.63||depth>(house?1.72:.76))continue;
+      const speed=.61+.26*p.gy+.18*Math.abs(side);
+      this._kick(b,p,nx*speed+.32*p.gx,-.68+.46*p.gy,nz*speed+.32*p.gz);
+      lost++;
+    }
+    if(lost)this._check(b,nx,nz,true);
   }
   damage(x,y,z,r,force){
     let count=0;
@@ -522,13 +670,13 @@ export class Structures {
         const p=b.parts[i];if(p.state===BONDED)continue;
         const dx=p.x-x,dy=p.y-y,dz=p.z-z,d=Math.hypot(dx,dy,dz);
         const f=force*clamp(1-(d-p.radius)/r,0,1);
-        const undercut=p.state===FIXED&&p.level===0&&this.world.height(p.x,p.z)<b.y-.58;
-        if(f<=0&&!undercut)continue;
-        if(p.state===FIXED&&!undercut&&(p.health-=f*3.5*(1+.75*p.frost))>0)continue;
+        if(f<=0)continue;
+        if(p.state===FIXED&&(p.health-=f*3.5*(1+.75*p.frost))>0)continue;
         const speed=11*f/Math.max(1,d);
         this._kick(b,p,dx*speed+1.3*Math.sin(i*3.1),2+f*(5+3*Math.cos(i)),dz*speed+Math.cos(i));
         count++;
       }
+      count+=this._undercut(b);
       count+=this._check(b,b.x-x,b.z-z);
     }
     return count;
@@ -539,21 +687,44 @@ export class Structures {
     g.vy-=dt*12;g.y+=dt*g.vy;g.x+=dt*g.speed*g.ux;g.z+=dt*g.speed*g.uz;
     const c=Math.cos(g.angle),s=Math.sin(g.angle);
     let contact=false,lift=0;
+    let leading=null,front=-Infinity;
+    const water=this.world.water;
     for(let i=0;i<b.parts.length;i++){
       const p=b.parts[i];if(p.state!==BONDED)continue;
       const a=p.rx*g.ux+p.rz*g.uz,d=a*(c-1)+p.ry*s,h=p.ry*c-a*s;
+      const y0=p.y;
       p.x=g.x+p.rx+g.ux*d;p.z=g.z+p.rz+g.uz*d;p.y=g.y+h;
       p.angle=g.angle;rotate(p);p.dirty=true;
       p.vx=g.ux*(g.speed+h*g.spin);p.vz=g.uz*(g.speed+h*g.spin);
       p.vy=g.vy-(a+d)*g.spin;
+      if(p.vy< -1&&a+d+p.radius>front){leading=p;front=a+d+p.radius;}
       const low=p.y-bottom(p);
-      if(low<=this.world.height(p.x,p.z)&&p.vy<0)contact=true;
+      const bed=rigidBed(this.world,p);
+      if(low<=bed&&p.vy<0){
+        contact=true;
+        this._chips(p,bed);
+      }
+      if(!g.wet&&water&&p.vy<-3){
+        const level=water.level(p.x,p.z);
+        if(y0>=level&&p.y<level&&bed<level){
+          this._wave(p,level,dt,1.4);g.wet=true;
+        }
+      }
       if(b.top&&(p.x-b.x)**2+(p.z-b.z)**2<b.r*b.r)
         lift=Math.max(lift,b.y+b.top-low);
     }
+    // Sweep the leading edge of a falling section once per substep.
+    // Its neighbours push behind the leading stone until the bond fails.
+    if(leading&&g.t>.18){
+      const p=this.leading;
+      p.vx=leading.vx;p.vy=leading.vy;p.vz=leading.vz;
+      p.x=leading.x-p.vx*dt;p.y=leading.y-p.vy*dt;p.z=leading.z-p.vz*dt;
+      p.radius=leading.radius;p.spin=0;
+      if(this.projectile(p,dt,b,Math.min(28,1+g.n*.19)))contact=true;
+    }
     if(contact||g.t>3.75){
-      this.contactStrength=Math.min(1,.34+Math.abs(g.vy)*.063);
-      this._scatter(b);
+      this.contactStrength=Math.max(this.contactStrength,Math.min(1,.34+Math.abs(g.vy)*.063));
+      this._scatter(b,contact);
     }else if(lift>0){
       g.y+=lift;g.vy=Math.max(g.vy,0);g.speed+=dt*Math.min(6,1+g.angle*5);
       for(let i=0;i<b.parts.length;i++)if(b.parts[i].state===BONDED)b.parts[i].y+=lift;
@@ -644,12 +815,12 @@ export class Structures {
       p.vz=(f?.dz||0)*drift+1.64*p.gz;
     }
   }
-  projectile(p,dt){
+  projectile(p,dt,source=null,load=1){
     if(this.budget<=0||this.hits>=IMPACTS)return false;
     const u=p.vx*dt,v=p.vy*dt,w=p.vz*dt;
     let best=1,wall=null,stone=null;
     for(let j=0;j<this.buildings.length&&this.budget>0;j++){
-      const b=this.buildings[j];if(!b.baseCount||b.cool>0)continue;
+      const b=this.buildings[j];if(b===source||!b.baseCount||b.cool>0)continue;
       const reach=b.kind==='mill'||b.kind==='vane'?9:b.pad+1;
       if(Math.abs(p.x-b.x)>reach+Math.abs(u)||Math.abs(p.z-b.z)>reach+Math.abs(w)||
           p.y+Math.abs(v)<b.y-1||p.y-Math.abs(v)>b.y+b.top+3)continue;
@@ -665,7 +836,7 @@ export class Structures {
     }
     if(!wall)return false;
     const speed=Math.hypot(p.vx,p.vy,p.vz);
-    const energy=clamp(speed*speed*p.radius*.0011,.23,1.6);
+    const energy=clamp(speed*speed*p.radius*.0011*load,.23,1.6);
     p.x+=best*u;p.y+=best*v;p.z+=best*w;
     p.remaining=1-best;
     wall.cool=.102;this.hits++;this.strikes++;
@@ -683,8 +854,27 @@ export class Structures {
     }
     this._check(wall,p.vx,p.vz);
     p.vx*=-.19;p.vz*=-.19;p.vy=2+energy;p.spin*=-.6;p.flight=0;
-    if(p.y>=0)this.world.dust?.(p.x,p.y,p.z,Math.min(1,energy));
+    if(p.y>=(this.world.water?.level(p.x,p.z)??0))this.world.dust?.(p.x,p.y,p.z,Math.min(1,energy));
     return true;
+  }
+  _chips(p,bed){
+    if(this.chipDelay>0||p.vy> -3.8||p.onIce||p.buoyant||
+      bed<(this.world.water?.level(p.x,p.z)??0))return;
+    const power=Math.min(1,-p.vy*.069*Math.cbrt(p.mass));
+    if(power<=this.chipPower)return;
+    this.chipPower=power;this.chipX=p.x;this.chipY=bed;this.chipZ=p.z;
+    this.chipType=timber.has(p.color)?'wood':this.world.biome==='snow'?'snow':this.world.biome==='dunes'?'sand':'dust';
+  }
+  _wave(p,level,dt,massScale){
+    if(this.splashDelay>1e-6)return;
+    const strength=Math.min(1,-p.vy*(.028+.03*p.radius)*massScale);
+    if(strength>this.splash){
+      const elapsed=Math.min(dt,(p.y-level)/p.vy);
+      this.splash=strength;
+      this.splashX=p.x-p.vx*elapsed;this.splashZ=p.z-p.vz*elapsed;
+      this.splashVX=p.vx;this.splashVZ=p.vz;
+      this.splashRadius=Math.min(5,1+p.radius*1.4+strength*massScale);
+    }
   }
   // Both debris pools report water entry here. Merge simultaneous entries
   // before emitting the strongest wave at the start of the next frame.
@@ -693,7 +883,7 @@ export class Structures {
     if(this.world.height(p.x,p.z)>=level)return;
     if(water?.frozen?.(p.x,p.z)&&oldY>=level-.15){
       const weight=clamp(Math.cbrt(p.mass??1),.6,2.4);
-      if(-p.vy*weight>9)water.splash(p.x,p.z,3+p.radius,1);
+      if(-p.vy*weight>9&&water.splash)water.splash(p.x,p.z,3+p.radius,1,p.vx,p.vz);
       else{
         p.onIce=true;p.flight=0;p.y=level+reach;
         if(p.vy<0)p.vy*=-.12;
@@ -706,15 +896,7 @@ export class Structures {
     // so that a rotating broad slab cannot repeatedly generate splashes.
     if(!floating&&p.y>=level)return;
     const entry=oldY>=level&&p.y<level;
-    if(entry&&p.vy<-3&&this.splashDelay<=1e-6){
-      const strength=Math.min(1,-p.vy*(.028+.03*p.radius));
-      if(strength>this.splash){
-        const elapsed=Math.min(dt,(p.y-level)/p.vy);
-        this.splash=strength;
-        this.splashX=p.x-p.vx*elapsed;this.splashZ=p.z-p.vz*elapsed;
-        this.splashRadius=Math.min(5,1+p.radius*1.4+strength);
-      }
-    }
+    if(entry&&p.vy<-3)this._wave(p,level,dt,1);
     const height=Math.max(.08,reach||p.radius);
     const draft=clamp((level-p.y+height)/(2*height),0,1);
     const flow=this.flow;
@@ -785,6 +967,9 @@ export class Structures {
     for(let j=0;j<this.buildings.length;j++){
       const b=this.buildings[j];
       if(b.fall)this._fall(b,b.fall,dt);
+      for(const foot of b.feet){
+        if(foot.caveIn>0&&(foot.caveIn-=dt)<=0)this._shedBay(b,foot);
+      }
       if(!f)continue;
       let loss=false;
       for(let i=0;i<b.parts.length;i++){
@@ -817,6 +1002,7 @@ export class Structures {
       if(p.held){this.captured++;this.moving++;continue;}
       const bed=rigidBed(this.world,p),floor=bed+bottom(p);
       if(p.y<=floor){
+        this._chips(p,bed);
         p.y=floor;p.support=true;p.flight=0;
         if(p.vy<0)p.vy*=-.21;
       }
@@ -842,6 +1028,7 @@ export class Structures {
   }
   step(dt,field){
     this.contactStrength=this.sweeps=this.hits=0;this.budget=SWEEPS;
+    this.chipDelay=Math.max(0,this.chipDelay-dt);
     if(this.chilled&&(this.thaw+=dt)>=.12){
       for(let i=0;i<this.parts.length;i++){
         const p=this.parts[i];
@@ -851,13 +1038,27 @@ export class Structures {
     }
     if(this.splashDelay>0)this.splashDelay-=dt;
     if(this.splash&&this.splashDelay<=1e-6){
-      this.world.ripple?.(this.splashX,this.splashZ,this.splash,this.splashRadius);
+      // One aggregate impact drives the rendered ring, spray and actual
+      // water transfer. The incoming horizontal velocity biases the fan.
+      const x=this.splashX,z=this.splashZ,u=this.splash,r=this.splashRadius;
+      const water=this.world.water,level=water?.level(x,z)??0;
+      if(this.world.height(x,z)<level&&!water?.frozen?.(x,z)){
+        water?.splash?.(x,z,r,u,this.splashVX,this.splashVZ);
+        this.world.ripple?.(x,z,u,r);
+        this.world.debrisParticles?.(x,level+.07,z,'water',Math.round(70+680*u),4+9*u);
+      }
       this.splashDelay=.1;this.splash=0;
     }
     // Check each stone's actual resting place, even far from its original
     // building. Comparing the old bed preserves piles on unchanged ground.
     const water=this.world.water;
     const changed=this.bedVersion!==this.world.version||this.wetVersion!==water?.revision;
+    // Tunnels, fault lines and displaced material may edit the bed
+    // without ever calling damage(). This is a version-gated check of
+    // the few foundation samples, independent of the terrain area.
+    if(this.bedVersion!==this.world.version){
+      for(const b of this.buildings)this._undercut(b);
+    }
     // Wind over the open lake changes the surface current without any
     // change to water volume. Sample dormant flotsam at 10 Hz as well.
     this.driftDelay-=dt;
@@ -908,6 +1109,12 @@ export class Structures {
       const n=dt>1/60?2:1;
       for(let i=0;i<n;i++)this._tick(Math.min(1/30,dt/n),f);
     }
+    if(this.chipPower){
+      const u=this.chipPower,x=this.chipX,y=this.chipY,z=this.chipZ;
+      this.world.dust?.(x,y,z,u);
+      this.world.debrisParticles?.(x,y+.08,z,this.chipType,Math.round(40+280*u),1+7*u);
+      this.chipDelay=.11;this.chipPower=0;
+    }
     this._sync();
   }
   save(){
@@ -949,4 +1156,4 @@ export class Structures {
   }
 }
 const properties=['state','health','x','y','z','qx','qy','qz','qw','vx','vy','vz','spin',
-  'buoyant','angle','ax','ay','az','aw','ux','uz','rx','ry','rz','rest','held','flight','frost','scorch'];
+  'buoyant','angle','ax','ay','az','aw','ux','uz','rx','ry','rz','rest','held','flight','frost','scorch','caveIn'];

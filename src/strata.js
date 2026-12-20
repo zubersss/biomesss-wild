@@ -55,7 +55,9 @@ export function createStrata(T,scene,w){
    const side=Math.hypot(dx-along*u,dz-along*v)
    if(side>=radiusM)continue
    const arc=Math.sqrt(1-(side/radiusM)**2),floor=Math.max(.1,y+grade*along+1.4*(1-arc))
-   if(h[k]<=floor||w.clearAt(i*2,j*2))continue
+   // Village clearings exclude plants, not excavation. The rock interval
+   // below a footing can carry it until the ceiling is actually breached.
+   if(h[k]<=floor)continue
    top.set(k,h[k]);lo.set(k,floor+1.8+radiusM*.7*arc)
    h[k]=floor;w.mark(k)
   }

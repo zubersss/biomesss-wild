@@ -12,6 +12,15 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 ## Integrated
 
+### Falling keeps, wildlife and weather
+
+[Sever the keep](https://zubersss.github.io/biomesss-wild/nightfall/?breach=1) starts an unsaved Prairie scene. Tap once to break the tower supports. The roof next door is outside the cut radius. The falling section must physically reach it to do damage. After the impact, the regular controls return for experimenting with the rubble. Reload to repeat.
+
+- Bore can cross a foundation while the roof of a passage is intact. Ground edits check the bearing points, damaged walls admit the player and a moving section can strike a second building. A burst of impacts produces one directed splash per brief interval. Large terrain edits share a compact dependency mask for the normals, diffuse horizon and directional ridge samples.
+- The village still uses three instanced draws. The block batch has one packed 512 × 256 surface atlas with mips. Try `craft=0` to isolate material detail. Keep updates merge pending attribute ranges so the rotating mill cannot discard a newly summoned tower before the renderer consumes it.
+- Deer regroup, swifts rest at dusk and fish scatter around splashes. The sound graph starts on input, with three ambient noise layers and seven effect slots. The tests check audible signal levels and the pause and mute controls. Benchmarks keep sound disabled.
+- The water columns use 0.15, 1 and 4 metre depths selected from a 76-case A100 sweep. The four ripple slots integrate group velocity and dispersion as the water depth changes. The shader warms up with one degenerate triangle behind the loading curtain. The dust pool fades with the simulated mass remaining at five ages, from the four-seed 256³ study. Lightning, flying debris, impacts and currents share their physical locations with the sound system. These are reduced models for the phone.
+
 ### Natural light and motion, Dec 20
 
 - [Prairie](https://zubersss.github.io/biomesss-wild/nightfall/?demo=1&sky=0) and [constant leaf response](https://zubersss.github.io/biomesss-wild/nightfall/?demo=1&sky=0&leaflight=0) compare the same start. `src/leaf-transport.js` uses 9 angles from a 19-angle, 8-density A100 study of green grass, dry blades, broad leaves and needles. The shader uses the scattered fraction after subtracting direct gaps. The grove shadow opacity includes transmitted light. `tools/leaf-study.py` reproduces this subset independently. These are idealized plant optics.
@@ -43,6 +52,10 @@ node tools/shore.mjs
 node tools/grains-smoke.mjs
 node tools/route.mjs
 node tools/route.mjs million
+node tools/collapse-smoke.mjs gpu
+node tools/collapse-smoke.mjs gl
+node tools/foley-smoke.mjs
+python tools/water-reference.py --quick
 ```
 
 The remaining performance check needs a real phone. Compare the default, reduced reflections and the optional million-grain run. Check p95 motion and hitches before increasing the mobile default. The browser renderer uses a hybrid of baked, traced, mirrored and rasterized lighting. It does not trace full scenes or solve collisions between every grain.

@@ -120,7 +120,7 @@ export function createVisuals(T,scene){
   let count=0,serial=0,portalA=null,portalB=null,horizontal=false;
   let rx=1,rz=0,ux=0,uy=1,uz=0,now=0,exposure=1;
   const palm=new T.Vector3(),ink=[1,1,1];
-  let spark=null,held='',charge=0;
+  let spark=null,held='',charge=0,onBurst=null;
   scene.getObjectByName('Wanderer')?.traverse(obj=>{
     if(obj.isMesh&&obj.parent?.name==='glove')spark=obj;
   });
@@ -177,6 +177,7 @@ export function createVisuals(T,scene){
       if(p.life-p.age<e.life-e.age)e=p;
     }
     from=from||to;
+    onBurst?.(type,from,to,radius);
     e.type=type;e.age=0;e.life=life[type];e.seed=++serial*51;
     e.x=from.x;e.y=from.y;e.z=from.z;e.X=to.x;e.Y=to.y;e.Z=to.z;
     e.r=clamp(radius,.3,52);
@@ -432,6 +433,6 @@ export function createVisuals(T,scene){
       a.clearUpdateRanges();a.addUpdateRange(0,count*4*a.itemSize);a.needsUpdate=true;
     }
   }
-  function dispose(){scene.remove(mesh);material.dispose();texture.dispose();geometry.dispose();}
-  return {step,burst,portals,dispose};
+  function dispose(){onBurst=null;scene.remove(mesh);material.dispose();texture.dispose();geometry.dispose();}
+  return {step,burst,portals,dispose,onBurst(fn){onBurst=fn}};
 }

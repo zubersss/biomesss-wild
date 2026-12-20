@@ -1,29 +1,53 @@
 import {Vector4} from 'three/webgpu'
 import {If,dot,sin,smoothstep,uniform,vec3} from 'three/tsl'
 
+// Cosine-independent radial spectrum of a Gaussian impact. Columns are
+// nondimensional water depth, mean group velocity, and velocity spread,
+// integrated with weight k^3 exp(-k^2). See tools/water-reference.py.
+const packets=[
+ [.03,.173049,.00011],[.06,.244072,.000617],[.12,.341533,.003373],
+ [.25,.471516,.018434],[.5,.578422,.068703],[1,.583382,.146363],
+ [2,.509746,.163804],[4,.468779,.129437],[8,.460593,.108259],[16,.459632,.102962]
+]
+function propagate(slot,scale){
+ const x=slot.depth/scale
+ let i=1
+ while(i<packets.length-1&&x>packets[i][0])i++
+ const a=packets[i-1],b=packets[i]
+ const p=Math.max(0,Math.min(1,(x-a[0])/(b[0]-a[0])))
+ const v=Math.sqrt(9.81*scale)
+ slot.speed=Math.min(Math.sqrt(9.81*slot.depth),v*(a[1]+(b[1]-a[1])*p))
+ slot.spread=v*(a[2]+(b[2]-a[2])*p)*Math.min(1,x/.03)
+}
+
 // One wave packet per impact, regardless of how many fragments made it.
 // Travel, geometric spreading and damping are evaluated once per frame.
 export function createRipples(world){
  const water=world?.water
  const slots=Array.from({length:4},()=>({
   crest:uniform(new Vector4(0,0,0,0)),shape:uniform(new Vector4(0,0,0,0)),
-  age:0,strength:0,radius:0,depth:8,flow:{x:0,z:0}
+  age:0,strength:0,radius:0,depth:8,speed:0,spread:0,travel:0,dispersion:0,flow:{x:0,z:0}
  }))
  function advance(slot,dt){
   const a=slot.crest.value,b=slot.shape.value
   const t=slot.age+=dt,s=slot.strength,r=slot.radius
-  const width=.44+.34*Math.sqrt(r)
-  // Gravity-wave dispersion. A wide impact excites a longer wavelength,
-  // while shallow water imposes the speed limit sqrt(g * depth).
-  const scale=width*2.8
-  const speed=Math.sqrt(9.81*scale*Math.tanh(slot.depth/scale))
+  const base=.44+.34*Math.sqrt(r)
   if(water&&dt){
-   if(water.frozen(a.x,a.y)){a.w=slot.strength=0;return}
    water.current(a.x,a.y,slot.flow)
    a.x+=slot.flow.x*dt;a.y+=slot.flow.z*dt
+   const level=water.level(a.x,a.y)
+   slot.depth=level-world.height(a.x,a.y)
+   if(slot.depth<=0||water.frozen(a.x,a.y)){a.w=slot.strength=0;return}
+   b.w=level
   }
-  a.z=.31*r+speed*t
-  const decay=Math.exp(-t*(.54+.22/width+.22/(.4+slot.depth)))/Math.sqrt(1+t*speed/(r+1))
+  // Advect the packet and integrate speed so a change of depth cannot
+  // relocate the front. Dispersion broadens the wake and lowers its peak.
+  propagate(slot,base*2.8)
+  slot.travel+=slot.speed*dt
+  slot.dispersion+=slot.spread*dt
+  const width=Math.sqrt(base*base+slot.dispersion*slot.dispersion)
+  a.z=.31*r+slot.travel
+  const decay=Math.exp(-t*(.46+.22/base+.22/(.4+slot.depth)))/Math.sqrt((1+slot.travel/(r+1))*width/base)
   a.w=Math.sqrt(s)*decay
   if(a.w<.008){a.w=slot.strength=0;return}
   b.x=1/width
@@ -52,8 +76,9 @@ export function createRipples(world){
   pick.crest.value.set(x,z,0,0)
   pick.shape.value.w=level
   pick.depth=depth
-  pick.age=0;pick.radius=r;pick.strength=s
+  pick.age=pick.travel=pick.dispersion=0;pick.radius=r;pick.strength=s
   advance(pick,0)
+  return true
  }
  function step(dt){
   if(!(dt>0)||!Number.isFinite(dt))return
@@ -76,7 +101,8 @@ export function createRipples(world){
      // A perched pool must not cast concentric rings on the lake below.
      const sameLevel=smoothstep(.35,1.6,pos.y.sub(shape.w).abs()).oneMinus()
      const gain=falloff.mul(filter).mul(crest.w).mul(sameLevel).toVar()
-     const slope=sin(q.mul(3.8)).mul(gain).mul(.149).div(r)
+     // Shorter wavelengths trail behind the long leading crest.
+     const slope=sin(q.mul(q.mul(-.28).add(3.35))).mul(gain).mul(.165).div(r)
      const cap=smoothstep(.08,.61,q.abs()).oneMinus().mul(shape.z).mul(gain)
      wave.addAssign(vec3(delta.mul(slope),cap))
     })
