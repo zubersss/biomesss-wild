@@ -49,6 +49,46 @@ function sprayMap(T){
   return map;
 }
 
+// At a few pixels a crown still needs volume when looking straight down.
+// The five outside tips span the branch clusters. A darker lower fan
+// and two narrow crossed trunk triangles keep it rooted from the side.
+function skyline(T,biome){
+  const pine=biome==='snow',palm=biome==='dunes',jungle=biome==='jungle';
+  const radius=pine?2.52:palm?2.45:jungle?5.16:4.33;
+  const height=pine?10.9:palm?7.44:jungle?12.5:8.86;
+  const center=pine?.30:palm?.89:.55;
+  const high=new T.Color(pine?0xc4d5db:palm?0x9b9f56:jungle?0x7d9b51:0x9aad5e);
+  const low=new T.Color(pine?0x30454a:jungle?0x213c2d:0x3a502f);
+  const points=[],colors=[],flex=[],faces=[],normals=[];
+  function point(x,y,z,v){
+    points.push(x,y,z);
+    const rgb=low.clone().lerp(high,v).multiplyScalar(.52+.39*v);
+    colors.push(rgb.r,rgb.g,rgb.b);
+    const len=Math.hypot(x,z,radius*1.24);
+    normals.push(x/len,radius*1.24/len,z/len);
+    flex.push(v);
+  }
+  point(.52,height,-.27,1);
+  point(0,pine?.55:palm?5.86:1.86,0,0);
+  for(let j=0;j<5;j++){
+    const a=j*tau/5+.12*Math.sin(4*j),r=radius*(1.06+.12*Math.cos(j*3.7));
+    const level=Math.sin(9.1*j+.42);
+    point(.27+r*Math.cos(a),height*(center+(palm?.045:.115)*level),r*Math.sin(a),
+      (pine?.59:.38)+.17*level);
+    const k=j+2,next=j===4?2:k+1;
+    faces.push(0,next,k,1,k,next);
+  }
+  point(-.39,-.18,0,0);point(.39,-.18,0,0);point(0,-.18,-.39,0);point(0,-.18,.39,0);
+  faces.push(7,8,0,9,10,0);
+  const g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(points,3));
+  g.setAttribute('normal',new T.Float32BufferAttribute(normals,3));
+  g.setAttribute('color',new T.Float32BufferAttribute(colors,3));
+  g.setAttribute('twig',new T.Float32BufferAttribute(flex,1));
+  g.setIndex(faces);
+  return g;
+}
+
 // All tiers share branch and crown centres. The most distant silhouette
 // is still three-dimensional when viewed straight down from a flight.
 function grow(T,biome,lod,crownLight){
@@ -245,7 +285,9 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     const k=.76+rand()*.87;
     const color=new T.Color(.8+.37*Math.sin(x*.047+z*.061)**2,.88+.16*rand(),.82+.29*rand());
     if(w.biome==='prairie'&&rand()<.10)color.setRGB(1.24,.78,.69);
-    trees.push({x,y:w.height(x,z),z,k,color,yaw:rand()*tau,fall:0,dir:0,hp:1});
+    trees.push({x,y:w.height(x,z),z,k,color,yaw:rand()*tau,fall:0,dir:0,hp:1,
+      id:0,version:w.version,fade:1,offset:0,batch:null,index:0,generation:-1,
+      width:0,breadth:0,xx:0,xz:0,zx:0,zz:0});
   }
   for(let i=0;i<count;i++){
     const x=4+rand()*1016,z=4+rand()*1016;
@@ -274,7 +316,17 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
   const touched=new Set(),bending=new Set(),falling=new Set(),thermal=new Set(),moving=new Set();
   const bucket=(x,n)=>Math.min(n-1,Math.max(0,Math.floor(x/unit)));
   const bin=tr=>bins[bucket(tr.z,rows)*cols+bucket(tr.x,cols)];
-  trees.forEach((tr,i)=>{tr.id=i;bin(tr).push(tr);});
+  function indexTree(tr,i){
+    tr.id=i;bin(tr).push(tr);
+    // Keep the resting transform for each tree. Only a live hinge or
+    // a gust needs to compose a new rotation when repacking the view.
+    const c=Math.cos(tr.yaw),s=Math.sin(tr.yaw);
+    tr.width=tr.k*(.94+.18*Math.sin(3*tr.yaw));
+    tr.breadth=tr.k*(.98+.16*Math.sin(.073*tr.x+.112*tr.z));
+    tr.xx=c*tr.width;tr.xz=s*tr.breadth;tr.zx=-s*tr.width;tr.zz=c*tr.breadth;
+    tr.offset=(i*673%997)/997;
+  }
+  trees.forEach(indexTree);
   function visit(x,z,r,fn){
     const left=Math.max(0,Math.floor((x-r)/unit)),right=Math.min(cols-1,Math.floor((x+r)/unit));
     const top=Math.max(0,Math.floor((z-r)/unit)),bottom=Math.min(rows-1,Math.floor((z+r)/unit));
@@ -297,15 +349,18 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     return peak+maxGiants;
   }
   const sprays=!dunes&&w.biome!=='snow'?sprayMap(T):null;
-  for(let i=0;i<3;i++){
+  // Thicker air over jungle and snow already hides fine silhouettes
+  // sooner. Keep those batches within their natural visibility range.
+  const extent=jungle?974:w.biome==='snow'?1080:1240;
+  for(let i=0;i<4;i++){
     const mat=new T.MeshLambertNodeMaterial({side:T.DoubleSide,vertexColors:true});
     // The sign encodes fire or frost. The two coatings are mutually
     // exclusive. Cool sky light reaches exposed leaf tips before bark.
     const state=attribute('coating','float'),tip=attribute('twig','float');
     mat.emissiveNode=vec3(.086,.145,.183).mul(state.max(0)).mul(tip.add(.34))
       .add(vec3(.74,.178,.039).mul(state.negate().max(0)).mul(tip.add(.26)));
-    if(sprays)mat.normalNode=normalViewGeometry;
-    if(i!==2){
+    if(sprays||i===3)mat.normalNode=normalViewGeometry;
+    if(i<2){
       if(sprays){
         mat.map=sprays;mat.alphaTest=i?.26:.4;
         thinLeaves(T,mat,tip.mul(tip),scene.userData.leaf?.crown);
@@ -317,17 +372,17 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
       const motion=gust.add(flick.mul(tip).mul(.19)).mul(tip).mul(weather.mul(.105).add(.115)).mul(state.max(0).mul(-.8).add(1));
       mat.positionNode=positionLocal.add(vec3(motion,motion.mul(.36),motion.mul(.52)));
     }
-    const prototype=grow(T,w.biome,i,scene.userData.crownLight!==false);
-    const m=new T.InstancedMesh(prototype,mat,capacity([51,189,650][i]));
+    const prototype=i===3?skyline(T,w.biome):grow(T,w.biome,i,scene.userData.crownLight!==false);
+    const m=new T.InstancedMesh(prototype,mat,capacity([51,189,575,extent][i]));
     const coating=new T.InstancedBufferAttribute(new Float32Array(m.instanceMatrix.count),1);
     // upload() marks each changed range. DynamicDrawUsage would resend
     // the entire allocation on idle frames once the ranges are consumed.
     m.geometry.setAttribute('coating',coating);
-    m.name=['Groves · branch tips','Groves · crowns','Groves · distant'][i];
+    m.name=['Groves · branch tips','Groves · crowns','Groves · distant','Groves · skyline'][i];
     m.castShadow=m.receiveShadow=i===0;
     m.count=0;
     m.boundingSphere=new T.Sphere(new T.Vector3(w.size/2,128,w.depth/2),Math.hypot(w.size,w.depth)*.53);
-    scene.add(m);batches.push(m);
+    (i===3?batches[2]:scene).add(m);batches.push(m);
   }
   let lx=Infinity,ly=0,lz=0,revision=-1,dirty=true;
   const obj=new T.Object3D(),paint=new T.Color();
@@ -339,7 +394,7 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
   far.computeBoundingSphere();
   const reach=1.14*(far.boundingSphere.center.length()+far.boundingSphere.radius);
   const oldView=new T.Frustum(),oldEye=new T.Vector3();
-  let clipped=false,planes=null;
+  let clipped=false,planes=null,travel=4;
   let mirrorX,mirrorZ,terrainRev,wetRev,ceiling;
   function aerial(view,p){
     const eye=view?.eye;
@@ -365,14 +420,14 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     return eye.y>ceiling;
   }
   function shifted(view){
-    if(oldEye.distanceToSquared(view.eye)>16)return true;
+    if(oldEye.distanceToSquared(view.eye)>travel*travel)return true;
     for(let i=0;i<6;i++)if(oldView.planes[i].normal.dot(planes[i].normal)<.999999)return true;
     return false;
   }
   function outside(tr,d){
     // The shared frustum tolerates a 0.08 radian turn. Enlarge with
     // range, plus camera translation between stand repacks.
-    const pad=reach*tr.k+.084*Math.sqrt(d)+6;
+    const pad=reach*tr.k+.084*Math.sqrt(d)+travel+2;
     for(let i=0;i<6;i++){
       const plane=planes[i],n=plane.normal;
       if(n.x*tr.x+n.y*tr.y+n.z*tr.z+plane.constant < -pad)return true;
@@ -561,7 +616,7 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     const y=w.height(x,z);
     if(y<=.3||w.clearAt(x,z))return;
     const tr={x,y,z,k,color:new T.Color(0xdbffca),yaw:x+z,fall:0,dir:0,hp:1,id:trees.length};
-    trees.push(tr);bin(tr).push(tr);
+    trees.push(tr);indexTree(tr,tr.id);
     dirty=true;
   }
   function bloom(x,z,r,giant){
@@ -618,19 +673,22 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
       tr.fall=age;tr.dir=dir;tr.charred=!!charred;falling.add(tr);
     }
   }
-  let generation=0;
+  let generation=0,radius=0;
   function write(tr,m,i){
     const age=tr.fall;
-    const angle=age?Math.min(1.6,age*age*1.9/Math.max(1,tr.k)):0;
-    obj.position.set(tr.x,tr.y,tr.z);
-    // Yaw the hinge first so diagonal cuts lean outward without corkscrewing.
-    if(angle){
-      obj.rotation.set(angle,Math.PI*.5-tr.dir,0,'YXZ');
-      obj.rotateY(tr.yaw-Math.PI*.5+tr.dir);
-    }else obj.rotation.set(tr.bz||0,tr.yaw,-(tr.bx||0),'ZXY');
-    const width=tr.k*(.94+.18*Math.sin(3*tr.yaw));
-    const breadth=tr.k*(.98+.16*Math.sin(.073*tr.x+.112*tr.z));
-    obj.scale.set(width,tr.k,breadth);obj.updateMatrix();
+    const k=tr.fade;
+    if(!age&&!tr.bx&&!tr.bz){
+      obj.matrix.set(tr.xx*k,0,tr.xz*k,tr.x, 0,tr.k*k,0,tr.y, tr.zx*k,0,tr.zz*k,tr.z, 0,0,0,1);
+    }else{
+      obj.position.set(tr.x,tr.y,tr.z);
+      // Yaw the hinge first so diagonal cuts lean outward without corkscrewing.
+      if(age){
+        const angle=Math.min(1.6,age*age*1.9/Math.max(1,tr.k));
+        obj.rotation.set(angle,Math.PI*.5-tr.dir,0,'YXZ');
+        obj.rotateY(tr.yaw-Math.PI*.5+tr.dir);
+      }else obj.rotation.set(tr.bz||0,tr.yaw,-(tr.bx||0),'ZXY');
+      obj.scale.set(tr.width*k,tr.k*k,tr.breadth*k);obj.updateMatrix();
+    }
     const frost=Math.min(1,(tr.ice||0)/3);
     const heat=Math.min(1,(tr.heat||0)*1.8);
     const light=tr.charred?.09:.42+.58*Math.max(0,tr.hp);
@@ -650,14 +708,21 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
   }
   function pack(tr){
     const dx=tr.x-lx,dz=tr.z-lz,horizontal=dx*dx+dz*dz;
-    if(tr.fall>3.5||horizontal>650*650)return;
+    if(tr.fall>3.5||horizontal>radius*radius)return;
     ground(tr);
     const dy=tr.y-ly,d=horizontal+dy*dy;
-    if(d>650*650||tr.y<0)return;
+    const end=radius-92*tr.offset;
+    if(d>=end*end||tr.y<0)return;
     // Ground contact has its own projected footprint and culling.
-    if(d>34*34)shade.trees.push(tr);
-    const m=batches[d<51*51?0:d<189*189?1:2];
-    if(planes&&m===batches[2]&&outside(tr,d))return;
+    if(d>34*34&&d<565*565)shade.trees.push(tr);
+    if(planes&&d>189*189&&outside(tr,d))return;
+    // Spread detail changes across a stand. The last tier tapers in
+    // the haze rather than shedding an entire ring of trees at once.
+    const outer=425+150*tr.offset,middle=161+28*tr.offset;
+    const m=batches[d<51*51?0:d<middle*middle?1:d<outer*outer?2:3];
+    const fade=d>(end-198)**2?(end-Math.sqrt(d))/198:1;
+    if(fade<.04)return;
+    tr.fade=fade*fade*(3-2*fade);
     tr.batch=m;tr.index=m.count++;tr.generation=generation;
     write(tr,m,tr.index);
   }
@@ -681,7 +746,7 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     for(const m of batches){m.lo=Infinity;m.hi=-1;}
     planes=aerial(view,p)?view.frustum.planes:null;
     if(!dirty&&!changed&&clipped===!!planes&&(!planes||!shifted(view))&&
-        Math.abs(p.x-lx)+Math.abs(p.y-ly)+Math.abs(p.z-lz)<5){
+        Math.abs(p.x-lx)+Math.abs(p.y-ly)+Math.abs(p.z-lz)<travel+1){
       if(moving.size){
         // A lone fire, gust or thaw only touches its own instance range.
         for(const tr of moving)if(tr.generation===generation)write(tr,tr.batch,tr.index);
@@ -692,10 +757,15 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     }
     generation++;dirty=false;revision=w.version;lx=p.x;ly=p.y;lz=p.z;
     clipped=!!planes;
+    // At altitude the outer fade spans nearly 200 m. Reuse the pack
+    // over a longer translation, keeping the frustum padded throughout.
+    travel=clipped&&p.y>348?13:4;
     if(clipped){oldView.copy(view.frustum);oldEye.copy(view.eye);}
     for(const m of batches)m.count=0;
     shade.trees.length=0;
-    visit(p.x,p.z,650,pack);
+    const flight=Math.min(1,Math.max(0,(p.y-w.height(p.x,p.z))/300));
+    radius=820+(extent-820)*flight;
+    visit(p.x,p.z,radius,pack);
     upload();
     shade.draw(p,view,true);
   }
@@ -703,6 +773,6 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     get count(){return trees.length;},dispose(){
     if(w.canopyAt===canopyAt)delete w.canopyAt;
     sprays?.dispose();shade.dispose();
-    for(const m of batches){scene.remove(m);m.geometry.dispose();m.material.dispose();m.dispose();}
+    for(const m of batches){m.removeFromParent();m.geometry.dispose();m.material.dispose();m.dispose();}
   }};
 }

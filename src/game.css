@@ -83,6 +83,8 @@ p{line-height:1.45;margin:6px 0;color:#f0ecd9}
 #dock button:not(#cast){padding:calc(7px * var(--s))}
 #dock svg{height:100%;width:100%;stroke:none;overflow:visible}
 #dock .tc-jump,#dock .tc-fly{padding:calc(13px * var(--s))!important}
+#dock .tc-boost{color:#ffe1a7;border-color:#ffdc957d;padding:calc(11px * var(--s))!important}
+#dock .tc-boost[aria-pressed="true"]{color:#162926;background:#ffdb95;border-color:#fff3cf;box-shadow:0 0 12px #ffcf8099}
 #dock .tc-sun{--pc:#ffd586;color:var(--pc);border-color:#ffd586a1}
 #dock .tc-btn.sel{background:var(--pc);color:#10131a;border-color:#fff;box-shadow:0 0 11px color-mix(in srgb,var(--pc) 60%,transparent)}
 #cast{--pc:var(--accent);border-width:2px;background:radial-gradient(#15242c83,#111c26c9)}

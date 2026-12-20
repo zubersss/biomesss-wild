@@ -83,8 +83,30 @@ export function controls(g){
  }
  $('trial').onclick=()=>travel('bench=all&place='+g.world.biome)
  $('stress').onclick=()=>travel('bench=all&place='+g.world.biome+'&million=1')
- const fly=()=>{g.p.flying=!g.p.flying;g.p.vy=g.p.flying?6:0}
- $('fly').onclick=fly
+ const wing=$('fly'),fast=$('boost')
+ let lastFlying,lastBoost
+ function syncFlight(){
+  const p=g.p
+  if(!p.flying)p.boost=false
+  if(lastFlying===p.flying&&lastBoost===p.boost)return
+  lastFlying=p.flying;lastBoost=p.boost
+  wing.classList.toggle('flying',p.flying)
+  wing.setAttribute('aria-pressed',p.flying)
+  fast.setAttribute('aria-pressed',p.boost)
+ }
+ function fly(){
+  const p=g.p
+  p.boost=false;p.flying=!p.flying;p.vy=p.flying?6:0
+  syncFlight()
+ }
+ function boost(){
+  const p=g.p
+  if(!p.flying){p.flying=true;p.vy=9;p.boost=true}
+  else p.boost=!p.boost
+  syncFlight()
+  g.note(p.boost?'Extra Fast Flight':'Normal flight')
+ }
+ wing.onclick=fly;fast.onclick=boost
  function down(e){
   if(g.paused||e.target.closest('input,label'))return
   const button=e.target.closest('button')
@@ -127,6 +149,7 @@ export function controls(g){
   if(g.paused)return
   if(e.code==='Space'){e.preventDefault();g.jump()}
   if(e.code==='KeyF')fly()
+  if(e.code==='KeyB'&&!e.ctrlKey&&!e.metaKey&&!e.altKey)boost()
   if(!g.casting&&e.code==='KeyR')g.cast(g.key,Infinity)
   if(!g.casting&&/^Digit[1-8]$/.test(e.code)){
    const index=Number(e.code.slice(-1))-1
@@ -139,7 +162,7 @@ export function controls(g){
   g.side=motion.x+keys.has('KeyD')-keys.has('KeyA')
   g.forward=motion.z+keys.has('KeyW')-keys.has('KeyS')
   g.up=motion.up||keys.has('Space')
-  $('fly').classList.toggle('flying',g.p.flying)
+  syncFlight()
   if(g.casting)pad.step([...cursor.values()].find(v=>v.kind==='cast')?.gesture)
  }
 }

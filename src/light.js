@@ -1,6 +1,8 @@
 import {firmament,lamps} from './illumination.js'
 import {createReflection} from './reflection.js'
 import {skylight} from './skylight.js'
+import {horizonRidges} from './horizon.js'
+import {vaporAtEye} from './cloud-air.js'
 import {cloudMarch,cloudShadow} from './weather.js'
 import {daylight} from './daylight.js'
 import {createLeafLight} from './leaf-transport.js'
@@ -57,18 +59,19 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  w.flash=(x,y,z)=>{strike.set(x,y,z);bolt.value.set(x,y+85,z);flash.value=1;w.foley?.thunder(x,y,z)}
  const lamp=uniform(new T.Vector3()),watts=uniform(0)
  scene.fog=new T.FogExp2(0xffecd0,.0025)
- const skyShader=(dir,steps=14,origin=cameraPosition)=>{
+ const veil=uniform(scene.fog.color),look=new T.Vector3(),mist=uniform(0)
+ const skyShader=(dir,steps=20,origin=cameraPosition)=>{
   const y=dir.y.max(0),toward=dot(dir,sunDir).max(0)
   const paint=mix(horizon,skyColor,smoothstep(0,.51,y).pow(.52).max(altitude.mul(.56)))
   const clear=atmosphereLight?mix(paint,atmosphereLight.radiance(dir,sunDir,night),night.mul(-.18).add(.34)):paint
   const glow=toward.pow(18).mul(.23).add(toward.pow(310).mul(1.06)).add(smoothstep(.99961,.99989,toward).mul(6))
-  const stars=cloudlight?vault(dir,toward).mul(fog.mul(-.79).add(1)):vault(dir,toward)
-  const air=clear.mul(diffuse).add(disk.mul(glow).mul(night.mul(-.985).add(1)).mul(beam)).add(stars.mul(diffuse))
-  if(cloudlight)return Fn(()=>{
+  const stars=vault(dir,toward).mul(fog.mul(-.79).add(1))
+  const air=horizonRidges(dir,clear.mul(diffuse).add(disk.mul(glow).mul(night.mul(-.985).add(1)).mul(beam)).add(stars.mul(diffuse)),origin,sunDir,night,fog,veil)
+  return Fn(()=>{
     const sky=air.toVar()
-    If(y.greaterThan(.115),()=>{
-     const clouds=cloudMarch(packs,dir,t,sunDir,cloudLight,sky,fog,steps,true,origin,night)
-     sky.assign(mix(sky,clouds,smoothstep(.115,.29,y)))
+    if(cloudlight)If(y.greaterThan(.075),()=>{
+     const clouds=cloudMarch(packs,dir,t,sunDir,cloudLight,sky,fog,steps,origin,night)
+     sky.assign(mix(sky,clouds,smoothstep(.075,.275,y)))
     })
     // The luminous column and its reflection share a physical origin.
     // A distant strike lifts the sky on that side of the valley only.
@@ -80,11 +83,9 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
        .mul(fog.mul(.62).add(.36)).div(distance.mul(.000011).add(1))
      sky.addAssign(vec3(.51,.64,.8).mul(gain))
     })
-    return sky
+    return mix(sky,veil,mist.mul(.67))
   })()
-  const clouds=cloudMarch(packs,dir,t,sunDir,cloudLight,air,fog,steps,false)
-  return mix(air,clouds,smoothstep(.115,.29,y).mul(night.mul(-.76).add(1).add(fog.mul(.71)).min(1)))
-   .add(vec3(.28,.42,.68).mul(flash).mul(fog.add(.06)))
+
  }
  const skyMat=new T.MeshBasicNodeMaterial({side:T.BackSide,depthWrite:false,fog:false})
  skyMat.colorNode=skyShader(normalize(positionWorld.sub(cameraPosition)))
@@ -125,7 +126,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
    })
    distance.mulAssign(1.44)
   })
-  If(reflected.x.lessThan(0),()=>reflected.assign(skyShader(ray,6,pos)))
+  If(reflected.x.lessThan(0),()=>reflected.assign(skyShader(ray,8,pos)))
   // Keep the facet direction for the mirror. Weight its brightness by
   // the amount of sky that can escape the surrounding waves.
   const mu=dot(dir,normal).negate().clamp().toVar(),grazing=mu.oneMinus()
@@ -193,7 +194,9 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  let key=0,fill=0
  let initial=true,elevation=.46
  const shadowX=new T.Vector3(),shadowY=new T.Vector3()
- return {orb,reflection,get night(){return night.value},step(dt,time,p,camera,period,weather,power,nature,prime=false,wetness=0){
+ return {orb,reflection,get night(){return night.value},step(dt,time,p,camera,period,weather,power,nature,prime=false,wetness=0,field=null){
+  camera.getWorldDirection(look)
+  packs.flow.step(dt,field,camera.position,look)
   ripples.step(dt)
   const state=states[period],u=initial?1:1-Math.exp(-2.2*dt)
   if(atmosphereLight)atmosphereLight.phase.value+=(period-atmosphereLight.phase.value)*u
@@ -238,8 +241,11 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
    land.film.water.value=wetness
    land.film.sky.value.copy(horizon.value).lerp(skyColor.value,.48).multiplyScalar(diffuse.value)
   }
-  scene.fog.density=.00255-.00158*altitude.value+fog.value*(cloudlight?.003-.002*altitude.value:.01)+
+  scene.fog.density=.00182-.00117*altitude.value+fog.value*(.00295-.00194*altitude.value)+
    (w.biome==='jungle'?.0018:w.biome==='snow'?.001:0)*(1-.7*altitude.value)
+  const contact=cloudlight?vaporAtEye(packs.vapor.image.data,camera.position,time,fog.value,packs.flow.area.value,packs.flow.curl.value):0
+  mist.value+=(contact-mist.value)*(1-Math.exp(-dt*4.6))
+  scene.fog.density+=mist.value*.0055
   orb.position.copy(power);orb.intensity=power.intensity;orb.distance=power.distance;lamp.value.copy(orb.position);watts.value=orb.intensity
   lightsAtNight.step(time,p,camera,night.value,weather,nature,flash.value,strike)
   land(p,time);updateWater(prime)

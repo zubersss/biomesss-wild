@@ -3,6 +3,7 @@ import {grassTint} from './meadow.js';
 import {canopy} from './canopy.js';
 import {terrainBeam} from './ground-light.js';
 import {reflectRain} from './rain-film.js';
+import {createFoothills} from './foothills.js';
 
 const L=64,S=L+1;
 const sat=x=>Math.min(1,Math.max(0,x));
@@ -55,6 +56,7 @@ const reflectance={prairie:[.15,.26,.086],jungle:[.067,.19,.084],dunes:[.43,.275
 
 function probe(w,n,rows,x,z,sx,sz,bytes,i){
   const h=w.heights,k=z*n+x,y=h[k]+.04,vegetation=reflectance[w.biome];
+  const norm=.13125/Math.sqrt(1+sx*sx+sz*sz);
   let shade=0,r=0,g=0,b=0;
   for(let d=0;d<8;d++){
     const u=axes[d],v=axes[d+2],offset=v*n+u;
@@ -69,11 +71,11 @@ function probe(w,n,rows,x,z,sx,sz,bytes,i){
       if(angle>slope){slope=angle;step=j;}
     }
     if(!step)continue;
-    // Cosine-weighted irradiance blocked by an arc is sin²(angle).
-    // Clamp at a right angle on the far wall of a narrow ravine.
+    // Integrate cosine over the actual tilted hemisphere. The atan2
+    // difference stays continuous past a right angle on a steep bank.
     const delta=slope-tangent;
-    const blocked=slope*tangent<=-1?1:delta*delta/((1+slope*slope)*(1+tangent*tangent));
-    const weight=blocked/(8+.22*step/inv);
+    const angle=Math.atan2(delta,1+slope*tangent);
+    const weight=Math.max(0,delta*slope/(1+slope*slope)-tangent*angle)*norm;
     const q=k+step*offset;
     const rgb=h[q]<0?water:Math.abs(h[q]-w.base[q])>.38?soilBounce:
       h[q]>110?snowcap:slope>1.18?rock:vegetation;
@@ -82,7 +84,7 @@ function probe(w,n,rows,x,z,sx,sz,bytes,i){
   // The RGB channels hold reflected skylight. Alpha is the unobstructed
   // sky. The sum never exceeds one, so a dark scene stays dark.
   bytes[i]=Math.round(r*255);bytes[i+1]=Math.round(g*255);bytes[i+2]=Math.round(b*255);
-  bytes[i+3]=Math.round((1-shade)*255);
+  bytes[i+3]=Math.round(Math.max(0,1-shade)*255);
 }
 
 // The two ridge angles follow sun and moon. Update them with the same
@@ -98,6 +100,22 @@ export function ridgeSlope(h,n,rows,x,z,dx,dz){
   return Math.min(1,rise)
 }
 
+// The moon moves across 0.32/0.91 of an X cell per northward cell.
+// Integer strides missed small neighbouring walls and the near lip.
+const moonSteps=[1,3,6,12,16],moonDir=.32/.91,moonInv=.5/Math.hypot(1,moonDir);
+export function moonRidge(h,n,x,z){
+  const y=h[z*n+x]+.07;
+  let rise=0;
+  for(let i=0;i<moonSteps.length;i++){
+    const d=moonSteps[i],u=x+moonDir*d;
+    if(d>z||u>n-1)break;
+    const a=Math.floor(u),k=(z-d)*n+a;
+    const level=h[k]+(u-a)*(h[k+1]-h[k]);
+    rise=Math.max(rise,(level-y)*moonInv/d);
+  }
+  return Math.min(1,rise)
+}
+
 function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film){
   const m=new T.MeshLambertNodeMaterial();
   const shaft=sunMask?varying(sunMask):float(1)
@@ -108,7 +126,7 @@ function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film){
       if(!input.lightNode?.light?.isDirectionalLight)return super.direct(input,builder)
       const horizons=attribute('ridges','vec2')
       const edge=mix(horizons.x,horizons.y,sunSlope.y)
-      const shadow=smoothstep(.012,.17,edge.sub(sunSlope.x))
+      const shadow=smoothstep(-.075,.075,edge.sub(sunSlope.x))
       const light=input.lightColor.mul(shadow.mul(-.81).add(1)).mul(shaft)
       super.direct({...input,lightColor:rough?light.mul(terrainBeam(input.lightDirection,loose,cliff)):light},builder)
     }
@@ -138,7 +156,10 @@ function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film){
   const ledge=rough?y:float(0)
   const patches=texture(noise,p.add(vec2(.56,-.39).mul(ledge)).mul(1/47).add(hills.rg.mul(.14)));
   const grit=texture(noise,p.add(vec2(-.52,.74).mul(ledge)).mul(vec2(.27,.41)).add(patches.rg.mul(.11)));
-  const dry=clamp(soil.x.add(patches.r.sub(.5).mul(.27)),0,1);
+  // Far beyond the flight boundary a lattice of repeated meadow colours
+  // aliases on the coarser foothills. Keep only broad moisture there.
+  const backdrop=smoothstep(0,190,p.x.negate().max(p.y.negate()).max(p.x.sub(4096)).max(p.y.sub(3840)))
+  const dry=clamp(mix(soil.x,hills.r.mul(.7),backdrop).add(patches.r.sub(.5).mul(.27)),0,1);
   const ridge=patches.g.sub(.5).mul(.21).add(grit.g.sub(.5).mul(.19));
   const pores=grit.b.sub(.5).mul(.19);
   const crest=hills.r.sub(.5).mul(.17).add(hills.g.sub(.5).mul(.21));
@@ -152,9 +173,14 @@ function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film){
   const bedding=y.mul(.52).add(hills.r.mul(8)).add(hills.g.mul(3.5)).add(patches.r.mul(2.6)).add(grit.g.mul(.27))
   const seam=sin(bedding.mul(3.3)).mul(.5).add(.5)
   const strata=sin(bedding).mul(.046).add(smoothstep(.05,.24,seam).sub(.8).mul(.086).mul(relief))
-  const layers=rough?sin(bedding.mul(.34).add(patches.g.mul(.94))).mul(.092):float(0)
+  const layers=rough?sin(bedding.mul(.34).add(patches.g.mul(.94))).mul(.135):float(0)
   const mineral=patches.r.add(strata).add(layers).add(hills.r.sub(.5).mul(.22)).clamp(0,1)
-  const stone=mix(color(0x454641),color(0xb1a993),mineral);
+  const distant=smoothstep(46,220,distance)
+  // Broad seams, escarpments and snow shelves stay legible on high
+  // approach. The two-metre contact grid is unchanged underneath.
+  const band=sin(y.mul(.29).add(hills.r.mul(11)).add(patches.r.mul(1.64)))
+  const ledges=band.mul(.052).add(ridge.mul(.52)).mul(distant)
+  const stone=mix(color(0x404342),color(0xb6aa90),mineral.add(ledges).clamp());
   const sand=mix(color(0xb58450),color(0xf5dca2),patches.r.mul(.34).add(hills.r.mul(.66)));
   let ground,snowcap;
   if(biome==='dunes'){
@@ -181,16 +207,22 @@ function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film){
     const cover=field.x.mul(.76).add(field.y);
     const folds=sin(p.x.mul(.81).add(p.y.mul(1.49)).add(patches.g.mul(3.6)).add(wave))
     const comb=folds.mul(.086).add(grit.g.sub(.5).mul(.32)).mul(relief)
-    const grass=mix(greens,light,opening.mul(cover).add(comb).clamp(0,1));
+    // The visible tips transition to a carpet of sun and wind furrows
+    // over several blade lengths. Broader banks survive the last LOD.
+    const ridgeWind=sin(p.x.mul(.092).add(p.y.mul(.041)).add(hills.g.mul(8.9)).sub(clock.mul(.86)))
+    const gleam=wave.mul(.5).add(.5).mul(ridgeWind.mul(.16).add(.23))
+    const swath=patches.g.sub(.5).mul(.62).add(hills.g.sub(.5).mul(.81)).add(gleam)
+    const aerial=swath.mul(smoothstep(26,150,distance)).mul(jungle?.36:.92)
+    const grass=mix(greens,light,mix(opening.mul(cover).add(comb).add(aerial),hills.g.mul(.46),backdrop).clamp(0,1));
     // Aerial colour wash stays registered with pollen() as petal meshes retire.
     const hollow=sin(p.x.mul(.098).add(p.y.mul(.106))).add(sin(p.x.mul(.272).sub(p.y.mul(.126))).mul(.54));
     const ribbons=sin(p.x.mul(.185).add(p.y.mul(.25)).add(hollow.mul(1.44)).add(1.571)).mul(.53).add(hollow.mul(.25));
     const pigment=mix(color(0xe8614e),color(0xffeb97),smoothstep(-.72,.58,sin(p.x.mul(.104).add(p.y.mul(.143))).add(sin(p.x.mul(.18).sub(p.y.mul(.061)).add(1.571)))));
     const clumps=patches.g.sub(.5).mul(.84).add(grit.r.sub(.5).mul(.36))
-    const petals=smoothstep(.25,.82,ribbons.add(clumps)).mul(jungle?.11:.24)
+    const petals=smoothstep(.34,.91,ribbons.add(clumps)).mul(jungle?.115:.33)
       .mul(patches.g.mul(1.36).add(.27)).mul(smoothstep(12,51,distance));
-    const turf=mix(mix(grass,pigment,petals),stone,cliff);
-    snowcap=smoothstep(92,133,y.add(hills.g.mul(21))).mul(cliff.oneMinus());
+    const turf=mix(mix(grass,pigment,petals.mul(backdrop.oneMinus())),stone,cliff);
+    snowcap=smoothstep(91,121,y.add(hills.g.mul(21)).add(patches.g.mul(11))).mul(cliff.mul(-.91).add(1));
     ground=mix(turf,color(0xdae4e1),snowcap);
   }
   const shore=smoothstep(.34,2.8,y.add(patches.g.mul(.55)));
@@ -213,6 +245,7 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
   const film=world.biome!=='snow'&&scene.userData.wetground!==false?{water:uniform(0),sky:uniform(new T.Color())}:null
   const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope,sunMask,scene.userData.relief!==false,film)
   const N=world.cols||513,rows=world.rows||513,h=world.heights,packed=heights.image.data
+  const foothills=createFoothills(T,scene,world,mat,{probe,ridgeSlope,moonRidge})
   const tiles=(N-1)/L,deep=(rows-1)/L,all=new Map(),pool=[[],[]],stride=heights.image.width
   world.groundStep=(x,z)=>{
     if(x<0||z<0||x>=world.size||z>=world.depth)return 0
@@ -239,9 +272,16 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
       bits|=row|row<<d|row>>>d|
         (changed[k-1]|changed[up-1]|changed[down-1])>>>(32-d)|
         (changed[k+1]|changed[up+1]|changed[down+1])<<(32-d)
-      // The two directional ridge rays read (-d,-2d) and (d,-3d).
+      // The direct sun ray reads (-d,-2d).
       if(2*d<=radius)bits|=changed[k-2*dz]<<d|changed[k-2*dz-1]>>>(32-d)
-      if(3*d<=radius)bits|=changed[k-3*dz]>>>d|changed[k-3*dz+1]<<(32-d)
+    }
+    // Each fractional moon tap reads two adjacent heights, sometimes
+    // straddling bit 31. Propagate either bit across the word boundary.
+    for(let i=0;i<moonSteps.length;i++){
+      const d=moonSteps[i],q=k-d*pitch,x=Math.floor(d*moonDir)
+      const row=changed[q]|changed[q]>>>1|changed[q+1]<<31
+      bits|=row>>>x
+      if(x)bits|=(changed[q+1]|changed[q+1]>>>1)<<(32-x)
     }
     return bits
   }
@@ -302,7 +342,7 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
       const inv=-1/normals[b*3+1]
       const u=x+id%S,v=z+Math.floor(id/S)
       probe(world,N,rows,u,v,normals[b*3]*inv,normals[b*3+2]*inv,data,4*b)
-      ridges.setXY(b,ridgeSlope(h,N,rows,u,v,-1,-2),ridgeSlope(h,N,rows,u,v,1,-3))
+      ridges.setXY(b,ridgeSlope(h,N,rows,u,v,-1,-2),moonRidge(h,N,u,v))
     })
     if(touched)ridges.needsUpdate=horizon.needsUpdate=true
     tile.patch=null
@@ -385,11 +425,12 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
       if(t.dirty||t.patch){if(t.dirty)fill(t);relight(t)}
       if(t.lod!==lod){t.g.setDrawRange(coarse?0:ranges[lod][0],ranges[lod][1]);t.lod=lod}
     }
+    foothills.update(p)
   }
   update.origin=origin
   update.sunSlope=sunSlope.value
   update.film=film
-  update.dispose=()=>{for(const tile of [...all.values(),...pool.flat()]){scene.remove(tile.mesh);tile.g.dispose()}mat.dispose()}
+  update.dispose=()=>{foothills.dispose();for(const tile of [...all.values(),...pool.flat()]){scene.remove(tile.mesh);tile.g.dispose()}mat.dispose()}
   update({x:512,y:8,z:512},0)
   return update
 }

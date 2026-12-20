@@ -33,7 +33,7 @@ const shore=outlook||driftwood||!bench&&params.get('shore')==='1'
 const breach=!bench&&!shore&&!garden&&biome==='prairie'&&params.get('breach')==='1'
 const afterRain=!bench&&params.get('afterrain')==='1'
 const preview=garden||shore||breach||afterRain||params.has('demo')
-const heroData=()=>({x:512,y:0,z:512,vx:0,vy:0,vz:0,yaw:.035,pitch:-.11,flying:false,swimming:false,nextSplash:0,health:100})
+const heroData=()=>({x:512,y:0,z:512,vx:0,vy:0,vz:0,yaw:.035,pitch:-.11,flying:false,boost:false,swimming:false,nextSplash:0,health:100})
 const note=t=>{clearTimeout(note.timer);$('notice').textContent=t;note.timer=setTimeout(()=>{$('notice').textContent=''},3400)}
 function fail(e){
  console.error(e);$('load').hidden=false
@@ -118,7 +118,7 @@ async function start(){
  p.y=world.height(p.x,p.z)
  if(outlook)Object.assign(p,{y:p.y+22,flying:true,yaw:g.period===2?.34:-.42,pitch:g.period===0?.33:.18})
  if(garden)Object.assign(p,{x:562,z:512,y:1.32,yaw:.004,pitch:-.095,flying:true})
- if(+params.get('alt')>0){p.y+=clamp(+params.get('alt'),1,500);p.flying=true;p.pitch=-.86}
+ if(+params.get('alt')>0){p.y=Math.min(620,p.y+clamp(+params.get('alt'),1,620));p.flying=true;p.pitch=outlook?.47:-.86}
  const input=controls(g)
  let reveal=0
  const drift={x:0,z:0}
@@ -129,14 +129,14 @@ async function start(){
   const ice=world.water.frozen(p.x,p.z)
   const swim=!p.flying&&pool-bed>.78&&p.y<pool+.2&&!ice
   const sliding=ice&&!p.flying&&pool>=bed&&p.y<=pool+.11
-  const speed=p.flying?52:swim?3.8:8
+  const speed=p.flying?(p.boost?120:52):swim?3.8:8
   if(swim)world.water.current(p.x,p.z,drift)
   else drift.x=drift.z=0
   p.swimming=swim
   const forward=fwd*(p.flying?Math.cos(p.pitch):1)
   const drag=1-Math.exp(-dt*(p.flying?5:sliding?(.83+Math.hypot(side,fwd)*1.75):swim?5.6:13))
   p.vx+=((forward*s+side*c)*speed+drift.x-p.vx)*drag;p.vz+=((side*s-forward*c)*speed+drift.z-p.vz)*drag
-  if(p.flying)p.vy+=((g.up?34:Math.sin(p.pitch)*fwd*speed)-p.vy)*drag
+  if(p.flying)p.vy+=((g.up?(p.boost?84:34):Math.sin(p.pitch)*fwd*speed)-p.vy)*drag
   else if(swim)p.vy+=((pool-.68-p.y)*36-p.vy*8)*dt
   else p.vy-=(19.6-13*nature.lift(p))*dt
   p.x=clamp(p.x+dt*p.vx,1,world.size-1);p.z=clamp(p.z+dt*p.vz,1,world.depth-1)
@@ -155,7 +155,14 @@ async function start(){
  const boss=document.createElement('div');boss.id='boss';$('hud').appendChild(boss)
  function draw(dt,prime=false){
   input()
-  move(dt*.5);move(dt*.5);project()
+  // Keep collision probes closer than the traveller's 0.8 m diameter.
+  // Include residual speed when leaving boost and simultaneous rise.
+  const speed=Math.hypot(p.vx,p.vy,p.vz)
+  const target=p.flying?(p.boost?147:63):10
+  const peak=speed+Math.max(0,target-speed)*(1-Math.exp(-dt*5))
+  const steps=Math.max(2,Math.ceil(peak*dt/.66))
+  for(let i=0;i<steps;i++)move(dt/steps)
+  project()
   const sim=dt*(g.slow>0?.24:1)
   g.time+=sim;g.shake*=Math.exp(-dt*7)
   g.updateMagic(sim)
@@ -170,7 +177,7 @@ async function start(){
   if(p.health<=0){g.journey(512,512);g.guard=1.5;note('You fell · back in the meadow')}
   life.step(sim,g.time,p,field,g.period,g.rain)
   hero.step(dt,g.time,p,g.casting,catalog.get(g.key).color,g.activeSpell||g.key,world,strata,field,g.weather)
-  light.step(dt,g.time,p,camera,g.period,g.weather,g.power,g.nature,prime,g.wetness)
+  light.step(dt,g.time,p,camera,g.period,g.weather,g.power,g.nature,prime,g.wetness,field)
   meadow.night(light.night)
   meadow.step(sim,g.time,p,field,camera)
   petals.step(sim,g.time,p,field)

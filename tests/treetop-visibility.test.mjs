@@ -4,10 +4,11 @@ import * as T from 'three/webgpu'
 import {uniform} from 'three/tsl'
 import {createTrees} from '../src/trees.js'
 
-function fixture(){
+function fixture(size=1024){
  const scene=new T.Scene(),p={x:514,y:305,z:498}
+ const n=size/2+1
  const world={biome:'prairie',height:()=>5,clearAt:()=>false,version:0,
-  size:1024,depth:1024,cols:513,rows:513,heights:new Float32Array(513**2).fill(5),
+  size,depth:size,cols:n,rows:n,heights:new Float32Array(n*n).fill(5),
   water:{level:()=>0,wet:new Map(),frozen:()=>false}}
  const grove=createTrees(T,scene,world,uniform(0),()=>{})
  const far=scene.getObjectByName('Groves · distant')
@@ -34,6 +35,35 @@ function fixture(){
 }
 
 const key=m=>m.elements[12]+','+m.elements[14]
+test('The outer canopy reaches across valleys, tapers, and survives the 620 m climb',t=>{
+ const {scene,p,grove,look,step}=fixture(3072)
+ t.after(()=>grove.dispose())
+ const canopy=scene.getObjectByName('Groves · skyline')
+ assert.ok(canopy.geometry.index.count/3<=12)
+ p.x=p.z=1536
+ for(const [height,edge] of [[0,820],[300,1240],[620,1240]]){
+  p.y=5+height
+  look(.75,-.84)
+  step()
+  const mat=new T.Matrix4()
+  let far=0,small=0
+  for(let k=0;k<canopy.count;k++){
+   canopy.getMatrixAt(k,mat)
+   const e=mat.elements,d=Math.hypot(e[12]-p.x,e[14]-p.z,height)
+   assert.ok(d<edge&&e[5]>0)
+   if(d>edge-130)far++
+   if(e[5]<.3){
+    assert.ok(d>edge-290)
+    small++
+   }
+  }
+  assert.ok(far>20&&small>20)
+  const version=canopy.instanceMatrix.version
+  step(false)
+  assert.equal(canopy.instanceMatrix.version,version)
+ }
+})
+
 test('Aerial culling keeps visible crowns across turns and the full between-refresh camera sweep',()=>{
  const {scene,far,grove,step,look,records}=fixture()
  scene.userData.treeCull=false;step()

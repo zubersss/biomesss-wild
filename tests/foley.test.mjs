@@ -15,7 +15,10 @@ function rig(t,bench=false,biome='prairie'){
  const node=()=>({connect(next){this.next=next},disconnect(){}})
  windows.AudioContext=class{
   constructor(){contexts.push(this);this.currentTime=0;this.state='running'}
-  createBuffer(n,size,rate){buffers.push({size,rate});return {getChannelData:()=>new Float32Array(size)}}
+  createBuffer(n,size,rate){
+   const data=new Float32Array(size)
+   buffers.push({size,rate,data});return {getChannelData:()=>data}
+  }
   createBufferSource(){return {...node(),playbackRate:param(),stop(at){this.stopAt=at},start(at,offset,duration){
    this.at=at;this.duration=duration;this.offset=offset;sources.push(this)
   }}}
@@ -44,6 +47,49 @@ test('Only a gesture opens the shared noise bank and benchmarks remain silent',t
  assert.equal(r.sources.length,3);assert.ok(r.sources.every(s=>s.loop))
  r.sound.dispose();r.unlock()
  assert.equal(r.contexts[0].state,'closed');assert.equal(r.contexts.length,1)
+})
+test('Wind and soft contacts have bounded peaks, little DC, and less hiss than white noise',t=>{
+ const {buffers,unlock,gains,sound}=rig(t)
+ unlock()
+ assert.ok(gains[0].gain.value>0&&gains[0].gain.value<=.12)
+ for(const {data,rate} of buffers){
+  assert(data.length>=rate*5)
+  let sum=0,power=0,peak=0,change=0,prev=data.at(-1)
+  for(const x of data){
+   sum+=x;power+=x*x;peak=Math.max(peak,Math.abs(x))
+   change+=(x-prev)**2;prev=x
+  }
+  const rms=Math.sqrt(power/data.length)
+  assert(Math.abs(sum/data.length)<.008&&rms>.04&&rms<.19)
+  assert(peak<=.721)
+  assert(change/power<1.7,'white noise would be near 2')
+  assert(Math.abs(data[0]-data.at(-1))<4*rms,'audible loop edge')
+ }
+ const level=gains[0].gain.value
+ sound.mute();sound.mute();assert.equal(gains[0].gain.value,level)
+})
+
+test('Each spell contact stays inside its sample and quiet gain budget',t=>{
+ const {g,p,sources,sound,contexts,unlock}=rig(t)
+ unlock()
+ for(const effect of ['sun','fireball','explosion','wave','guard','lance','bolt','shear','heal','mist','ice','splash','rift','fault']){
+  contexts[0].currentTime+=3
+  const before=sources.length
+  g.visuals.burst(effect,p,p,9)
+  assert.equal(sources.length,before+1,effect)
+  const voice=sources.at(-1)
+  assert(voice.offset>=0&&voice.offset+voice.duration<=6)
+  assert(voice.next.next.gain.peak>0&&voice.next.next.gain.peak<=.58)
+  assert(voice.next.frequency.value<=3500)
+ }
+ for(const mode of ['whirl','gather','lift','crush','drift','fire','push','throw','rain']){
+  Object.assign(g.field,{mode,strength:1})
+  g.rain=1;g.p.vx=52;contexts[0].currentTime+=4;sound.step()
+  for(const s of sources.slice(0,3)){
+   assert(s.next.next.gain.value>=0&&s.next.next.gain.value<.41)
+   assert(s.playbackRate.value>.5&&s.playbackRate.value<1.1)
+  }
+ }
 })
 test('Benchmark installs no audio graph and does no acoustic work',t=>{
  const r=rig(t,true)
@@ -173,7 +219,8 @@ test('Wading leaves the impact to the ripple splash without a second footfall',t
  assert.equal(sources.length,3)
  sound.splash(p.x,p.z,.5,1.3)
  assert.equal(sources.length,4)
- assert(sources[3].next.frequency.value>4000)
+ const hz=sources[3].next.frequency.value
+ assert(hz>2000&&hz<=3200,'wading retains a short, soft splash')
 })
 test('A sprint at 30 fps plays both contacts of each stride',t=>{
  const {p,g,sources,sound,contexts,unlock}=rig(t)

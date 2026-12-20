@@ -6,14 +6,23 @@ import assert from 'node:assert/strict'
 function monitor(){
  const connect=AudioNode.prototype.connect,start=AudioBufferSourceNode.prototype.start
  const history=[]
- let meter,graphCount=0,loops=0,peakVoices=0
+ let ac,graphCount=0,loops=0,peakVoices=0
+ const meters=[]
  AudioNode.prototype.connect=function(to,...args){
   if(to!==this.context.destination)return connect.call(this,to,...args)
   graphCount++
-  meter=this.context.createAnalyser()
-  meter.fftSize=4096
-  connect.call(this,meter,...args)
-  return connect.call(meter,to)
+  ac=this.context
+  // Meter each channel after the master, avoiding cancellation from
+  // a mono downmix. Rejoin both channels without changing their gain.
+  const split=ac.createChannelSplitter(2),join=ac.createChannelMerger(2)
+  connect.call(this,split,...args)
+  for(let i=0;i<2;i++){
+   const meter=ac.createAnalyser()
+   meter.fftSize=32768
+   connect.call(split,meter,i,0);connect.call(meter,join,0,i)
+   meters.push(meter)
+  }
+  return connect.call(join,to)
  }
  // Count overlapping scheduled playback rather than JS 'ended' callbacks.
  // On software rendering those callbacks can run well after the audio stopped.
@@ -34,22 +43,32 @@ function monitor(){
   return result
  }
  window.foleyProbe={
-  stats:()=>({graphCount,loops,shots:history.length,peakVoices,state:meter?.context.state}),
-  async sample(){
-   const ac=meter.context,samples=new Float32Array(meter.fftSize)
-   const deadline=performance.now()+12000,after=ac.currentTime+.44
-   let n=0,sum=0,peak=0,last=-1
-   // Clear old samples and allow the volume and field envelopes to settle.
-   while(n<4){
+  stats:()=>({graphCount,loops,shots:history.length,peakVoices,state:ac?.state}),
+  async sample(settle=.53,duration=.3){
+   const samples=new Float32Array(meters[0].fftSize)
+   const deadline=performance.now()+14000,after=ac.currentTime+settle
+   const sum=[0,0],peaks=[0,0]
+   let n=0,last=after
+   // Accumulate just the newly rendered frames, excluding older audio
+   // in the analyser's history, including when testing the mute switches.
+   while(last<after+duration){
     if(performance.now()>deadline)throw Error('Audio clock stalled in state '+ac.state)
-    await new Promise(done=>setTimeout(done,42))
-    if(ac.currentTime<after||ac.currentTime-last<.04)continue
-    last=ac.currentTime
-    meter.getFloatTimeDomainData(samples)
-    for(const x of samples){sum+=x*x;peak=Math.max(peak,Math.abs(x))}
-    n++
+    await new Promise(done=>setTimeout(done,38))
+    const t=ac.currentTime
+    if(t<=last)continue
+    const count=Math.min(samples.length,Math.round((t-last)*ac.sampleRate))
+    for(let i=0;i<2;i++){
+     meters[i].getFloatTimeDomainData(samples)
+     for(let j=samples.length-count;j<samples.length;j++){
+      const x=samples[j]
+      sum[i]+=x*x;peaks[i]=Math.max(peaks[i],Math.abs(x))
+     }
+    }
+    n+=count;last=t
    }
-   return {rms:Math.sqrt(sum/(n*samples.length)),peak}
+   const db=x=>x>0?Number((20*Math.log10(x)).toFixed(1)):'silent'
+   return {rms:Math.sqrt((sum[0]+sum[1])/(2*n)),peak:Math.max(...peaks),
+    rmsDbFS:sum.map(s=>db(Math.sqrt(s/n))),peakDbFS:peaks.map(db)}
   }
  }
 }
@@ -102,9 +121,12 @@ async function check(gl){
   const before=(await stats()).shots
   await page.tap('#cast')
   assert.ok((await stats()).shots>before,'Cast did not start a one-shot')
+  await page.keyboard.down('w')
+  const footsteps=await page.evaluate(()=>foleyProbe.sample(.33,.85))
+  await page.keyboard.up('w')
 
   // Invoke real effect entry points in a burst. No synthetic audio sources.
-  await page.evaluate(()=>{
+  const impacts=await page.evaluate(()=>{
    const {world,visuals,p}=wild
    for(let i=0;i<120;i++){
     world.flash(p.x,p.y,p.z)
@@ -114,13 +136,21 @@ async function check(gl){
     visuals.burst('explosion',p,p,9)
     visuals.burst('bolt',p,p,6)
    }
+   return foleyProbe.sample(0,.85)
   })
   const result=await stats()
   assert.equal(result.graphCount,1);assert.equal(result.loops,3)
   // Three ambient layers and at most eight effect slots, including a ridge echo.
   assert.ok(result.peakVoices>=8&&result.peakVoices<=11,'Unexpected voice count '+JSON.stringify(result))
   assert.deepEqual(errors,[])
-  console.log(backend,{ambient,whirl,paused,muted,resumed,...result})
+  // Digital full scale is 1, independent of the device's volume control.
+  console.log(backend,{ambient,whirl,footsteps,impacts,paused,muted,resumed,...result})
+  assert(ambient.rms<.004,'Ambient bed too loud')
+  assert(whirl.rms<.012,'Sustained Whirl too loud')
+  for(const sound of [ambient,whirl,footsteps,impacts,resumed]){
+   assert(sound.rms<.025&&sound.peak<.18,'Game output exceeds soft mix limits '+JSON.stringify(sound))
+  }
+  assert(impacts.peak>1e-4,'Stacked impacts were silent')
  }finally{await browser.close()}
 }
 

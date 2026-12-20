@@ -3,6 +3,7 @@
 // IDs on the right are Wild spells, including those in the full wheel.
 const motif=d=>'<path d="'+d+'" stroke="currentColor" stroke-linejoin="round" fill="none" stroke-width="1.6" stroke-linecap="round"/>'
 const ICONS = {
+  boost: '<path d="M4 5.5 10.5 12 4 18.5 M13 5.5 19.5 12 13 18.5" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>',
   fault:motif('M2 17L7 9L10 12 M13 11L16 8L22 17H15 M16 2L9 10L13 13L7 22 M3 5L5 6 M19 5L21 3'),
   slip:motif('M2 9Q6 12 11 8T21 6 M2 13Q6 16 11 12T21 10 M2 17Q6 20 11 16T21 14 M18 2L22 6L17 7'),
   vent:motif('M2 20L8 13H16L22 20Z M10 20L13 16 M8 10Q3 8 8 4 M12 10C16 7 9 6 13 2 M16 10Q21 8 17 5'),
@@ -77,7 +78,7 @@ export function powerPad(g,select,catalog){
  const sun=button('sun',()=>choose(light))
  flip.ariaLabel='Next powers';sword.ariaLabel='Toggle sword';sun.ariaLabel='Lantern or change sky'
  sword.innerHTML=glyph('sword');sun.innerHTML=glyph('sun')
- el('jump').innerHTML=glyph('jump');el('fly').innerHTML=glyph('fly')
+ el('jump').innerHTML=glyph('jump');el('fly').innerHTML=glyph('fly');el('boost').innerHTML=glyph('boost')
  function layout(){
   const s=Math.max(.74,Math.min(1.25,innerHeight/330,innerWidth/435))
   radius=s*46
@@ -89,6 +90,7 @@ export function powerPad(g,select,catalog){
   arc.forEach((b,i)=>polar(b,200+i*24,100,19))
   polar(flip,236,138,15);polar(sword,214,142,15);place(sun,97,201,17)
   place(el('jump'),157,45,29);place(el('fly'),224,42,26);place(pad,66,62,46)
+  place(el('boost'),224,104,25)
   el('range').style.bottom='calc(env(safe-area-inset-bottom) + '+184*s+'px)'
   dock.style.setProperty('--s',s)
  }

@@ -157,3 +157,54 @@ test('A released petal rides the current, then comes to rest on ice',()=>{
   assert.ok(Math.abs(advance(8)-stop)<.03);
   assert.equal(mesh.count,1);
 });
+
+test('Prairie fans carry more tips in the original close-up triangle budget and follow a hillside',t=>{
+  const scene=new T.Scene(),meadow=createMeadow(T,scene,{
+    biome:'prairie',size:1024,depth:1024,cols:513,rows:513,version:0,changed:new Set(),
+    clearAt:()=>false,height:(x,z)=>44+.15*(x-512)-.108*(z-512)
+  });
+  t.after(()=>meadow.dispose());
+  meadow.step(1/30,0,{x:512,y:45,z:512},{mode:'idle'});
+  for(const [index,tips] of [14,9,7].entries()){
+    const g=scene.getObjectByName('Tall grass '+index).geometry;
+    const {position:p,plantRoot:root,plantBed:bed,ink}=g.attributes;
+    assert.equal(g.userData.blades,tips);
+    assert.equal(g.index.count/3,[20,9,7][index]);
+    assert.ok(p.count<=[41,22,17][index]);
+    assert.ok(g.index.array.every(k=>k<p.count));
+    const degree=new Uint8Array(p.count);
+    for(const k of g.index.array)degree[k]++;
+    assert.equal(degree.filter((n,i)=>n===1&&p.getY(i)>0).length,tips);
+    assert.ok(g.instanceCount>100);
+    for(let k=0;k<g.instanceCount;k+=71){
+      const x=(bed.getW(k)%2048)/1024-1,z=Math.floor(bed.getW(k)/2048)/1024-1;
+      const a=bed.getX(k),b=bed.getY(k),size=root.getW(k);
+      for(let i=0;i<p.count;i++)if(p.getY(i)<0){
+        const rise=((x*a+z*b)*ink.getY(i)+(z*a-x*b)*ink.getZ(i)+p.getY(i))*size;
+        const ground=(.15*(a*p.getX(i)-b*p.getZ(i))-.108*(b*p.getX(i)+a*p.getZ(i)))*size;
+        assert.ok(rise<ground&&rise>ground-.09);
+      }
+    }
+  }
+});
+
+test('Prairie still has individual silhouettes at 220 m without another ring or recull at rest',t=>{
+  const scene=new T.Scene(),meadow=createMeadow(T,scene,{
+    biome:'prairie',size:1024,depth:1024,cols:513,rows:513,version:0,changed:new Set(),
+    clearAt:()=>false,height:()=>5
+  });
+  t.after(()=>meadow.dispose());
+  const camera=new T.PerspectiveCamera(54,2,.1,1500);
+  const p={x:512,y:225,z:512};
+  camera.position.set(p.x,p.y,p.z);
+  camera.rotation.x=-Math.PI/2;
+  meadow.step(1/30,1,p,{mode:'idle'},camera);
+  const rings=scene.children.filter(o=>o.name.startsWith('Tall grass '));
+  assert.equal(rings.length,3);
+  const g=rings[2].geometry,root=g.attributes.plantRoot;
+  assert.ok(rings[2].visible&&g.instanceCount>1200);
+  const version=root.version;
+  camera.position.x+=.6;
+  meadow.step(1/30,1.03,p,{mode:'idle'},camera);
+  assert.equal(root.version,version);
+});

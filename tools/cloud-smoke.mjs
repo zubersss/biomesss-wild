@@ -15,6 +15,8 @@ const cases=[
  ['dark',2,.93,67,.33,.36,100],
  ['lake',0,.2,4,-.14,-.1,2],
  ['high',0,0,310,-.53,.044,4],
+ ['base',0,.45,451,.33,.27,15],
+ ['inside',1,.55,590,.24,.18,6],
  ['horizon',0,.2,390,.05,2.2,31],
  ['drift',0,0,23,.41,-.37,34+8/30],
  ['star',2,0,29,.235,.35,82+8/30]
@@ -103,6 +105,28 @@ try{
    assert.deepEqual(errors,[])
   }
   if(mode){
+   // Hold the lens, light and wind clock still. Verify a cast can
+   // change the density field and the disturbance decays on release.
+   const shoot=async (spell,steps)=>{
+    await page.evaluate(([spell,steps])=>{
+     const {scene,camera,light,renderer,p,power,nature}=wild
+     camera.position.set(565,320,517)
+     camera.rotation.set(.61,.32,0,'YXZ');camera.updateMatrixWorld()
+     const field={x:548,y:332,z:484,radius:38,mode:spell,strength:1}
+     for(let j=0;j<steps;j++)light.step(.2,17,p,camera,0,.16,power,nature,false,0,field)
+     renderer.render(scene,camera)
+    },[spell,steps])
+    const img=await page.locator('#world').screenshot({path:out+'/'+spell+'.png'})
+    return 'data:image/png;base64,'+img.toString('base64')
+   }
+   const calm=await shoot('idle',65)
+   for(const name of ['whirl','gather','fire','rain','push','idle']){
+    const img=await shoot(name,name==='idle'?90:15)
+    const result=await page.evaluate(([a,b])=>window.sample(a,b),[img,calm])
+    console.log('cast',name,result)
+    if(name==='idle')assert.ok(result[3]<.5,'Lingering cloud warp')
+    else assert.ok(result[3]>.8,'No cloud change on '+name)
+   }
    const flash=await page.evaluate(async ()=>{
     const {world,camera,renderer,light,p,scene,nature,power}=wild
     p.y=60;camera.position.set(p.x,p.y,p.z)

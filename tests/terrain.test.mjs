@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as T from 'three/webgpu';
-import {createTerrain,terrainIndices,ridgeSlope} from '../src/terrain.js';
+import {createTerrain,terrainIndices,ridgeSlope,moonRidge} from '../src/terrain.js';
 import {grassTint} from '../src/meadow.js';
 
 test('cutting away a ridge opens only the light directions it occluded',()=>{
@@ -14,6 +14,16 @@ test('cutting away a ridge opens only the light directions it occluded',()=>{
   heights[12*40+16]=-3;
   assert.equal(sunlight(),0);
 });
+
+test('A near lip occludes moonlight between grid nodes and reopens after excavation',()=>{
+  const heights=new Float32Array(40*40)
+  heights[19*40+21]=4
+  const ray=moonRidge(heights,40,20,20)
+  assert.ok(ray>.6&&ray<.7)
+  heights.fill(0)
+  assert.equal(moonRidge(heights,40,20,20),0)
+  assert.equal(moonRidge(heights,40,39,0),0)
+})
 
 test('All levels share every two-metre boundary segment, with no gaps or reversed faces',()=>{
   const {indices,ranges}=terrainIndices();

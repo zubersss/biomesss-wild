@@ -1,12 +1,36 @@
-// Nonmusical field sounds. Two short mono noise buffers feed three gently
+// Nonmusical field sounds. Two mono noise buffers feed three gently
 // changing beds and a bounded set of one-shots, all local to this valley.
 const {hypot,min,max,sin,cos}=Math
 const clamp=n=>min(1,max(0,n))
 const ignore=()=>{}
+const masterLevel=.115,sampleRate=22050,bedDuration=6
 const surfaces={
  // air cutoff, footfall cutoff, dry rustle, dry decay, wet damping
- prairie:[650,2300,.21,.22,.3],jungle:[880,3050,.22,.28,.24],
- snow:[360,980,.24,.29,0],dunes:[485,1660,.18,.33,.39]
+ prairie:[720,1780,.165,.25,.3],jungle:[910,2180,.16,.28,.24],
+ snow:[430,960,.17,.31,0],dunes:[545,1440,.15,.33,.39]
+}
+
+// Correlated air pressure at three scales, and a separate bed of irregular
+// soft contacts. Remove very slow drift and crossfade the ends of the loops.
+// Generated only once on unlock. No oscillators, audio worklet or downloads.
+function fillBuffers(air,surface,random){
+ const seam=4096,n=air.length
+ let low=0,mid=0,high=0,dc=0,brush=0,drop=0,swell=.8,goal=.8,remaining=0
+ for(let i=0;i<n+seam;i++){
+  if(--remaining<0){goal=.58+.42*random();remaining=1900+13300*random()}
+  swell+=.00052*(goal-swell)
+  const a=2*random()-1,b=2*random()-1
+  low+=.019*(a-low);mid+=.087*(a-mid);high+=.39*(a-high)
+  dc+=.0032*(low-dc)
+  const body=.63*(low-dc)+.64*mid+.27*high
+  const wind=body*swell
+  brush+=.53*(b-brush)
+  drop=random()<.0031?.18+.72*random():drop*.9905
+  const grain=.39*body+(.16+drop)*(.75*brush+.16*b)
+  const j=i<n?i:i-n,m=i<n?1:1-j/seam
+  air[j]+=m*(max(-.72,min(.72,wind))-air[j])
+  surface[j]+=m*(max(-.72,min(.72,grain))-surface[j])
+ }
 }
 
 export function createFoley(g,host=globalThis.window){
@@ -15,13 +39,14 @@ export function createFoley(g,host=globalThis.window){
  const drift={x:0,z:0},voices=[]
  let ac,master,air,pressure,spray,noise,grit,quiet=false,closed=false
  let stride=0,x=p.x,z=p.z,vy=p.vy,shore=0,bankX=0,bankZ=0,probe=0,seed=1941
+ let gust=0,turn=0,nextWind=0,foot=1
  // Don't perturb the randomness used by the simulation when audio is toggled.
  function random(){seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296}
  function silent(){return quiet||doc.hidden||g.paused||closed}
  function ready(){return ac&&ac.state==='running'&&!silent()}
  function channel(){
   const filter=ac.createBiquadFilter(),gain=ac.createGain(),pan=ac.createStereoPanner?.()
-  filter.type='lowpass';filter.Q.value=-3
+  filter.type='lowpass';filter.Q.value=-4
   gain.gain.value=0
   filter.connect(gain)
   if(pan){gain.connect(pan);pan.connect(master)}else gain.connect(master)
@@ -30,7 +55,8 @@ export function createFoley(g,host=globalThis.window){
  function loop(buffer,hz,rate){
   const v=channel(),s=ac.createBufferSource()
   s.buffer=buffer;s.loop=true;s.playbackRate.value=rate
-  v.filter.frequency.value=hz;s.connect(v.filter);s.start(0,random()*2)
+  v.filter.frequency.value=hz;v.speed=s.playbackRate
+  s.connect(v.filter);s.start(0,random()*bedDuration)
   return v
  }
  function open(){
@@ -40,17 +66,13 @@ export function createFoley(g,host=globalThis.window){
   try{
    if(!ac){
     ac=new Context()
-    master=ac.createGain();master.gain.value=g.paused?0:.42;master.connect(ac.destination)
-    noise=ac.createBuffer(1,66150,22050);grit=ac.createBuffer(1,66150,22050)
-    const a=noise.getChannelData(0),b=grit.getChannelData(0)
-    // Short irregular clusters suggest impacts on leaves, sand or water.
-    for(let i=0,envelope=0;i<a.length;i++){
-     a[i]=2*random()-1
-     envelope=random()<.002?.35+.65*random():envelope*.994
-     b[i]=(2*random()-1)*(.07+.93*envelope)
-    }
-    air=loop(noise,terrain[0],.88);pressure=loop(noise,175,.61);spray=loop(grit,3400,1.04)
+    master=ac.createGain();master.gain.value=0;master.connect(ac.destination)
+    noise=ac.createBuffer(1,sampleRate*bedDuration,sampleRate)
+    grit=ac.createBuffer(1,sampleRate*bedDuration,sampleRate)
+    fillBuffers(noise.getChannelData(0),grit.getChannelData(0),random)
+    air=loop(noise,terrain[0],.88);pressure=loop(noise,175,.61);spray=loop(grit,2100,.96)
     for(let i=0;i<8;i++)voices.push(channel())
+    volume()
    }
    if(ac.state!=='running')ac.resume().catch(ignore)
   }catch{dispose()}
@@ -66,13 +88,16 @@ export function createFoley(g,host=globalThis.window){
   if(d>(slot===0||slot===7?240:115))return
   const blocked=d>9&&w.height(p.x+dx*.5,p.z+dz*.5)>(p.y+y)*.5+1.2
   const range=slot===0||slot===7?40:15
-  const gain=level*(blocked?.48:1)/hypot(1,d/range)
+  const gain=min(.58,level)*(blocked?.48:1)/hypot(1,d/range)
   if(gain<.012)return
   const start=now+delay+d/343,end=start+seconds,top=(blocked?.32:1)/(1+d*.008)
   const s=ac.createBufferSource()
   s.buffer=rough?grit:noise;s.connect(v.filter)
-  v.filter.frequency.setValueAtTime(max(80,hz*top),start)
-  v.filter.frequency.exponentialRampToValueAtTime(max(65,endHz*top),end)
+  const onset=max(80,hz*top),tail=max(65,endHz*top)
+  v.filter.frequency.setValueAtTime(onset,start)
+  // A brief contact followed by a quieter body, with no long filter sweep.
+  v.filter.frequency.exponentialRampToValueAtTime(.28*onset+.72*tail,start+seconds*.32)
+  v.filter.frequency.exponentialRampToValueAtTime(tail,end)
   if(v.pan){
    const rightX=cos(p.yaw),rightZ=sin(p.yaw)
    v.pan.setValueAtTime(.86*(dx*rightX+dz*rightZ)/(d+1),start)
@@ -83,15 +108,15 @@ export function createFoley(g,host=globalThis.window){
   }
   v.gain.setValueAtTime(0,start)
   v.gain.linearRampToValueAtTime(gain,start+attack)
-  v.gain.exponentialRampToValueAtTime(gain*.24,start+seconds*.55)
-  v.gain.exponentialRampToValueAtTime(.0001,end)
+  v.gain.exponentialRampToValueAtTime(gain*(rough?.28:.38),start+seconds*.59)
+  v.gain.exponentialRampToValueAtTime(.00001,end)
   v.end=end;v.source=s
   s.onended=()=>{s.disconnect();if(v.source===s)v.source=null}
-  s.start(start,random()*(3-seconds),seconds)
+  s.start(start,random()*(bedDuration-seconds),seconds)
   return true
  }
  function thunder(x,y,z){
-  if(!hit(0,x,y,z,1.1,360,78,1.95,.066,false,.049))return
+  if(!hit(0,x,y,z,.55,315,102,2.31,.096,false,.049))return
   if(voices[7].end>ac.currentTime)return
   // A second, lower rumble from the strongest ridge facing the listener.
   // Probe only when the first arrival is actually audible. Delaying by
@@ -113,15 +138,15 @@ export function createFoley(g,host=globalThis.window){
     if(score>best){best=score;bx=u;by=h;bz=v;leg=d}
    }
   }
-  if(best)hit(7,bx,by,bz,best*.78,245,79,1.68,.12,false,.049+leg/343)
+  if(best)hit(7,bx,by,bz,best*.47,220,89,1.89,.16,false,.049+leg/343)
  }
  function splash(x,z,strength,radius=1,footprint){
   if(!ready()||voices[1].end>ac.currentTime)return
   const n=clamp(.76*strength+.024*radius)
   if(n<.12&&hypot(x-p.x,z-p.z)>8)return
-  const y=water.level(x,z),volume=.14+.57*n
+  const y=water.level(x,z),volume=.095+.36*n
   if(!footprint){
-   hit(1,x,y,z,volume,4500,680,.2+.43*n,.015,true)
+   hit(1,x,y,z,volume,3200-810*n,980,.21+.44*n,.021,true)
    return
   }
   // The debris solver already combines simultaneous entries. Keep the
@@ -135,14 +160,14 @@ export function createFoley(g,host=globalThis.window){
    const cross=clamp(Math.abs(vx*axisZ-vz*axisX)*.12)
    const sheet=clamp(span*.42)*(.29+.71*cross)
    const along=.64*(vx*axisX+vz*axisZ),scale=span>.01?min(.92,span)/(9+speed):0
-   hit(1,x,y,z,volume*.9,2900+1480*sheet,850+240*sheet,
+   hit(1,x,y,z,volume*.9,2160+950*sheet,850+240*sheet,
     .24+.29*n+.16*sheet,.013+.02*sheet,true,0,(vx-axisX*along)*scale,(vz-axisZ*along)*scale)
   }else{
    // Stone loses horizontal speed quickly. A deeper plunge leaves a
    // muffled cavity collapse, a shallow strike a short, hard slap.
    const deep=clamp((y-w.height(x,z))/max(.5,radius))
    const drag=min(.054,.72/(1+speed))
-   hit(1,x,y,z,volume*(.98-.15*deep),4070-1430*deep,470-310*deep,
+   hit(1,x,y,z,volume*(.98-.15*deep),2680-960*deep,470-310*deep,
     .18+.31*n+.16*deep,.008,true,0,vx*drag,vz*drag)
   }
  }
@@ -151,27 +176,33 @@ export function createFoley(g,host=globalThis.window){
   const depth=water.level(x,z)-y
   const underwater=depth>0&&water.liquid(x,z)?clamp(depth*.9):0
   const damp=max(underwater,terrain[4]*clamp(g.wetness||0))
-  hit(2,x,y,z,(.16+.53*clamp(power))*(1-.64*underwater),
+  hit(2,x,y,z,(.12+.32*clamp(power))*(1-.64*underwater),
    terrain[1]*(1-.76*damp),490-325*damp,.41-.12*damp,.007+.021*underwater,true,.041)
  }
- function chime(){hit(3,p.x,p.y,p.z,.21,1800,4400,.34,.076,true)}
+ function chime(){hit(3,p.x,p.y,p.z,.105,1900,1280,.48,.094,true)}
  function impact(type,from,to,r=3){
   if(!ready())return
   const {x,y,z}=to,u=.4+.6*clamp(r/11)
   switch(type){
-   case 'explosion':hit(4,x,y,z,u,1380,95,.64);break
-   case 'fault':hit(4,x,y,z,u,780,125,.27);break
+   case 'explosion':hit(4,x,y,z,.55*u,940,186,.84,.018);break
+   case 'fault':hit(4,x,y,z,.48*u,620,210,.39,.016,true);break
    case 'splash':splash(x,z,u,r);break
-   case 'ice':hit(5,x,y,z,.58*u,6400,1200,.47,.004,true);break
-   case 'bolt':hit(5,x,y,z,.49,4900,780,.19,.003,true);break
-   case 'mist':hit(5,x,y,z,.19*u,2200,5200,1.18,.19);break
-   case 'heal':hit(3,x,y,z,.33,3200,960,.63,.082,true);break
-   case 'guard':hit(5,x,y,z,.39,1840,360,.28);break
-   case 'rift':hit(5,x,y,z,.33,340,1450,.52,.22);break
-   case 'sun':hit(5,x,y,z,.49*u,450,1800,.74,.39);break
-   case 'lance':if(r>=1)hit(5,from.x,from.y,from.z,.27,2600,700,.17);break
-   case 'shear':hit(5,from.x,from.y,from.z,.34,2900,490,.29,.048);break
-   case 'fireball':case 'wave':hit(5,from.x,from.y,from.z,.44*u,1400,310,.41,.075);break
+   case 'ice':hit(5,x,y,z,.345*u,3460,1300,.58,.011,true);break
+   case 'bolt':hit(5,x,y,z,.35,2890,770,.31,.008,true);break
+   case 'mist':hit(5,x,y,z,.12*u,1300,1020,1.44,.31);break
+   case 'heal':
+    if(g.key==='spring'||g.key==='bridge'||g.key==='reef')splash(x,z,.32,r)
+    else if(g.key==='keep'||g.key==='fault')debris(x,y,z,u)
+    else if(g.key==='vent'||g.key==='slip')hit(3,x,y,z,.21,740,570,.74,.162)
+    else hit(3,x,y,z,.18,1750,980,.85,.135,true)
+    break
+   case 'guard':hit(5,x,y,z,.28,1350,440,.32,.016,true);break
+   case 'rift':hit(5,x,y,z,.18,460,720,.68,.23);break
+   case 'sun':hit(5,x,y,z,.28*u,660,960,.76,.34);break
+   case 'lance':if(r>=1)hit(5,from.x,from.y,from.z,.21,1790,770,.22,.019);break
+   case 'shear':hit(5,from.x,from.y,from.z,.235,1630,610,.34,.06);break
+   case 'fireball':hit(5,from.x,from.y,from.z,.29*u,1120,510,.48,.092,true);break
+   case 'wave':hit(5,from.x,from.y,from.z,.34*u,820,290,.68,.145);break
   }
  }
 
@@ -195,13 +226,13 @@ export function createFoley(g,host=globalThis.window){
   shore=best
   const scale=.75/(1e-8+total+hypot(bx,bz))
   bankX=bx*scale;bankZ=bz*scale
-  if(water.fire.size&&random()<.72){
+  if(water.fire.size&&random()<.48){
    let d=15,a,b
    for(const k of water.fire.keys()){
     const u=2*(k%w.cols),v=2*Math.floor(k/w.cols),dist=hypot(u-p.x,v-p.z)
     if(dist<d){d=dist;a=u;b=v}
    }
-   if(d<15)hit(3,a,w.height(a,b),b,.19+random()*.2,4800,850,.11+.22*random(),.004,true)
+   if(d<15)hit(3,a,w.height(a,b),b,.08+random()*.13,2370,910,.14+.21*random(),.012,true)
   }
   probe=t+.28
  }
@@ -218,13 +249,16 @@ export function createFoley(g,host=globalThis.window){
   if(!landing&&stride<1)return
   stride=landing?0:stride%1
   if(water.liquid(x,z)&&water.level(x,z)>p.y)return // world.ripple handles wading
-  const level=terrain[2]*(landing?1.9:.54+.46*clamp(speed/8))
+  const level=terrain[2]*(landing?1.55:.49+.51*clamp(speed/8))*(.86+.14*random())
   // Damp soil loses the high, loose-grain rustle and stops sooner.
   // The ground stays damp after the rain itself has passed.
   const damp=ice?0:terrain[4]*clamp(g.wetness||0)
-  const decay=min(terrain[3],.36*length/max(1,speed))*(1-.53*damp)
-  const cutoff=(ice?5100:terrain[1])*(.86+.28*random())*(1-damp)
-  hit(6,x,p.y,z,level,cutoff,ice?1500:460-240*damp,decay,.009+.009*damp,true)
+  const decay=min(terrain[3],.36*length/max(1,speed))*(1-.53*damp)*(.93+.07*random())
+  const cutoff=(ice?2710:terrain[1])*(.83+.27*random())*(1-damp)
+  foot=landing?1:-foot
+  const side=landing?0:.145*foot
+  hit(6,x+side*cos(p.yaw),p.y,z+side*sin(p.yaw),level,cutoff,ice?1190:460-240*damp,
+   decay,.016+.009*damp,ice||!landing)
  }
  function step(){
   if(!ready())return
@@ -233,15 +267,26 @@ export function createFoley(g,host=globalThis.window){
   const t=ac.currentTime,f=g.field
   if(t>=probe)listen(t)
   const dx=f.x-p.x,dz=f.z-p.z,d=hypot(dx,f.y-p.y,dz)
-  const force=(f.mode==='whirl'||f.mode==='gather'||f.mode==='push'||f.mode==='throw'||f.mode==='crush'||f.mode==='lift')?
-   clamp(f.strength)/hypot(1,d/max(16,f.radius)):0
+  const reach=clamp(f.strength)/hypot(1,d/max(16,f.radius))
+  const rotating=f.mode==='whirl',held=f.mode==='gather'||f.mode==='crush'
+  const force=rotating||held||f.mode==='push'||f.mode==='throw'||f.mode==='lift'?reach:0
+  const drift=f.mode==='drift'?reach:0
+  const flame=f.mode==='fire'?reach:g.casting&&g.activeSpell==='light'?.13*clamp(g.charge||0):0
   const movement=clamp(hypot(p.vx,p.vy,p.vz)*.024)
   // A storm surrounds the listener even while a second spell controls
   // the field. A local Rain cast fades with distance. Mist stirs air only.
   const storm=g.rain>0
-  const rain=storm?clamp(g.rain):f.mode==='rain'?clamp(f.strength)/hypot(1,d/max(16,f.radius)):0
+  const rain=storm?clamp(g.rain):f.mode==='rain'?reach:0
   const mist=clamp((g.weather||0)-rain)
-  const swell=sin(g.time*.57)+.5*sin(g.time*1.34)
+  // Irregular wind swells shift over seconds. Only update three existing
+  // voices and let Web Audio interpolate between weather observations.
+  if(t>=nextWind){
+   gust=2*random()-1;turn=2*random()-1;nextWind=t+1.4+3.2*random()
+   air.speed.setTargetAtTime(.84+.082*gust,t,.94)
+   pressure.speed.setTargetAtTime(.62+.079*turn,t,1.14)
+   spray.speed.setTargetAtTime(.97-.085*gust,t,.79)
+  }
+  const swell=.64*gust+.36*sin(g.time*.49+turn)
   // A tunnel roof shields the listener from the patter. Blasting it
   // away or walking out restores the sky sound via the same envelopes.
   const roof=g.strata?.ceiling?.(p.x,p.z)
@@ -250,22 +295,26 @@ export function createFoley(g,host=globalThis.window){
   const patter=rain*(sheltered?.22:1-.46*altitude)
   const rightX=cos(p.yaw),rightZ=sin(p.yaw),pan=(dx*rightX+dz*rightZ)/(d+1)
   const bank=bankX*rightX+bankZ*rightZ
-  const wash=shore*(.22+.044*swell),drops=.29*patter
-  const sprayPan=(bank*wash+(storm?0:.8*pan*drops))/max(.0001,wash+drops)
-  air.gain.setTargetAtTime((.074+.016*swell+.185*movement+.014*mist)*(sheltered?.56:1)+.24*force,t,.17)
-  air.filter.frequency.setTargetAtTime(terrain[0]+swell*68+force*590+patter*660+mist*118+movement*420,t,.16)
-  pressure.gain.setTargetAtTime(.41*force+.26*rain*(sheltered?.65:1),t,.17)
-  pressure.filter.frequency.setTargetAtTime(f.mode==='gather'?138:240+42*sin(g.time*4),t,.15)
-  pressure.pan?.setTargetAtTime(.81*force*pan,t,.12)
-  spray.gain.setTargetAtTime(wash+drops,t,.31)
-  spray.filter.frequency.setTargetAtTime(1970+patter*2580+shore*940,t,.24)
-  spray.pan?.setTargetAtTime(sprayPan,t,.22)
+  const wash=shore*(.135+.026*swell),drops=.19*patter
+  const rustle=.086*flame+.044*drift
+  const sprayPan=(bank*wash+.65*pan*((storm?0:drops)+rustle))/max(.0001,wash+drops+rustle)
+  const breeze=(.063+.012*swell+.088*movement+.009*mist)*(sheltered?.56:1)
+  const lift=force*(held?.068:rotating?.154:.115)
+  air.gain.setTargetAtTime(breeze+lift+.039*drift,t,.33)
+  air.filter.frequency.setTargetAtTime(terrain[0]+swell*92+lift*1640+patter*260+mist*75+movement*202,t,.37)
+  air.pan?.setTargetAtTime(.18*turn+pan*.3*force,t,.54)
+  pressure.gain.setTargetAtTime((held?.255:.186)*force+.125*rain*(sheltered?.65:1),t,.25)
+  pressure.filter.frequency.setTargetAtTime(held?174:276+31*swell,t,.32)
+  pressure.pan?.setTargetAtTime(.72*force*pan,t,.21)
+  spray.gain.setTargetAtTime(min(.29,wash+drops+rustle),t,.41)
+  spray.filter.frequency.setTargetAtTime(1470+patter*1270+shore*525+flame*546,t,.36)
+  spray.pan?.setTargetAtTime(sprayPan,t,.34)
  }
  function mute(){quiet=!quiet;volume();return quiet}
  function volume(){
   if(!ac||closed)return
   const t=ac.currentTime
-  master.gain.setTargetAtTime(silent()?0:.42,t,.021)
+  master.gain.setTargetAtTime(silent()?0:masterLevel,t,silent()?.021:.085)
   if(silent())for(const v of voices){
    if(v.source&&v.end>t){
     v.source.stop(t+.04);v.filter.frequency.cancelScheduledValues(t);v.pan?.cancelScheduledValues(t)
