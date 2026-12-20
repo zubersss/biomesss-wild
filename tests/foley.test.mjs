@@ -169,3 +169,76 @@ test('A sprint at 30 fps plays both contacts of each stride',t=>{
  }
  assert.equal(sources.length-3,Math.floor(16*2/3.43))
 })
+
+test('A log entering broadside leaves a brighter, slower wash than an end-on entry',t=>{
+ const {world,p,sound,contexts,sources,unlock}=rig(t)
+ unlock();world.height=()=>-4
+ const shape={timber:true,axisX:1,axisZ:0,span:3,vx:9,vz:0}
+ function entry(){
+  contexts[0].currentTime+=1
+  sound.splash(p.x,p.z,.75,3,shape)
+  const s=sources.at(-1),pan=s.next.next.next.pan
+  return {duration:s.duration,cutoff:s.next.frequency.value,trail:pan.peak}
+ }
+ const end=entry()
+ Object.assign(shape,{axisX:0,axisZ:1})
+ const side=entry()
+ assert(side.cutoff>end.cutoff&&side.duration>end.duration)
+ assert(side.trail>end.trail&&end.trail>0)
+ shape.vx=-9
+ assert.equal(sources.at(-1).next.next.next.pan.peak,side.trail)
+ assert(entry().trail<0)
+ for(let i=0;i<500;i++)sound.splash(p.x,p.z,1,5,shape)
+ assert.equal(sources.length,6)
+})
+
+test('A sinking stone and submerged fragment sound softer at depth, without a second spray',t=>{
+ const {world,p,sound,contexts,sources,unlock}=rig(t)
+ unlock();world.water.liquid=()=>true
+ function contact(depth){
+  contexts[0].currentTime+=1;world.height=()=>-depth
+  sound.splash(p.x,p.z,.8,2,{timber:false,vx:0,vz:0})
+  const splash=sources.at(-1)
+  sound.debris(p.x,-depth,p.z,.8)
+  const rock=sources.at(-1)
+  return {cut:splash.next.frequency.value,tail:splash.next.frequency.tail,duration:splash.duration,
+   rockCut:rock.next.frequency.value,rockGain:rock.next.next.gain.peak}
+ }
+ const edge=contact(.15),deep=contact(3)
+ assert(deep.cut<edge.cut&&deep.tail<edge.tail&&deep.duration>edge.duration)
+ assert(deep.rockCut<edge.rockCut&&deep.rockGain<edge.rockGain)
+ assert.equal(sources.length,7)
+})
+
+test('Opposing banks balance, camera and directed water casts turn the sound between probes',t=>{
+ const {world,g,p,sources,sound,contexts,unlock}=rig(t)
+ unlock();const pan=sources[2].next.next.next.pan
+ world.water.liquid=(x,z)=>Math.abs(x-p.x)===7&&z===p.z
+ sound.step();assert(Math.abs(pan.value)<1e-7)
+ world.water.current=(x,z,out)=>{out.x=x>p.x?4:0}
+ contexts[0].currentTime=.4;sound.step();assert(pan.value>0)
+ p.yaw=Math.PI;sound.step();assert(pan.value<0)
+ world.water.liquid=()=>false
+ contexts[0].currentTime=.8;p.yaw=0
+ Object.assign(g.field,{mode:'rain',strength:1,x:p.x+8})
+ sound.step();assert(pan.value>0)
+ g.field.x-=16;sound.step();assert(pan.value<0)
+ g.rain=.9;sound.step();assert(Math.abs(pan.value)<1e-7)
+ assert.equal(sources.length,3)
+})
+
+test('Storm patter softens inside a vault and in high flight, then returns over open ground',t=>{
+ const {g,p,sources,sound,unlock}=rig(t)
+ unlock();g.rain=1
+ const spray=sources[2].next
+ let roof=Infinity
+ g.strata={ceiling:()=>roof}
+ sound.step();const open=spray.next.gain.value,hz=spray.frequency.value
+ roof=4;sound.step();const vault=spray.next.gain.value
+ assert(vault<open&&spray.frequency.value<hz)
+ p.flying=true;p.y=300;sound.step()
+ assert(spray.next.gain.value<open&&spray.next.gain.value>vault)
+ roof=Infinity;p.y=0;sound.step()
+ assert.equal(spray.next.gain.value,open)
+ assert.equal(sources.length,3)
+})

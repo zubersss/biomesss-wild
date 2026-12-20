@@ -53,6 +53,35 @@ function bottom(p){
     p.h*Math.abs(1-2*(p.qx*p.qx+p.qz*p.qz))+
     p.d*Math.abs(2*(p.qy*p.qz-p.qx*p.qw)));
 }
+// The splash is queued for the next frame. Snapshot the shaft direction
+// and velocity now, before the next rotation or the splash's own current.
+function footprint(out,p,flow){
+  out.vx=p.vx-flow.x;out.vz=p.vz-flow.z;
+  out.axisX=1;out.axisZ=out.span=0;
+  out.timber=!!p.wood||timber.has(p.color);
+  if(!out.timber||!Number.isFinite(p.qw))return;
+  const x=p.qx,y=p.qy,z=p.qz,w=p.qw;
+  let dx,dy,dz,half,side;
+  // Split logs run along local Y. A building can lose a lintel,
+  // upright or floorboard, with its long edge along any local axis.
+  if(p.wood||p.h>=p.w&&p.h>=p.d){
+    dx=2*(x*y-z*w);dy=1-2*(x*x+z*z);dz=2*(y*z+x*w);
+    half=p.wood?p.ry:.5*p.h;side=p.wood?p.rx:.5*Math.max(p.w,p.d);
+  }else if(p.w>p.d){
+    dx=1-2*(y*y+z*z);dy=2*(x*y+z*w);dz=2*(x*z-y*w);
+    half=.5*p.w;side=.5*Math.max(p.h,p.d);
+  }else{
+    dx=2*(x*z+y*w);dy=2*(y*z-x*w);dz=1-2*(x*x+y*y);
+    half=.5*p.d;side=.5*Math.max(p.w,p.h);
+  }
+  const planar=Math.sqrt(dx*dx+dz*dz),tilt=Math.abs(dy);
+  if(!(planar>.001&&half>side))return;
+  // Only the part intersecting the waterline launches a crest. A shaft
+  // dropped almost vertically should make a nearly round entrance.
+  const cross=p.wood?side*planar:Math.max(0,bottom(p)-half*tilt);
+  out.span=planar*Math.min(half-side,cross/Math.max(.001,tilt));
+  out.axisX=dx/planar;out.axisZ=dz/planar;
+}
 // A vault carries the building until its roof actually breaks. Water and
 // loose ice do not serve as load-bearing foundations.
 function bearingHeight(w,x,z,y){
@@ -403,6 +432,7 @@ export class Structures {
     this.world=world;
     this.head=new Int32Array(128*128);
     this.flow={x:0,z:0};
+    this.footprint={timber:false,axisX:1,axisZ:0,span:0,vx:0,vz:0};
     this.leading={};
     this.reset();
   }
@@ -867,7 +897,7 @@ export class Structures {
     this.chipPower=power;this.chipX=p.x;this.chipY=bed;this.chipZ=p.z;
     this.chipType=timber.has(p.color)?'wood':this.world.biome==='snow'?'snow':this.world.biome==='dunes'?'sand':'dust';
   }
-  _wave(p,level,dt,massScale){
+  _wave(p,level,dt,massScale,current){
     if(this.splashDelay>1e-6)return;
     const strength=Math.min(1,-p.vy*(.028+.03*p.radius)*massScale);
     if(strength>this.splash){
@@ -876,6 +906,11 @@ export class Structures {
       this.splashX=p.x-p.vx*elapsed;this.splashZ=p.z-p.vz*elapsed;
       this.splashVX=p.vx;this.splashVZ=p.vz;
       this.splashRadius=Math.min(5,1+p.radius*1.4+strength*massScale);
+      if(!current){
+        current=this.flow;current.x=current.z=0;
+        this.world.water?.current?.(p.x,p.z,current);
+      }
+      footprint(this.footprint,p,current);
     }
   }
   // Both debris pools report water entry here. Merge simultaneous entries
@@ -899,12 +934,12 @@ export class Structures {
     const height=reach||p.radius;
     const draft=immersed(p,level-p.y,height);
     if(!draft)return;
-    if(oldY>=level&&p.y<level&&p.vy<-3)this._wave(p,level,dt,1);
     const floating=p.wood||timber.has(p.color);
     const density=p.wood?logDensity:floating?beamDensity:2.3;
     const flow=this.flow;
     flow.x=flow.z=0;
     water?.current?.(p.x,p.z,flow);
+    if(oldY>=level&&p.y<level&&p.vy<-3)this._wave(p,level,dt,1,flow);
     // Entry resistance depends on the volume actually plunged into the
     // water this step. A grazing edge cannot lose half its speed in one tick.
     let entry=0;
@@ -1066,7 +1101,7 @@ export class Structures {
       const water=this.world.water,level=water?.level(x,z)??0;
       if(this.world.height(x,z)<level&&!water?.frozen?.(x,z)){
         water?.splash?.(x,z,r,u,this.splashVX,this.splashVZ);
-        this.world.ripple?.(x,z,u,r);
+        this.world.ripple?.(x,z,u,r,this.footprint);
         this.world.debrisParticles?.(x,level+.07,z,'water',Math.round(70+680*u),4+9*u);
       }
       this.splashDelay=.1+.07*u;this.splash=0;

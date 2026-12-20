@@ -18,7 +18,7 @@ try{
     if(u.hostname!=='localhost')return route.abort();
     if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:
       '<script type="importmap">{"imports":{"three/tsl":"/three.tsl.js","three/webgpu":"/three.webgpu.js"}}</script>'});
-    if(!/^\/(grains|grain-settle|three\.(core|webgpu|tsl))\.js$/.test(u.pathname))return route.abort();
+    if(!/^\/(grains|grain-settle|grain-water|three\.(core|webgpu|tsl))\.js$/.test(u.pathname))return route.abort();
     const path=fileURLToPath(new URL((u.pathname.startsWith('/grain')?'../src':'../node_modules/three/build')+u.pathname,import.meta.url));
     return route.fulfill({path,contentType:'text/javascript'});
   });

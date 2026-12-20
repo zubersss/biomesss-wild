@@ -75,8 +75,8 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  // Trace reflected rays against the editable height field at increasing distances.
  const ripples=createRipples(w),column=waterColumn(T,uniform,w.biome)
  const focus=createCaustics(T,uniform)
- w.ripple=(x,z,strength,radius)=>{
-  if(ripples.impact(x,z,strength,radius))w.foley?.splash(x,z,strength,radius)
+ w.ripple=(x,z,strength,radius,footprint)=>{
+  if(ripples.impact(x,z,strength,radius,footprint))w.foley?.splash(x,z,strength,radius,footprint)
  }
  const waterMat=new T.MeshBasicNodeMaterial()
  waterMat.colorNode=Fn(()=>{

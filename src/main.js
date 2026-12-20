@@ -16,6 +16,7 @@ import {magic} from './magic.js'
 import {createProjection} from './camera.js'
 import {runBench} from './bench.js'
 import {createFracture} from './fracture.js'
+import {createTimberShade} from './timber-shade.js'
 import {createStrata} from './strata.js'
 import {createDust} from './dust.js'
 import {createFoley} from './foley.js'
@@ -58,9 +59,12 @@ async function start(){
  addEventListener('resize',fit);fit()
  const world=new World(biome),p=heroData(),aim=new T.Vector3(),dir=new T.Vector3()
  const strata=createStrata(T,scene,world),rocks=createFracture(T,scene,world),dust=createDust(T,scene,world)
+ const timberShade=params.get('waterline')==='0'?null:createTimberShade(T,scene,world,rocks.logs)
  world.strata=strata
  scene.userData.craft=params.get('craft')!=='0'
  scene.userData.treeCull=params.get('treecull')!=='0'
+ scene.userData.crownLight=params.get('crownlight')!=='0'
+ scene.userData.grovelight=params.get('grovelight')!=='0'
  scene.userData.grainCull=params.get('graincull')==='1'
  scene.userData.relief=params.get('relief')!=='0'
  scene.userData.wetground=params.get('wetground')!=='0'
@@ -157,6 +161,7 @@ async function start(){
   world.water.step(sim,field,grains.emit,meadow.scorch,g.shower)
   world.step(sim,field)
   rocks.step(sim,field)
+  timberShade?.step(camera.position)
   dust(sim,camera,field,g.time,g.weather)
   guardian.step(sim,g.time,p,g.guard>0,visuals.burst)
   if(p.health<=0){g.journey(512,512);g.guard=1.5;note('You fell · back in the meadow')}

@@ -52,40 +52,93 @@ function rock(T,biome){
 const keys=['x','y','z','vx','vy','vz','spin','rx','ry','rz','mass','radius',
   'brightness','qx','qy','qz','qw','ax','ay','az','rest','asleep','held','flight'];
 
-// Tapered split logs. Uneven break lines continue through the bark,
-// lighter sapwood and exposed heartwood without a texture or alpha test.
+// One sealed mesh for the whole timber pool. Ridges run along the shaft,
+// narrowing onto broken fibres at the two ends. All detail is vertex data.
 function timber(T){
-  const p=[],c=[],tint=new T.Color(),ends=[[],[]],n=10;
-  function tri(a,b,d,color,k){
-    p.push(...a,...b,...d);
-    tint.setHex(color).multiplyScalar(k);
-    for(let j=0;j<3;j++)c.push(tint.r,tint.g,tint.b);
+  const pos=[],colors=[],tint=new T.Color(),n=16,rings=[];
+  function tri(a,b,c,ink,light=1){
+    for(const point of [a,b,c]){
+      pos.push(point[0],point[1],point[2]);
+      tint.setHex(ink??point[3]).multiplyScalar(light);
+      colors.push(tint.r,tint.g,tint.b);
+    }
   }
-  for(let j=0;j<2;j++)for(let i=0;i<n;i++){
-    const a=i*Math.PI*2/n+.05*Math.sin(i*2.67)+.06*j;
-    const r=(j?.96:.89)+.04*Math.cos(i*2.17);
-    const y=(j?-1:1)*(.92+.08*Math.sin(3.25*i+j));
-    const x=r*Math.sin(a),z=r*Math.cos(a);
-    ends[j].push([[x,y,z],[.84*x,y,.84*z],[.62*x,y,.62*z]]);
+  // An irregular sequence of raised, sun-bleached bark, russet and deep
+  // furrows. Keep the same ridges connected even where the stem twists.
+  const bark=[0x966348,0x573729,0xc28e63,0xae7752,0x795039,0x58392a,0xa96e45,0xcc986b,
+    0x694434,0xb98159,0xa47456,0x603b2b,0xd09e72,0x956143,0x714633,0xb67e54];
+  for(let j=0;j<4;j++){
+    const ring=[];
+    for(let i=0;i<n;i++){
+      const groove=i===1||i===5||i===8||i===11||i===14;
+      const a=i*2*Math.PI/n+.062*Math.sin(i*2.3+j*.84)+.048*j;
+      const r=.917+.017*j+.032*Math.sin(i*1.92+j)-Number(groove)*.117;
+      const broken=.89+.075*Math.cos(i*1.26+3*j)+.035*Math.sin(i*2.61);
+      const y=j===0?broken:j===3?-broken:(j===1?.33:-.31)+.115*Math.sin(i*2.28+j);
+      ring.push([r*Math.sin(a),y,r*Math.cos(a),bark[i]]);
+    }
+    rings.push(ring);
   }
-  for(let i=0;i<n;i++){
-    const k=(i+1)%n,a=ends[0][i][0],b=ends[0][k][0],d=ends[1][i][0],e=ends[1][k][0];
-    const shade=.87+.24*Math.cos(i*2.31);
-    tri(a,d,e,0x65422d,shade);tri(a,e,b,0x72513b,shade);
-    for(let j=0;j<2;j++){
-      const l=ends[j][j?k:i],r=ends[j][j?i:k],scale=.94+.06*Math.sin(7*i);
-      for(let step=0;step<2;step++){
-        const color=step?0xe4b97d:0x815035;
-        tri(l[step],r[step],l[step+1],color,scale);
-        tri(l[step+1],r[step],r[step+1],color,scale);
-      }
-      tri([0,j?-.92:.92,0],l[2],r[2],0xbf8556,scale);
+  for(let j=0;j<3;j++)for(let i=0;i<n;i++){
+    if(j===1&&i===10)continue; // joined to the broken branch below
+    const k=(i+1)%n,a=rings[j][i],b=rings[j][k],d=rings[j+1][i],e=rings[j+1][k];
+    const light=.97+.13*Math.cos(i*3.7+j*1.91);
+    tri(a,d,e,j===2&&i===14?0xd6a06b:null,light);
+    tri(a,e,b,j===0&&i===8?0xe0b47e:null,light*.94);
+  }
+  const mantle=pos.length/3;
+  // Replace a patch in the bark, rather than intersecting the trunk with
+  // a second cylinder. The short stub projects less than a third of a radius.
+  const patch=[rings[1][10],rings[2][10],rings[2][11],rings[1][11]];
+  const angle=10.5*2*Math.PI/n+.072,s=Math.sin(angle),c=Math.cos(angle);
+  const collar=[],stub=[];
+  for(let i=0;i<4;i++){
+    const edge=i<2?-1:1,tip=i===0||i===3?1:-1;
+    const h=1.169+.048*Math.cos(i*3);
+    collar.push([.966*s+edge*.154*c,tip*.113,.966*c-edge*.154*s]);
+    stub.push([h*s+edge*.109*c,.068+tip*.069,h*c-edge*.109*s]);
+  }
+  for(let i=0;i<4;i++){
+    const k=(i+1)%4;
+    tri(patch[i],patch[k],collar[k],0x885036);
+    tri(patch[i],collar[k],collar[i],i%2?0xc18a59:0xa86c43);
+    tri(collar[i],collar[k],stub[k],0x76452c);
+    tri(collar[i],stub[k],stub[i],0x9e643c);
+    tri(stub[i],stub[k],[1.157*s,.068,1.157*c],i===0?0xcb9057:0xf2c991);
+  }
+  for(const end of [0,3]){
+    const rim=rings[end],sap=[],heart=[],sign=end?-1:1;
+    const core=[.04,sign*.872,-.034];
+    for(let i=0;i<n;i+=2){
+      const [x,y,z]=rim[i],scale=.733/Math.hypot(x,z);
+      const grain=.47+.045*Math.cos(i*.72+end);
+      sap.push([x*scale,y*.62+sign*.34,z*scale]);
+      heart.push([x*grain+.03,y*.32+sign*.602,z*grain-.026]);
+    }
+    for(let i=0;i<n/2;i++){
+      const j=(i+1)%(n/2),u=end?j:i,v=end?i:j;
+      const a=rim[2*u],b=rim[2*i+1],c=rim[2*v];
+      const shade=.94+.06*Math.cos(3.3*i+end);
+      tri(a,b,sap[u],0xa66d45,shade);
+      tri(b,c,sap[v],0xc08a55,shade);
+      tri(b,sap[v],sap[u],0xe7b776,shade);
+      tri(sap[u],sap[v],heart[u],0xffdb9a,shade);
+      tri(heart[u],sap[v],heart[v],0xebb274,shade);
+      tri(core,heart[u],heart[v],i===end?0x98552d:0xc5804a,shade);
     }
   }
   const g=new T.BufferGeometry();
-  g.setAttribute('position',new T.Float32BufferAttribute(p,3));
-  g.setAttribute('color',new T.Float32BufferAttribute(c,3));
-  g.computeVertexNormals();return g;
+  g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+  g.setAttribute('color',new T.Float32BufferAttribute(colors,3));
+  g.computeVertexNormals();
+  // Soften the long facets without smoothing the splinters or cut faces.
+  const normal=g.getAttribute('normal'),v=new T.Vector3();
+  for(let i=0;i<mantle;i++){
+    v.fromBufferAttribute(normal,i).multiplyScalar(.57);
+    v.x+=pos[i*3]*.43;v.z+=pos[i*3+2]*.43;v.normalize();
+    normal.setXYZ(i,v.x,v.y,v.z);
+  }
+  return g;
 }
 
 export function createFracture(T,scene,w){
@@ -118,7 +171,15 @@ export function createFracture(T,scene,w){
     transform.quaternion.set(p.qx,p.qy,p.qz,p.qw);
     transform.updateMatrix();
     batch.setMatrixAt(i,transform.matrix);
-    if(color)batch.setColorAt(i,tint.setScalar(p.brightness));
+    if(color){
+      if(!p.wood)tint.setScalar(p.brightness);
+      else{
+        if(p.wood===2)tint.setRGB(.69,1,1.36);
+        else tint.setRGB(1.08+.12*p.gy,1.09+.06*p.gx,1.12-.14*p.gy);
+        tint.multiplyScalar(p.brightness);
+      }
+      batch.setColorAt(i,tint);
+    }
     const b=batch.boundingSphere;
     if(!i&&color)b.center.copy(transform.position);
     b.radius=Math.max(b.radius,transform.position.distanceTo(b.center)+4);
@@ -466,6 +527,6 @@ export function createFracture(T,scene,w){
     scene.remove(logs);logs.dispose();logs.geometry.dispose();
     scene.remove(mesh);mesh.dispose();mesh.geometry.dispose();mesh.material.dispose();
   }
-  return {blast,step,save,restore,dispose,get count(){return count;},
+  return {blast,step,save,restore,dispose,logs,get count(){return count;},
     get moving(){return moving;},get captured(){return captured;}};
 }

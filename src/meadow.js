@@ -370,14 +370,25 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
   g.boundingSphere=new T.Sphere(new T.Vector3(),hi+180);
   scene.add(mesh);
   let left=-1e6,top=-1e6,revision=-1,dirty=false,culled=false,snowVersion=-1;
-  function sample(i,j){
+  // The Prairie and Jungle assign blade size from the seed and tint,
+  // independent of elevation. Snow and dunes also test altitude.
+  const fixedSize=!flower&&(w.biome==='prairie'||w.biome==='jungle');
+  // Report whether the compacted buffers could have changed. Losing a
+  // previously occupied site matters as much as gaining a new one.
+  function sample(i,j,terrain=false){
     const key=((i%n+n)%n)+n*((j%n+n)%n),seed=flower?79:37;
     const x=(i+.08+.84*hash(i,j,seed))*spacing,z=(j+.08+.84*hash(i,j,seed+1))*spacing;
-    const off=key*stride;
+    const off=key*stride,previous=sites[off+3];
     sites[off+3]=0;
-    if(x<1||z<1||x>=w.size-1||z>=w.depth-1)return;
+    if(x<1||z<1||x>=w.size-1||z>=w.depth-1)return !!previous;
     const y=w.height(x,z);
-    if(y<.27||w.clearAt(x,z)||y>103||Math.abs(w.height(x+1,z)-y)>.83||Math.abs(w.height(x,z+1)-y)>.83)return;
+    if(y<.27||w.clearAt(x,z)||y>103||Math.abs(w.height(x+1,z)-y)>.83||Math.abs(w.height(x,z+1)-y)>.83)return !!previous;
+    if(terrain&&fixedSize&&previous){
+      sites[off+3]=previous;
+      if(sites[off+1]===Math.fround(y))return false;
+      sites[off+1]=y;
+      return true;
+    }
     const dry=grassTint(x,z),r=hash(i,j,seed+3);
     const growth=roots.growth[(x>>1)+(w.cols-1)*(z>>1)];
     let size=.71+.46*r-.16*dry;
@@ -394,7 +405,7 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
       if(!growth&&(w.biome==='dunes'||w.biome==='snow'))size=0;
       size*=growth===2?1.84:1.09;
     }
-    if(!size)return;
+    if(!size)return !!previous;
     if(flower){
       tint.setHex(w.biome==='jungle'?(r<.15?0xdfba67:0xbb5161):flowerColor(x,z));
       tint.toArray(sites,off+8);
@@ -402,6 +413,7 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
     const a=tau*hash(i,j,seed+2);
     sites[off]=x;sites[off+1]=y;sites[off+2]=z;sites[off+3]=size;
     sites[off+4]=Math.cos(a);sites[off+5]=Math.sin(a);sites[off+6]=dry;sites[off+7]=.83+.31*r;
+    return true;
   }
   function compact(view){
     culled=!!view;
@@ -453,18 +465,37 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
       if(z!==top)for(let j=z>top?top+n:z;j<(z>top?z+n:top);j++)for(let i=x;i<x+n;i++)sample(i,j);
     }
     left=x;top=z;revision=w.version;
-    if(change&&!reset)refresh(edits.x,edits.z,edits.r);
+    if(change&&!reset){
+      const rows=w.terrainRows;
+      const valid=rows&&rows.first<=rows.last&&rows.version===revision&&rows.revision===edits.revision;
+      refresh(edits.x,edits.z,edits.r,valid?rows:null);
+    }
     if(reset||moved||dirty||view?.changed||culled!==!!view||roots.snowVersion!==snowVersion)compact(view);
     snowVersion=roots.snowVersion;
     g.boundingSphere.center.set(eye.x,eye.y,eye.z);
   }
-  function refresh(x,z,r){
+  function refresh(x,z,r,rows){
     if(!r){left=top=-1e6;return;}
     const a=Math.max(top,Math.floor((z-r)/spacing)),b=Math.min(top+n,Math.ceil((z+r)/spacing));
     const c=Math.max(left,Math.floor((x-r)/spacing)),d=Math.min(left+n,Math.ceil((x+r)/spacing));
     if(a>=b||c>=d)return;
-    for(let j=a;j<b;j++)for(let i=c;i<d;i++)sample(i,j);
-    dirty=true;
+    for(let j=a;j<b;j++){
+      let from=c,to=d;
+      if(rows){
+        // An edited sample affects the adjacent 2 m triangles plus
+        // the 1 m slope probe. Use the full jittered cell footprint.
+        const first=Math.max(rows.first,Math.ceil((j*spacing-3)*.5));
+        const last=Math.min(rows.last,Math.floor(((j+1)*spacing+3)*.5));
+        let low=Infinity,high=-Infinity;
+        for(let k=first;k<=last;k++)if(rows.low[k]<=rows.high[k]){
+          low=Math.min(low,rows.low[k]);high=Math.max(high,rows.high[k]);
+        }
+        if(low>high)continue;
+        from=Math.max(c,Math.floor((2*low-3)/spacing));
+        to=Math.min(d,Math.ceil((2*high+3)/spacing));
+      }
+      for(let i=from;i<to;i++)if(sample(i,j,!!rows))dirty=true;
+    }
   }
   return {step,mesh,refresh,dispose(){scene.remove(mesh);m.dispose();g.dispose();}};
 }

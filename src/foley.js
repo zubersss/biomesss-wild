@@ -14,7 +14,7 @@ export function createFoley(g,host=globalThis.window){
  const {world:w,p}=g,water=w.water,terrain=surfaces[w.biome]||surfaces.prairie
  const drift={x:0,z:0},voices=[]
  let ac,master,air,pressure,spray,noise,grit,quiet=false,closed=false
- let stride=0,x=p.x,z=p.z,vy=p.vy,shore=0,bank=0,probe=0,seed=1941
+ let stride=0,x=p.x,z=p.z,vy=p.vy,shore=0,bankX=0,bankZ=0,probe=0,seed=1941
  // Don't perturb the randomness used by the simulation when audio is toggled.
  function random(){seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296}
  function silent(){return quiet||doc.hidden||g.paused||closed}
@@ -58,7 +58,7 @@ export function createFoley(g,host=globalThis.window){
 
  // One slot per family, so a storm, a collapsing wall or a school of fish
  // cannot monopolise the mixer. Reuse the pan/filter/gain chain after decay.
- function hit(slot,x,y,z,level,hz,endHz,seconds,attack=.007,rough=false,delay=0){
+ function hit(slot,x,y,z,level,hz,endHz,seconds,attack=.007,rough=false,delay=0,trailX=0,trailZ=0){
   if(!ready()||!Number.isFinite(x+y+z+level)||level<=0)return
   const v=voices[slot],now=ac.currentTime
   if(v.end>now)return
@@ -73,7 +73,14 @@ export function createFoley(g,host=globalThis.window){
   s.buffer=rough?grit:noise;s.connect(v.filter)
   v.filter.frequency.setValueAtTime(max(80,hz*top),start)
   v.filter.frequency.exponentialRampToValueAtTime(max(65,endHz*top),end)
-  v.pan?.setValueAtTime(.86*(dx*cos(p.yaw)+dz*sin(p.yaw))/(d+1),start)
+  if(v.pan){
+   const rightX=cos(p.yaw),rightZ=sin(p.yaw)
+   v.pan.setValueAtTime(.86*(dx*rightX+dz*rightZ)/(d+1),start)
+   if(trailX||trailZ){
+    const u=dx+trailX,b=dz+trailZ
+    v.pan.linearRampToValueAtTime(.86*(u*rightX+b*rightZ)/(hypot(u,y-p.y,b)+1),start+seconds*.48)
+   }
+  }
   v.gain.setValueAtTime(0,start)
   v.gain.linearRampToValueAtTime(gain,start+attack)
   v.gain.exponentialRampToValueAtTime(gain*.24,start+seconds*.55)
@@ -83,14 +90,44 @@ export function createFoley(g,host=globalThis.window){
   s.start(start,random()*(3-seconds),seconds)
  }
  function thunder(x,y,z){hit(0,x,y,z,1.1,360,78,1.95,.066,false,.049)}
- function splash(x,z,strength,radius=1){
-  if(!ready())return
+ function splash(x,z,strength,radius=1,footprint){
+  if(!ready()||voices[1].end>ac.currentTime)return
   const n=clamp(.76*strength+.024*radius)
   if(n<.12&&hypot(x-p.x,z-p.z)>8)return
-  hit(1,x,water.level(x,z),z,.14+.57*n,4500,680,.2+.43*n,.015,true)
+  const y=water.level(x,z),volume=.14+.57*n
+  if(!footprint){
+   hit(1,x,y,z,volume,4500,680,.2+.43*n,.015,true)
+   return
+  }
+  // The debris solver already combines simultaneous entries. Keep the
+  // sound in that same single slot and never retain its pooled footprint.
+  const {timber,axisX=0,axisZ=0,span=0,vx=0,vz=0}=footprint
+  if(!Number.isFinite(axisX+axisZ+span+vx+vz))return
+  const speed=hypot(vx,vz)
+  if(timber){
+   // A broadside log makes a longer, brighter sheet of spray. End-on
+   // entries cut a narrower channel. Pan with the wake in ripples.js.
+   const cross=clamp(Math.abs(vx*axisZ-vz*axisX)*.12)
+   const sheet=clamp(span*.42)*(.29+.71*cross)
+   const along=.64*(vx*axisX+vz*axisZ),scale=span>.01?min(.92,span)/(9+speed):0
+   hit(1,x,y,z,volume*.9,2900+1480*sheet,850+240*sheet,
+    .24+.29*n+.16*sheet,.013+.02*sheet,true,0,(vx-axisX*along)*scale,(vz-axisZ*along)*scale)
+  }else{
+   // Stone loses horizontal speed quickly. A deeper plunge leaves a
+   // muffled cavity collapse, a shallow strike a short, hard slap.
+   const deep=clamp((y-w.height(x,z))/max(.5,radius))
+   const drag=min(.054,.72/(1+speed))
+   hit(1,x,y,z,volume*(.98-.15*deep),4070-1430*deep,470-310*deep,
+    .18+.31*n+.16*deep,.008,true,0,vx*drag,vz*drag)
+  }
  }
  function debris(x,y,z,power){
-  if(power>.12)hit(2,x,y,z,.16+.53*clamp(power),terrain[1],490,.41,.007,true,.041)
+  if(!ready()||power<=.12||voices[2].end>ac.currentTime)return
+  const depth=water.level(x,z)-y
+  const underwater=depth>0&&water.liquid(x,z)?clamp(depth*.9):0
+  const damp=max(underwater,terrain[4]*clamp(g.wetness||0))
+  hit(2,x,y,z,(.16+.53*clamp(power))*(1-.64*underwater),
+   terrain[1]*(1-.76*damp),490-325*damp,.41-.12*damp,.007+.021*underwater,true,.041)
  }
  function chime(){hit(3,p.x,p.y,p.z,.21,1800,4400,.34,.076,true)}
  function impact(type,from,to,r=3){
@@ -116,7 +153,7 @@ export function createFoley(g,host=globalThis.window){
  // Probe the shoreline only a few times per second. A moving current sounds
  // brighter, a frozen reach goes quiet, and the near bank follows the camera.
  function listen(t){
-  let best=0,bx=0,bz=0
+  let best=0,bx=0,bz=0,total=0
   for(let i=-1;i<=1;i++)for(let j=-1;j<=1;j++){
    const a=p.x+i*7,b=p.z+j*7
    if(!water.liquid(a,b))continue
@@ -124,9 +161,15 @@ export function createFoley(g,host=globalThis.window){
    if(distance>16)continue
    water.current(a,b,drift)
    const amount=(.42+.58*clamp(.25*hypot(drift.x,drift.z)))*(1-distance/16)
-   if(amount>best){best=amount;bx=a-p.x;bz=b-p.z}
+   // Mix the direction, not the volume. Equal currents on opposite
+   // banks cancel instead of flipping the entire wash left to right.
+   const weight=amount*amount
+   best=max(best,amount);total+=weight
+   bx+=(a-p.x)*weight;bz+=(b-p.z)*weight
   }
-  shore=best;bank=.75*(bx*cos(p.yaw)+bz*sin(p.yaw))/(1+hypot(bx,bz))
+  shore=best
+  const scale=.75/(1e-8+total+hypot(bx,bz))
+  bankX=bx*scale;bankZ=bz*scale
   if(water.fire.size&&random()<.72){
    let d=15,a,b
    for(const k of water.fire.keys()){
@@ -170,17 +213,28 @@ export function createFoley(g,host=globalThis.window){
   const movement=clamp(hypot(p.vx,p.vy,p.vz)*.024)
   // A storm surrounds the listener even while a second spell controls
   // the field. A local Rain cast fades with distance. Mist stirs air only.
-  const rain=g.rain>0?clamp(g.rain):f.mode==='rain'?clamp(f.strength)/hypot(1,d/max(16,f.radius)):0
+  const storm=g.rain>0
+  const rain=storm?clamp(g.rain):f.mode==='rain'?clamp(f.strength)/hypot(1,d/max(16,f.radius)):0
   const mist=clamp((g.weather||0)-rain)
   const swell=sin(g.time*.57)+.5*sin(g.time*1.34)
-  air.gain.setTargetAtTime(.074+.016*swell+.24*force+.185*movement+.014*mist,t,.17)
-  air.filter.frequency.setTargetAtTime(terrain[0]+swell*68+force*590+rain*660+mist*118+movement*420,t,.16)
-  pressure.gain.setTargetAtTime(.41*force+.26*rain,t,.17)
+  // A tunnel roof shields the listener from the patter. Blasting it
+  // away or walking out restores the sky sound via the same envelopes.
+  const roof=g.strata?.ceiling?.(p.x,p.z)
+  const sheltered=Number.isFinite(roof)&&p.y<roof
+  const altitude=storm?clamp((p.y-max(w.height(p.x,p.z),water.level(p.x,p.z))-5)/42):0
+  const patter=rain*(sheltered?.22:1-.46*altitude)
+  const rightX=cos(p.yaw),rightZ=sin(p.yaw),pan=(dx*rightX+dz*rightZ)/(d+1)
+  const bank=bankX*rightX+bankZ*rightZ
+  const wash=shore*(.22+.044*swell),drops=.29*patter
+  const sprayPan=(bank*wash+(storm?0:.8*pan*drops))/max(.0001,wash+drops)
+  air.gain.setTargetAtTime((.074+.016*swell+.185*movement+.014*mist)*(sheltered?.56:1)+.24*force,t,.17)
+  air.filter.frequency.setTargetAtTime(terrain[0]+swell*68+force*590+patter*660+mist*118+movement*420,t,.16)
+  pressure.gain.setTargetAtTime(.41*force+.26*rain*(sheltered?.65:1),t,.17)
   pressure.filter.frequency.setTargetAtTime(f.mode==='gather'?138:240+42*sin(g.time*4),t,.15)
-  pressure.pan?.setTargetAtTime(.81*force*(dx*cos(p.yaw)+dz*sin(p.yaw))/(d+1),t,.12)
-  spray.gain.setTargetAtTime(.29*rain+shore*(.22+.044*swell),t,.31)
-  spray.filter.frequency.setTargetAtTime(1970+rain*2580+shore*940,t,.24)
-  spray.pan?.setTargetAtTime(bank*(1-rain),t,.22)
+  pressure.pan?.setTargetAtTime(.81*force*pan,t,.12)
+  spray.gain.setTargetAtTime(wash+drops,t,.31)
+  spray.filter.frequency.setTargetAtTime(1970+patter*2580+shore*940,t,.24)
+  spray.pan?.setTargetAtTime(sprayPan,t,.22)
  }
  function mute(){quiet=!quiet;volume();return quiet}
  function volume(){

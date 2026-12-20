@@ -2,6 +2,7 @@ import {attribute, uint, uniformArray, varying, storage, instanceIndex, uniform,
   vec3, vec4, modelViewMatrix, cameraProjectionMatrix, positionGeometry, modelViewProjection,
   Fn, If, varyingProperty} from 'three/tsl';
 import {createSettling,PARCELS} from './grain-settle.js';
+import {hydro,createWetPages,waterCode,immerse} from './grain-water.js';
 
 // Positions and remaining seconds (negative while bound), velocities and
 // material + tint. Each point owns eight floats, including at full capacity.
@@ -9,7 +10,8 @@ const materials=['sand','snow','grass','leaf','petal','water','ice','fire','ash'
 const dark=[0x86532e,0x859ab0,0x344520,0x233c20,0x8f3425,0x3389a3,0x6494af,0xed4815,0x543f35,0x785634,0x58372b];
 const colors=[0xdeb373,0xeff6ff,0x93913e,0x738038,0xdc934a,0xe5ffff,0xc6ecfa,0xffc349,0x987969,0xb78b50,0xcb9056];
 const modes=['idle','whirl','gather','lift','push','crush','throw','drift','fire','rain','ice','impact','splash','vine'];
-const batch=16, extra=16+8*batch, air=extra+4, travel=air+4, profiles=travel+4, size=profiles+4*materials.length;
+const batch=16, extra=16+8*batch, air=extra+4, travel=air+4, profiles=travel+4;
+const waterProfiles=profiles+4*materials.length,lake=waterProfiles+hydro.length,size=lake+4+10*8;
 // Drag per second, downward acceleration, restitution and wind coupling.
 // Gravity acts on all solid particles. Drag creates different terminal
 // velocities. Heat provides buoyancy for fire and suspended ash.
@@ -26,7 +28,8 @@ const gpuCode=({cols=513,rows=513})=>/* wgsl */`
 struct Source { origin:vec4f, shape:vec4f }
 struct Frame {
   center:vec4f, heading:vec4f, tick:vec4f, span:vec4f, sources:array<Source,16>, bed:vec4f,
-  air:vec4f, travel:vec4f, profiles:array<vec4f,${materials.length}>
+  air:vec4f, travel:vec4f, profiles:array<vec4f,${materials.length}>,
+  hydro:array<vec4f,${materials.length}>,lake:vec4f,surge:array<vec4f,20>
 }
 @group(0) @binding(0) var<uniform> f:Frame;
 @group(0) @binding(1) var<storage,read_write> places:array<vec4f>;
@@ -34,6 +37,7 @@ struct Frame {
 @group(0) @binding(3) var<storage,read> heights:array<f32>;
 @group(0) @binding(4) var<storage,read_write> counts:array<atomic<u32>>;
 @group(0) @binding(5) var<storage,read_write> parcels:array<vec4u>;
+${waterCode(cols,rows)}
 fn hash(i:u32)->u32{
   var v=i*747796405u+2891336453u;
   v=((v>>((v>>28u)+4u))^v)*277803737u;
@@ -107,8 +111,9 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
       let bed=surface(xz).x;
       // Whirl and gravity draw from the actual shoreline. Rain and
       // explicit impact sources keep their assigned materials.
-      if(bed<0.&&mode<=5u){kind=5.;}
-      y=max(0.,bed)+.09+.28*q;
+      let pool=waterAt(xz,bed,0.);
+      if(bed<pool.x&&mode<=5u){kind=select(5.,6.,pool.y>0.);}
+      y=max(pool.x,bed)+.09+.28*q;
     }
     if(sampleGrain){
       let pickup=select(0u,cellAt(xz),src.shape.w==1.&&kind==f.bed.x);
@@ -258,24 +263,49 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     let ridge=surface(midpoint.xz);
     if(midpoint.y<ridge.x+.036){point=midpoint;bed=ridge;}
   }
-  let floatingSurface=bed.x<0.&&(plant||kind==5u||kind==10u||flame);
-  if(floatingSurface){bed=vec3f(0);}
+  let pool=waterAt(point.xz,bed.x,point.y-bed.x);
+  let frozen=pool.y>0.&&pool.x>bed.x;
+  let liquid=pool.x>bed.x&&!frozen;
+  if(frozen){bed=vec3f(pool.x,0,0);}
+  if(liquid&&!bound&&point.y<pool.x+.12){
+    let profile=f.hydro[kind];
+    let rides=profile.y>1.;
+    let under=pool.x+select(profile.x,2.*profile.x,rides)-point.y;
+    if(under>0.){
+      if(flame||kind==5u){life=0.;}
+      if(kind==1u||kind==8u||kind==9u){life=min(life,.55+tint);}
+      let portion=select(1.,min(1.,under/max(.000001,-step.y)),step.y<0.);
+      let wet=dt*portion;
+      // Replace only the submerged share of the air impulse. Let loose
+      // grains dive and resurface through the animated lake, in its flow.
+      let flow=vec3f(pool.z,0.,pool.w);
+      let undo=wet*(drag*(speed-breeze)+vec3f(0.,weight,0.));
+      let rel=speed-flow+undo;
+      let phase=.65-.25*min(1.,abs(rel.y));
+      let fraction=smoothstep(0.,2.*profile.x,under+step.y*portion-phase*rel.y*wet);
+      let k=wet*fraction*(profile.z+profile.w*length(rel));
+      let g=select(9.8,4.2,plant||kind==1u||kind==8u);
+      let after=flow+(rel+vec3f(0.,wet*g*(profile.y*fraction-1.),0.))/(1.+k);
+      point+=mix(undo,after-speed,(.5+.18*k)/(1.+.18*k))*wet;
+      speed=after;
+    }
+  }
   let floorY=bed.x+.036;
   if(point.y<floorY){
     point.y=floorY;
     let grainContact=kind<=1u&&!bound;
     // The last millimetres of the bed shelter settled grains from the
     // ambient current. Magical impulses and strong gusts still lift them.
-    if(grainContact&&!fine){speed-=breeze*(dt*drag/(1.+dt*drag)*(.96-.54*gust));}
+    if(grainContact&&!fine&&!liquid){speed-=breeze*(dt*drag/(1.+dt*drag)*(.96-.54*gust));}
     let normal=normalize(vec3f(-bed.y,1.,-bed.z));
     let closing=max(0.,-dot(normal,speed));
-    let bounce=select(0.,grain.z*(.91+.34*tint),closing>1.1);
+    let bounce=select(0.,grain.z*(.91+.34*tint),closing>1.1&&!liquid);
     let tangent=speed+normal*closing;
     if(grainContact){
       // Coulomb friction limits the tangential impulse in proportion
       // to the normal load. This replaces frame-count-dependent damping.
       let snow=kind==1u;
-      let mu=select(.62,.905,snow);
+      let mu=select(select(.62,.905,snow),.105,frozen);
       let grip=select(mu,mu*.74,dot(tangent,tangent)>.19);
       let slip=max(0.,1.-grip*closing*(1.+bounce)*inverseSqrt(max(.0000001,dot(tangent,tangent))));
       speed=tangent*slip+normal*(closing*bounce);
@@ -288,11 +318,11 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
       // Cohesive snow binds along both supported grid edges. The raw
       // diagonal can be steeper than either edge on a fresh mound.
       let stable=select(dot(bed.yz,bed.yz)<.4356,max(abs(bed.y),abs(bed.z))<.945,snow);
-      if(sampleGrain&&stable&&dot(speed,speed)<.36&&parcels[parcel].x!=0u&&parcels[parcel].y==0u){
+      if(!liquid&&!frozen&&sampleGrain&&stable&&dot(speed,speed)<.36&&parcels[parcel].x!=0u&&parcels[parcel].y==0u){
         parcels[parcel].y=cellAt(point.xz);
       }
     }else{
-      speed=tangent*.75+normal*(closing*bounce);
+      speed=tangent*select(.75,1./(1.+dt*1.5),frozen)+normal*(closing*bounce);
       if(dot(speed,speed)<.012&&dot(bed.yz,bed.yz)<.2025){speed=vec3f(0.);}
     }
     if(kind==5u||flame){life=min(life,.16);}
@@ -302,7 +332,7 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
   if(fine&&!bound){life+=.5*dt;}
   // A small reusable prefix stays on the ground between casts. Queue
   // rotation naturally replaces the old residue as new soil is lifted.
-  if(i<min(1024u,arrayLength(&places)/64u)&&kind<=4u){life=max(life,.2);}
+  if(i<min(1024u,arrayLength(&places)/64u)&&kind<=4u&&!(liquid&&kind==1u)){life=max(life,.2);}
   if(life<=0.||any(point.xz<vec2f(0))||any(point.xz>vec2f(${2*cols-2}.,${2*rows-2}.))){
     places[i]=vec4f(0,-1.e6,0,0);
     return;
@@ -351,7 +381,7 @@ export function syncBed(q,surface,world,version,lastRebuild){
 async function gpuBank(renderer,world,position,velocity){
   const backend=renderer.backend,d=backend.device,q=d.queue;
   const code=d.createShaderModule({label:'Wild grain dynamics',code:gpuCode(world)});
-  const layout=d.createBindGroupLayout({entries:['uniform','storage','storage','read-only-storage','storage','storage']
+  const layout=d.createBindGroupLayout({entries:['uniform','storage','storage','read-only-storage','storage','storage','read-only-storage']
     .map((type,binding)=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type}}))});
   const pipe=d.createPipelineLayout({bindGroupLayouts:[layout]});
   const [move,inspect]=await Promise.all(['simulate','inspect'].map(entryPoint=>
@@ -364,13 +394,15 @@ async function gpuBank(renderer,world,position,velocity){
   const uniforms=d.createBuffer({size:4*size,usage:U.UNIFORM|U.COPY_DST});
   let lastRebuild=-1;
   const surface=d.createBuffer({size:world.heights.byteLength,usage:U.STORAGE|U.COPY_DST});
+  const pages=createWetPages(world.cols||513,world.rows||513);
+  const water=d.createBuffer({size:pages.data.byteLength,usage:U.STORAGE|U.COPY_DST});
   const counts=d.createBuffer({size:12,usage:U.STORAGE|U.COPY_SRC|U.COPY_DST});
   const read=d.createBuffer({size:12,usage:U.COPY_DST|U.MAP_READ});
   const bytes=PARCELS*16;
   const records=d.createBuffer({size:bytes,usage:U.STORAGE|U.COPY_SRC|U.COPY_DST});
   const receipts=d.createBuffer({size:bytes,usage:U.COPY_DST|U.MAP_READ});
   const group=d.createBindGroup({layout,entries:[uniforms,backend.get(position).buffer,
-    backend.get(velocity).buffer,surface,counts,records].map((buffer,binding)=>({binding,resource:{buffer}}))});
+    backend.get(velocity).buffer,surface,counts,records,water].map((buffer,binding)=>({binding,resource:{buffer}}))});
   let version=-1;
   function run(pipeline,n,collect=false){
     const enc=d.createCommandEncoder();
@@ -385,9 +417,14 @@ async function gpuBank(renderer,world,position,velocity){
     step(frame,n,collect){
       const bytes=syncBed(q,surface,world,version,lastRebuild);
       version=world.version;lastRebuild=world.rebuild;
+      const words=pages.pack(world.water);
+      if(words)q.writeBuffer(water,0,pages.data,0,words);
+      frame[lake]=world.water?.wet?.size||0;
+      frame[lake+1]=pages.depth*.001;
+      frame[lake+2]=world.water?.writeSurges?.(frame,lake+4)||0;
       q.writeBuffer(uniforms,0,frame);
       run(move,n,collect);
-      return bytes;
+      return bytes+4*words;
     },
     async collect(accept){
       await receipts.mapAsync(GPUMapMode.READ);
@@ -402,12 +439,13 @@ async function gpuBank(renderer,world,position,velocity){
       read.unmap();
       return {live,moving,captured};
     },
-    dispose(){uniforms.destroy();surface.destroy();counts.destroy();read.destroy();records.destroy();receipts.destroy();}
+    dispose(){uniforms.destroy();surface.destroy();water.destroy();counts.destroy();read.destroy();records.destroy();receipts.destroy();}
   };
 }
 
 // WebGL2 uses a smaller particle pool and the same material and field inputs.
 function cpuBank(world,position,velocity){
+  const flow={x:0,z:0};
   const p=position.array,v=velocity.array,cap=p.length/4;
   const records=new Uint32Array(4*PARCELS);
   function cell(x,z){
@@ -429,8 +467,9 @@ function cpuBank(world,position,velocity){
       p[i]=f[source]+c*off;p[i+2]=f[source+2]+s*off;
       if(style===1){
         const bed=world.height(p[i],p[i+2]);
-        if(bed<0&&mode<=5)kind=5;
-        p[i+1]=Math.max(0,bed)+.14;
+        const pool=world.water?.level(p[i],p[i+2])||0;
+        if(bed<pool&&mode<=5)kind=world.water?.frozen(p[i],p[i+2])?6:5;
+        p[i+1]=Math.max(pool,bed)+.14;
       }else p[i+1]=f[source+1]+random()*(style===2?11:.3);
       p[i+3]=kind===7?.6+1.5*random():17+13*random();
       v[i]=c*force;v[i+1]=force*(style===2?-1:1);v[i+2]=s*force;
@@ -546,32 +585,43 @@ function cpuBank(world,position,velocity){
           p[i]-=.5*dx;p[i+1]-=.5*dy;p[i+2]-=.5*dz;bed=ridge;
         }
       }
-      const buoyant=bed<0&&(plant||kind===5||kind===7||kind===10);
-      const floor=(buoyant?0:bed)+.036;
+      const pool=world.water?.wet?.size?world.water.level(p[i],p[i+2]):0;
+      const frozen=bed<pool&&world.water?.frozen(p[i],p[i+2]);
+      const liquid=bed<pool&&!frozen;
+      if(liquid&&!bound&&p[i+1]<pool+.12){
+        const j=4*kind;
+        if(p[i+1]<pool+hydro[j]*(hydro[j+1]>1?2:1)){
+          if(kind===7||kind===5)life=0;
+          if(kind===1||kind===8||kind===9)life=Math.min(life,.55+seed);
+          world.water?.current(p[i],p[i+2],flow);
+          immerse(p,v,i,kind,pool,dt,dx,dy,dz,drag,weight,bx,by,bz,flow.x,flow.z);
+        }
+      }
+      const floor=(frozen?pool:bed)+.036;
       if(p[i+1]<floor){
         p[i+1]=floor;
         const granular=kind<=1&&!bound;
         let gx=0,gz=0;
-        if(!buoyant&&world.heights){
+        if(!frozen&&world.heights){
           // Match the same two-metre triangles as the compute path.
           const n=world.cols||513,rows=world.rows||513,h=world.heights;
           const sx=Math.max(0,Math.min(n-1.001,p[i]*.5)),sz=Math.max(0,Math.min(rows-1.001,p[i+2]*.5));
           const k=Math.floor(sx)+n*Math.floor(sz),other=sx%1+sz%1>1;
           gx=other?(h[k+n+1]-h[k+n])*.5:(h[k+1]-h[k])*.5;
           gz=other?(h[k+n+1]-h[k+1])*.5:(h[k+n]-h[k])*.5;
-        }else if(!buoyant){
+        }else if(!frozen){
           gx=(world.height(p[i]+1,p[i+2])-world.height(p[i]-1,p[i+2]))*.5;
           gz=(world.height(p[i],p[i+2]+1)-world.height(p[i],p[i+2]-1))*.5;
         }
         const slope2=gx*gx+gz*gz,ny=1/Math.sqrt(1+slope2),nx=-gx*ny,nz=-gz*ny;
-        const shield=granular&&!fine?dt*drag*resistance*(.96-.54*f[air+3]):0;
+        const shield=granular&&!fine&&!liquid?dt*drag*resistance*(.96-.54*f[air+3]):0;
         const vx=v[i]-bx*shield,vy=v[i+1]-by*shield,vz=v[i+2]-bz*shield;
         const closure=Math.max(0,-(nx*vx+ny*vy+nz*vz));
         const tx=vx+nx*closure,ty=vy+ny*closure,tz=vz+nz*closure;
-        const bounce=closure>1.1?aero[k0+2]*(.91+.34*seed):0;
+        const bounce=closure>1.1&&!liquid?aero[k0+2]*(.91+.34*seed):0;
         const speed2=tx*tx+ty*ty+tz*tz;
-        const grip=(kind===1?.905:.62)*(speed2>.19?.74:1);
-        const slip=granular?Math.max(0,1-grip*closure*(1+bounce)/Math.sqrt(Math.max(.0000001,speed2))):.75;
+        const grip=(frozen?.105:kind===1?.905:.62)*(speed2>.19?.74:1);
+        const slip=granular?Math.max(0,1-grip*closure*(1+bounce)/Math.sqrt(Math.max(.0000001,speed2))):frozen?1/(1+dt*1.5):.75;
         v[i]=tx*slip+nx*closure*bounce;
         v[i+1]=ty*slip+ny*closure*bounce;
         v[i+2]=tz*slip+nz*closure*bounce;
@@ -581,7 +631,7 @@ function cpuBank(world,position,velocity){
             p[i]+=mx;p[i+1]+=gx*mx+gz*mz;p[i+2]+=mz;
           }
           const stable=kind===1?Math.max(Math.abs(gx),Math.abs(gz))<.945:slope2<.4356;
-          if(sample(f,i)&&stable&&v[i]**2+v[i+1]**2+v[i+2]**2<.36){
+          if(!liquid&&!frozen&&sample(f,i)&&stable&&v[i]**2+v[i+1]**2+v[i+2]**2<.36){
             const j=4*((i>>2)>>f[extra+1]);
             if(records[j]&&!records[j+1])records[j+1]=cell(p[i],p[i+2]);
           }
@@ -589,7 +639,7 @@ function cpuBank(world,position,velocity){
         if(kind===5||kind===7)life=Math.min(life,.16);
       }
       if(fine&&!bound)life+=.5*dt;
-      if(i/4<Math.min(1024,Math.floor(cap/64))&&kind<=4)life=Math.max(life,.2);
+      if(i/4<Math.min(1024,Math.floor(cap/64))&&kind<=4&&!(liquid&&kind===1))life=Math.max(life,.2);
       if(life<=0||p[i]<0||p[i+2]<0||p[i]>(world.size||1024)||p[i+2]>(world.depth||1024)){p[i+1]=-1e6;p[i+3]=0;}
       else p[i+3]=bound?-life:life;
     }
@@ -712,6 +762,7 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
   const settling=createSettling(world,cap,stats);
   const f=new Float32Array(size);
   f.set(aero,profiles);
+  f.set(hydro,waterProfiles);
   let total=0,queued=0,cursor=0,active=0,serial=0,inactive=0,pending;
   let epoch=0,watch=0,delay=0,reading=null;
   const remnant=Math.min(1024,Math.floor(cap/64));

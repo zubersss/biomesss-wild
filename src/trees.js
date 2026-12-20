@@ -1,6 +1,7 @@
 import {attribute,normalViewGeometry,positionLocal,sin,uniform,vec3} from 'three/tsl';
 import {groveShade} from './grove-shade.js';
 import {thinLeaves} from './leaf-light.js';
+import {shadeCrown} from './crown-exposure.js';
 
 const tau=Math.PI*2;
 function random(seed){
@@ -50,7 +51,7 @@ function sprayMap(T){
 
 // All tiers share branch and crown centres. The most distant silhouette
 // is still three-dimensional when viewed straight down from a flight.
-function grow(T,biome,lod){
+function grow(T,biome,lod,crownLight){
   const pine=biome==='snow',palm=biome==='dunes',jung=biome==='jungle';
   const vertices=[],colors=[],flex=[],indices=[],uv=[],g=new T.BufferGeometry();
   const rand=random(45639),leafRand=random(875);
@@ -179,7 +180,7 @@ function grow(T,biome,lod){
     const a=tau*j/5;
     limb(new V(0,.67,0),new V(.76*Math.cos(a),-.06,.76*Math.sin(a)),.17,.06);
   }
-  const groups=pine?6:palm?5:9,endpoints=[];
+  const groups=pine?6:palm?5:9,endpoints=[],crowns=crownLight?[]:null;
   for(let j=0;j<groups;j++){
     const t=j/groups,a=j*2.4;
     const p=fork.clone().lerp(tip,palm?.91:.04+.87*t);
@@ -191,6 +192,9 @@ function grow(T,biome,lod){
       limb(p,bend,.127,.078);limb(bend,end,.081,.025);
     }else if(lod===1)limb(p,end,.143,.036);
     const r=pine?2.38-1.64*t:palm?1.22:(1.65+.41*rand())*(1-.18*t);
+    // All levels see the same occluders, even when the coarse outline
+    // spans several lobes with a single enlarged branch cluster.
+    if(crowns)crowns.push({x:end.x,y:end.y,z:end.z,r});
     if(lod===2&&(pine||palm?j%2:j!==0&&j!==1&&j!==2&&j!==6&&j!==8))continue;
     crown(end.x,end.y,end.z,r*(lod===2?(pine||palm?1.14:1.26):1),a);
     if(jung&&!lod)endpoints.push(end);
@@ -216,6 +220,7 @@ function grow(T,biome,lod){
   g.setAttribute('color',new T.Float32BufferAttribute(colors,3));
   g.setAttribute('twig',new T.Float32BufferAttribute(flex,1));
   g.setIndex(indices);g.computeVertexNormals();
+  if(crowns)shadeCrown(g,biome,crowns);
   if(!pine&&!palm){
     if(lod<2)g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
     // Light a leaf spray as a volume. Its two sides share the same
@@ -312,7 +317,8 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
       const motion=gust.add(flick.mul(tip).mul(.19)).mul(tip).mul(weather.mul(.105).add(.115)).mul(state.max(0).mul(-.8).add(1));
       mat.positionNode=positionLocal.add(vec3(motion,motion.mul(.36),motion.mul(.52)));
     }
-    const m=new T.InstancedMesh(grow(T,w.biome,i),mat,capacity([51,189,650][i]));
+    const prototype=grow(T,w.biome,i,scene.userData.crownLight!==false);
+    const m=new T.InstancedMesh(prototype,mat,capacity([51,189,650][i]));
     const coating=new T.InstancedBufferAttribute(new Float32Array(m.instanceMatrix.count),1);
     // upload() marks each changed range. DynamicDrawUsage would resend
     // the entire allocation on idle frames once the ranges are consumed.

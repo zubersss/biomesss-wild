@@ -426,7 +426,20 @@ export function watershed(w){
      }
    }
  }
- return {wet,fire,flow,step,rain,freeze,heat,thaw,take,pour,splash,level,current,frozen,liquid,conduct,restore,
+ // Share the lake's short-lived impulses with the particle compute shader.
+ // Each record is two vec4s. The caller owns and reuses this memory.
+ function writeSurges(dst,start){
+   let i=start
+   for(const b of gusts){
+     dst[i++]=b.x;dst[i++]=b.z;dst[i++]=b.r
+     dst[i++]=b.life*b.strength*(b.kind==='splash'?4:.68)
+     dst[i++]=b.u;dst[i++]=b.v
+     dst[i++]=b.kind==='push'?0:b.kind==='spin'?2:1
+     i++
+   }
+   return gusts.length
+ }
+ return {wet,fire,flow,step,rain,freeze,heat,thaw,take,pour,splash,level,current,frozen,liquid,conduct,restore,writeSurges,
    save:()=>Array.from(wet,([k,a])=>a.vx||a.vz?[k,a.depth,a.ice,a.vx,a.vz]:[k,a.depth,a.ice]),
    get revision(){return revision+impulses},get surfaceRevision(){return revision},get soaked(){return soaked}}
 }

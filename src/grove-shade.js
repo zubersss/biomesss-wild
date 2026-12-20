@@ -1,14 +1,25 @@
 import {attribute,dot,texture,uniform,varying,vec2} from 'three/tsl'
+import {treeProfile} from './grove-maps.js'
 
 const {sin,cos,min,max,abs,hypot}=Math
 const saturate=n=>min(1,max(0,n))
 
 // Static projection of a trunk and clustered canopy. Prefilter the
 // individual penumbrae so the distant outline doesn't sparkle on a turn.
-function penumbra(T,pine){
+function penumbra(T,pine,biome){
  const n=64,data=new Uint8Array(n*n*4)
+ const profile=biome&&treeProfile(biome)
  for(let j=0;j<n;j++)for(let i=0;i<n;i++){
   const x=(i+.5)*2/n-1,y=(j+.5)*2/n-1
+  if(profile){
+   // Fit within the original receiver budget. Keep the foot under
+   // the trunk, taper the edges before the receiver mesh runs out.
+   const edge=saturate((1-x*x-y*y)*6)
+   const value=profile(x,(y+.72)*.60)
+   const foot=saturate(1-(x*x+(y+.55)**2)*7)
+   if(i&&j&&i<n-1&&j<n-1)data[4*(i+j*n)+3]=Math.round(255*edge*min(1,value+.32*foot*(1-value)))
+   continue
+  }
   const base=(x*x*4+(y+.48)**2*5)
   let coverage=.76*saturate(1-base)
   for(let k=0;k<9;k++){
@@ -42,14 +53,20 @@ export function groveShade(T,parent,scene,w,height){
   g.setAttribute(name,a)
   return a
  }
- const a=buffer('triA',3),b=buffer('triB',3),c=buffer('triC',3)
+ const fitted=scene.userData.grovelight!==false
+ const a=buffer('triA',fitted?4:3),b=buffer('triB',3),c=buffer('triC',3)
  const stamp=buffer('stamp',4),attributes=[a,b,c,stamp]
- const map=penumbra(T,w.biome==='snow')
+ const map=penumbra(T,w.biome==='snow',fitted?w.biome:null)
  const axes=uniform(new T.Vector4()),base=attribute('position','vec3'),spot=attribute('stamp','vec4')
- const vertex=attribute('triA','vec3').mul(base.x).add(attribute('triB','vec3').mul(base.y))
+ const first=attribute('triA',fitted?'vec4':'vec3')
+ const vertex=first.xyz.mul(base.x).add(attribute('triB','vec3').mul(base.y))
   .add(attribute('triC','vec3').mul(base.z))
  const delta=vertex.xz.sub(spot.xy)
- const tex=varying(vec2(dot(delta,axes.xy),dot(delta,axes.zw)).mul(spot.z).add(.5))
+ // A rise on the receiving triangle intercepts a higher branch. Limit
+ // the local adjustment to keep the decal inside its stitched footprint.
+ const v=dot(delta,axes.zw).mul(spot.z)
+ const rise=fitted?vertex.y.sub(first.w).mul(spot.z).div(2.1*height).clamp(-.10,.10):0
+ const tex=varying(vec2(dot(delta,axes.xy).mul(spot.z),v.add(rise)).add(.5))
  mat.opacityNode=texture(map,tex).a.mul(varying(spot.w.mul(vertex.y.mul(1.8).clamp(0,1))))
  mat.positionNode=vertex
  g.setAttribute('position',new T.Float32BufferAttribute([1,0,0,0,1,0,0,0,1],3))
@@ -59,7 +76,7 @@ export function groveShade(T,parent,scene,w,height){
  m.userData.axes=axes.value;parent.add(m)
  const heights=w.heights,cols=w.cols
  const y=heights?(x,z)=>heights[(x>>1)+(z>>1)*cols]:(x,z)=>w.height(x,z)
- let n=0,cx,cz,scale,shade,projectX,projectZ,span
+ let n=0,cx,cz,scale,shade,projectX,projectZ,span,foot
  let oldX=0,oldZ=0,oldDay=-1,oldHeight=-1,oldWeather=-1
  const lastAngle=new T.Quaternion(),lastEye=new T.Vector3()
  const tiles=Math.ceil(w.size/128),steps=new Uint8Array(tiles*Math.ceil(w.depth/128))
@@ -75,7 +92,8 @@ export function groveShade(T,parent,scene,w,height){
  }
  function triangle(x0,z0,x1,z1,x2,z2){
   if(n>=limit)return
-  a.setXYZ(n,x0,y(x0,z0),z0)
+  if(fitted)a.setXYZW(n,x0,y(x0,z0),z0,foot)
+  else a.setXYZ(n,x0,y(x0,z0),z0)
   b.setXYZ(n,x1,y(x1,z1),z1)
   c.setXYZ(n,x2,y(x2,z2),z2)
   stamp.setXYZW(n++,cx,cz,scale,shade)
@@ -148,6 +166,7 @@ export function groveShade(T,parent,scene,w,height){
    const d=Math.sqrt(d2),opacity=saturate((d-39)/29)*saturate((555-d)/117)*saturate(tr.y*.6)
    if(!opacity)continue
    const k=tr.k,L=k*length
+   foot=tr.y
    cx=tr.x+u*L*.5;cz=tr.z+v*L*.5
    if(planes)for(const plane of planes){
     const normal=plane.normal
