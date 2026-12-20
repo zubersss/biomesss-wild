@@ -24,6 +24,26 @@ export async function weatherPacks(){
  return {atlas:volume(cloud.subarray(0,n),256,64,256),detail:volume(cloud.subarray(n,m),64,64,64),
   fronts:volume(cloud.subarray(m),256,256,0,T.RGBAFormat),waves:volume(frames,128,128,32,T.RGBAFormat)}
 }
+// The ground sees the same front, sculpt and wind drift as the sky.
+// Sample a broad mid-level slice in the vertex stage. The small wisps
+// wash out over the distance from cloud base to receiver.
+function cloudCell(world,h){
+ const uv=world.div(826).add(vec2(.16,.34)),cell=uv.floor()
+ const id=cell.x.mul(7).add(cell.y.mul(13)).add(cell.x.mul(cell.y).mul(3)).mod(16).add(16).mod(16)
+ const st=uv.fract().clamp(.018,.982)
+ const at=vec3(st.x.add(id.mod(4)).mul(.25),h,st.y.add(id.div(4).floor()).mul(.25))
+ const rim=smoothstep(.36,.50,st.x.sub(.5).abs().max(st.y.sub(.5).abs())).oneMinus()
+ return {uv,at,rim}
+}
+export function cloudShadow(pack,p,t,sun,storm){
+ const slope=sun.xz.div(sun.y.max(0).pow(2).add(.013).sqrt())
+ const world=p.xz.add(slope.mul(float(811).sub(p.y))).sub(vec2(t.mul(5.4),t.mul(1.85)))
+ const {uv,at,rim}=cloudCell(world,.5)
+ const front=texture(pack.fronts,uv.mul(.124)).level(0)
+ const cover=smoothstep(.23,.49,front.g.add(storm.mul(.41)))
+ const body=smoothstep(.018,.53,texture3D(pack.atlas,at).level(0).r)
+ return body.mul(cover).mul(rim).mul(.54).oneMinus()
+}
 // A world-anchored horizontal slice through BMCL's hero atlas. The cell
 // hash selects the sculpt, with slow wind advection in metres. The sky
 // and the reflected ray take the same route, at different sample counts.
@@ -38,15 +58,10 @@ export function cloudMarch(pack,dir,t,sun,lit,air,storm,steps){
   Loop(steps,({i})=>{
    const h=float(i).add(.5).div(steps)
    const world=start.add(dir.xz.mul(h.mul(352).div(dy))).toVar()
-   const uv=world.div(826).add(vec2(.16,.34))
+   const {uv,at,rim}=cloudCell(world,h)
    const front=texture(pack.fronts,uv.mul(.124)).level(0)
-   const cell=uv.floor()
-   const id=cell.x.mul(7).add(cell.y.mul(13)).add(cell.x.mul(cell.y).mul(3)).mod(16).add(16).mod(16)
-   const st=uv.fract().clamp(.018,.982)
-   const at=vec3(st.x.add(id.mod(4)).mul(.25),h,st.y.add(id.div(4).floor()).mul(.25))
    const billow=texture3D(pack.atlas,at).level(0).toVar()
    const wisps=texture3D(pack.detail,vec3(world.x.mul(.0025),h,world.y.mul(.0025))).level(0)
-   const rim=smoothstep(.36,.50,st.sub(.5).abs().max(.0).x.max(st.y.sub(.5).abs())).oneMinus()
    const body=smoothstep(.025,.48,billow.r.add(wisps.r.sub(.48).mul(.13)))
    const veil=smoothstep(.44,.82,front.r.add(storm.mul(.35)).add(wisps.r.mul(.12))).mul(h.oneMinus()).mul(.18)
    const cover=smoothstep(.23,.49,front.g.add(storm.mul(.41)))

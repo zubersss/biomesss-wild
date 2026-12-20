@@ -12,6 +12,16 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 ## Integrated
 
+### Natural light and motion, Dec 20
+
+- [Daylight shore](https://zubersss.github.io/biomesss-wild/nightfall/?shore=1&sky=0) and [sunset](https://zubersss.github.io/biomesss-wild/nightfall/?shore=1&sky=1) use the same practice camera. Use `cloudshade=0` to isolate the cost of the projected clouds and `mirror=0` for the lightweight water view. The ground reads one sample each of the sky front and cloud body per vertex. Its shadow is an approximation at 811 m, with diffuse light preserved.
+- `src/daylight.js` holds ten atmospheric integrations and eight rows of cloud transmission selected from a 22-angle, 20-depth A100 sweep. The latter used two seeds, 4,194,304 photons per condition and a 640-interaction limit. Maximum between-seed difference was 0.00138 and maximum reported residual was 0.00002. `tools/natural-light.py` reproduces the model with an independent sampling order. Both Python studies support `--quick` for local checks.
+- Grass, bark, flowers, the traveller's cloth and water use softer colors. Weather and local forces animate the cloth. Crown shadows follow edited terrain. The milder rock seams are tied to elevation. Aurora veils come from active effects.
+- Gather protects held grains under emitter pressure. Sliding, crest crossings, loss of support and blast wake-up have regression tests. Water carries momentum through shallow channels and saves. `tools/grain-study.py` compares several timestep choices on slopes and free flight using held-out grains. Its reference is a finer numerical model. Reject any trial that worsens landing or bounce accuracy.
+- The mobile WebGPU default remains 196,608 slots. Use [a million grains](https://zubersss.github.io/biomesss-wild/nightfall/?million=1&shore=1) for a separate stress test. Local readback verified one million captured, then one million moving after release. WebGL2 has a 12,288-slot fallback. Both renderers moved 82.8496 cubic metres in the transport test with zero net error. Test the combined phone route for real frame pacing.
+
+### Earlier Nightfall work
+
 Water reflects nearby objects at the selected water level. The sky, heightfield trace and ripples still work without the auxiliary view. Terrain edits update the ridge angles, diffuse horizon, water height data and grain collision buffer. Calibrated atmosphere and water tables are in `src/skylight.js`, with the reproducer in `tools/nightfall-sky.py`. The 45 spells include five on the fourth page. Trees, buildings, falling timber, wildlife, fish, swifts and ice interact with the new effects.
 
 ## Verify

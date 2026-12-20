@@ -110,6 +110,72 @@ test('A charged throw travels with the swept collision centre at multiple frame 
   }
 });
 
+test('Repeated bursts on a saturated hold preserve the original material through launch and recapture',async()=>{
+  const scene=new THREE.Scene(),bank=await fixture(scene,4096);
+  const f={...player,mode:'gather',radius:12,strength:1,dx:0,dy:0,dz:-1};
+  bank.emit(512,5,512,'wood',4096,1);
+  const v=scene.children[0].geometry.attributes.grainMotion;
+  function timber(){
+    let n=0;
+    for(let i=0;i<v.count;i++)if(Math.floor(v.getW(i))===10)n++;
+    return n;
+  }
+  for(let i=0;i<90;i++)bank.step(1/30,i/30,player,f);
+  assert.equal(timber(),3584);
+  f.mode='throw';
+  for(let i=0;i<20;i++){
+    bank.emit(480,8,500,'fire',1200,1);
+    f.z--;bank.step(1/30,3+i/30,player,f);
+  }
+  assert.equal((await bank.census()).captured,3584);
+  f.mode='drift';f.strength=0;
+  for(let i=0;i<6;i++)bank.step(1/30,4+i/30,player,f);
+  assert.equal((await bank.census()).captured,0);
+  f.mode='gather';f.strength=1;
+  for(let i=0;i<45;i++)bank.step(1/30,5+i/30,player,f);
+  assert.equal(timber(),3584);
+  assert.ok((await bank.census()).captured>=3584);
+  bank.clear();
+  bank.emit(512,5,512,'ash',4096,1);
+  bank.step(1/30,7,player,f);
+  assert.equal(timber(),0,'a reset invalidates all previous slots');
+  bank.dispose();
+});
+
+test('Dry grains settle at rest and slide on steep slopes where the snow still holds',async()=>{
+  async function slide(slope,kind,hz){
+    const scene=new THREE.Scene(),world={height:x=>100+(x-512)*slope,biome:'dunes'};
+    const bank=await createGrains(THREE,{},scene,world,256);
+    const {position:p,grainMotion:v}=scene.children[0].geometry.attributes;
+    bank.emit(512,100,512,kind,256,0);
+    bank.step(.02,0,player);
+    p.setXYZW(180,512,100.036,512,25);v.setXYZW(180,0,0,0,kind==='snow'?1.5:.5);
+    for(let i=0;i<hz*2;i++)bank.step(1/hz,i/hz,player);
+    const x=p.getX(180);
+    assert.ok(Math.abs(p.getY(180)-world.height(x)-.036)<.002);
+    bank.dispose();return 512-x;
+  }
+  for(const rate of [20,30,60]){
+    assert.ok(Math.abs(await slide(.12,'sand',rate))<.002);
+    assert.ok(Math.abs(await slide(.71,'snow',rate))<.002);
+    const travel=await slide(.71,'sand',rate);
+    assert.ok(travel>1.4&&travel<2.35);
+    assert.ok(await slide(.97,'snow',rate)>.02);
+  }
+});
+
+test('Free high-speed debris cannot tunnel over a narrow crest between frames',async()=>{
+  const scene=new THREE.Scene(),world={biome:'prairie',height:x=>Math.max(0,5-3*Math.abs(x-512))};
+  const bank=await createGrains(THREE,{},scene,world,16);
+  bank.emit(510,1,512,'wood',16,0);
+  bank.step(.02,0,player);
+  const {position:p,grainMotion:v}=scene.children[0].geometry.attributes;
+  p.setXYZW(1,510,1,512,20);v.setXYZW(1,80,0,0,10.5);
+  bank.step(.05,.07,player);
+  assert.ok(p.getX(1)<512.1&&p.getY(1)>=world.height(p.getX(1)));
+  bank.dispose();
+});
+
 test('Local edits transfer only the changed row spans. Reset or skipped revisions refresh the full grid',()=>{
   const h=new Float32Array(40),sent=[];
   const q={writeBuffer:(_,offset,data,start=0,n=data.length)=>sent.push([offset,start,n])};

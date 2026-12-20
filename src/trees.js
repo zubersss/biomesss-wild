@@ -1,5 +1,6 @@
-import {attribute,normalViewGeometry,positionLocal,sin,vec3} from 'three/tsl';
+import {attribute,normalViewGeometry,positionLocal,sin,uniform,vec3} from 'three/tsl';
 import {groveShade} from './grove-shade.js';
+import {thinLeaves} from './leaf-light.js';
 
 const tau=Math.PI*2;
 function random(seed){
@@ -11,8 +12,11 @@ function random(seed){
 function sprayMap(T){
   const pixels=new Uint8Array(256*256*4),rand=random(546);
   for(let i=0;i<pixels.length;i+=4){
-    pixels[i]=pixels[i+1]=pixels[i+2]=255;
-    if(i%1024<128&&i<32768)pixels[i+3]=255; // neutral swatch for bark
+    // Bleed the average leaf value into transparent texels. Otherwise
+    // the mip chain attracts a white halo as a fine shoot recedes.
+    const bark=i%1024<128&&i<32768;
+    pixels[i]=pixels[i+1]=pixels[i+2]=bark?255:188;
+    if(bark)pixels[i+3]=255;
   }
   function leaf(x,y,dx,dy,w,lum,stem=false){
     const length=Math.hypot(dx,dy),c=dx/length,s=dy/length;
@@ -22,8 +26,9 @@ function sprayMap(T){
       const t=((u-x)*c+(v-y)*s)/length,d=(v-y)*c-(u-x)*s;
       if(t<0||t>1||Math.abs(d)>w*(stem?1-.58*t:4*t*(1-t)))continue;
       const i=(u+256*v)*4;
-      const a=Math.min(255,lum+27*t+(Math.abs(d)<.54?22:d>0?-11:9));
-      pixels[i]=pixels[i+1]=pixels[i+2]=a;pixels[i+3]=255;
+      const vein=Math.abs(d)<.54;
+      const a=Math.min(251,lum+23*t+(vein?16:d>0?-10:9));
+      pixels[i]=a+(vein?4:0);pixels[i+1]=a;pixels[i+2]=a*(stem?.95:.87);pixels[i+3]=255;
     }
   }
   leaf(146,0,1,237,3,104,true);
@@ -49,9 +54,9 @@ function grow(T,biome,lod){
   const pine=biome==='snow',palm=biome==='dunes',jung=biome==='jungle';
   const vertices=[],colors=[],flex=[],indices=[],uv=[],g=new T.BufferGeometry();
   const rand=random(45639),leafRand=random(875);
-  const bark=new T.Color(palm?0x986434:0x674833);
-  const high=new T.Color(pine?0xd2eeff:palm?0x9bac47:jung?0x7ec251:0x84c27d);
-  const low=new T.Color(pine?0x224153:jung?0x083c3b:0x18594d);
+  const bark=new T.Color(palm?0x9c7956:0x795e48);
+  const high=new T.Color(pine?0xc4d5db:palm?0x9b9f56:jung?0x7d9b51:0x9aad5e);
+  const low=new T.Color(pine?0x30454a:jung?0x213c2d:0x3a502f);
   const mid=low.clone().lerp(high,pine?.58:.46),rim=low.clone().lerp(high,.74);
   function pt(x,y,z,col,light=1,bend=.1,u=.0625,v=.0625){
     vertices.push(x,y,z);flex.push(bend);uv.push(u,v);
@@ -66,8 +71,9 @@ function grow(T,biome,lod){
     for(let i=0;i<n;i++){
       const c=Math.cos(i*tau/n),s=Math.sin(i*tau/n);
       const x=c*u.x+s*v.x,y=c*u.y+s*v.y,z=c*u.z+s*v.z;
-      pt(a.x+x*r0,a.y+y*r0,a.z+z*r0,bark,.74,0);
-      pt(b.x+x*r1,b.y+y*r1,b.z+z*r1,bark,1.19,.06);
+      const grain=.94+.12*Math.sin(i*14.3+r0*9.7);
+      pt(a.x+x*r0,a.y+y*r0,a.z+z*r0,bark,.84*grain,0);
+      pt(b.x+x*r1,b.y+y*r1,b.z+z*r1,bark,1.08*grain,.06);
       const j=at+2*i,k=at+2*((i+1)%n);
       indices.push(j,k,j+1,j+1,k,k+1);
     }
@@ -82,12 +88,12 @@ function grow(T,biome,lod){
         const len=r*(.93+.37*rng()),w=r*(.57+.17*rng()),roll=2.93*rng()-1.465;
         const side=w*Math.cos(roll),tilt=w*Math.sin(roll);
         const base=flex.length,rows=lod?1:2;
-        const shade=.79+.41*rise+.31*rng();
+        const shade=.84+.27*rise+.21*rng();
         for(let k=0;k<=rows;k++){
           const v=k/rows,l=v*len;
           for(let h=-1;h<=1;h+=2){
             pt(x+c*l-h*s*side,y+l*rise+.16*len*Math.sin(v*Math.PI)+h*tilt,z+s*l+h*c*side,
-              k?high:low,shade*(.73+.34*v),.13+.72*v,h<0?.145:1,v);
+              k?high:low,shade*(.78+.26*v),.13+.72*v,h<0?.145:1,v);
           }
           const i=base+2*k;
           if(k)indices.push(i-2,i-1,i,i,i-1,i+1);
@@ -100,13 +106,13 @@ function grow(T,biome,lod){
       // Stagger the summit and lean each lobe into its branch direction.
       const n=palm?7:6,ry=r*(palm?.28:.82),dx=Math.cos(a),dz=Math.sin(a);
       const foot=pt(x,y-.85*ry,z,low,.62);
-      const top=pt(x+.17*r*dx,y+ry,z+.17*r*dz,high,.82+.25*leafRand(),.57);
+      const top=pt(x+.16*r*dx,y+ry,z+.16*r*dz,high,.78+.19*leafRand(),.57);
       for(let i=0;i<n;i++){
         const angle=a+i*tau/n+.29*(leafRand()-.5);
         const radius=r*(.89+.34*leafRand()),u=Math.cos(angle),v=Math.sin(angle);
         const out=u*dx+v*dz,edge=leafRand();
         const k=pt(x+radius*u,y+ry*(.58*edge-.36),z+radius*v,
-          edge>.65?rim:mid,.58+.22*out+.27*edge,.51);
+          edge>.65?rim:mid,.59+.15*out+.22*edge,.51);
         const next=i===n-1?top+1:k+1;
         indices.push(foot,k,next,top,next,k);
       }
@@ -210,8 +216,8 @@ function grow(T,biome,lod){
   g.setAttribute('color',new T.Float32BufferAttribute(colors,3));
   g.setAttribute('twig',new T.Float32BufferAttribute(flex,1));
   g.setIndex(indices);g.computeVertexNormals();
-  if(lod<2&&!pine&&!palm){
-    g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+  if(!pine&&!palm){
+    if(lod<2)g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
     // Light a leaf spray as a volume. Its two sides share the same
     // soft normal so that swaying across the view never flips it black.
     const normal=g.attributes.normal;
@@ -223,7 +229,7 @@ function grow(T,biome,lod){
   return g;
 }
 
-export function createTrees(T,scene,w,time,emit){
+export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
   const rand=random(948512),trees=[],jungle=w.biome==='jungle',dunes=w.biome==='dunes';
   const count=jungle?2850:dunes?390:1480;
   const seedHeight=(w.seedHeight||w.height).bind(w);
@@ -232,8 +238,8 @@ export function createTrees(T,scene,w,time,emit){
     if(y<.36||y>113||w.clearAt(x,z)||Math.abs(seedHeight(x+1,z)-y)>.94)return;
     if(Math.abs(x-512)<5&&z>473&&z<520)return;
     const k=.76+rand()*.87;
-    const color=new T.Color(.84+.48*Math.sin(x*.047+z*.061)**2,.91+.18*rand(),.76+.42*rand());
-    if(w.biome==='prairie'&&rand()<.10)color.setRGB(1.4,.71,.67);
+    const color=new T.Color(.8+.37*Math.sin(x*.047+z*.061)**2,.88+.16*rand(),.82+.29*rand());
+    if(w.biome==='prairie'&&rand()<.10)color.setRGB(1.24,.78,.69);
     trees.push({x,y:w.height(x,z),z,k,color,yaw:rand()*tau,fall:0,dir:0,hp:1});
   }
   for(let i=0;i<count;i++){
@@ -291,14 +297,19 @@ export function createTrees(T,scene,w,time,emit){
     // The sign encodes fire or frost. The two coatings are mutually
     // exclusive. Cool sky light reaches exposed leaf tips before bark.
     const state=attribute('coating','float'),tip=attribute('twig','float');
-    mat.emissiveNode=vec3(.14,.36,.52).mul(state.max(0)).mul(tip.add(.45))
-      .add(vec3(1.05,.143,.009).mul(state.negate().max(0)).mul(tip.add(.26)));
+    mat.emissiveNode=vec3(.086,.145,.183).mul(state.max(0)).mul(tip.add(.34))
+      .add(vec3(.74,.178,.039).mul(state.negate().max(0)).mul(tip.add(.26)));
+    if(sprays)mat.normalNode=normalViewGeometry;
     if(i!==2){
       if(sprays){
-        mat.map=sprays;mat.alphaTest=i?.26:.4;mat.normalNode=normalViewGeometry;
+        mat.map=sprays;mat.alphaTest=i?.26:.4;
+        thinLeaves(T,mat,tip.mul(tip));
       }
-      const gust=sin(positionLocal.x.mul(.26).add(positionLocal.z.mul(.146)).sub(time.mul(1.48)));
-      const motion=gust.mul(attribute('twig','float')).mul(.14);
+      const phase=positionLocal.x.mul(.26).add(positionLocal.z.mul(.146));
+      const gust=sin(phase.sub(time.mul(1.48)));
+      // A second smaller flutter travels out along the flexible twigs.
+      const flick=sin(phase.mul(3.9).sub(time.mul(3.12)).add(positionLocal.y.mul(.93)));
+      const motion=gust.add(flick.mul(tip).mul(.19)).mul(tip).mul(weather.mul(.105).add(.115)).mul(state.max(0).mul(-.8).add(1));
       mat.positionNode=positionLocal.add(vec3(motion,motion.mul(.36),motion.mul(.52)));
     }
     const m=new T.InstancedMesh(grow(T,w.biome,i),mat,capacity([51,189,650][i]));

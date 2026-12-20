@@ -33,7 +33,7 @@ export function firmament(noise,t,night,ribbons,moon){
   const fleck=texture(stars,uvSky).level(0).rgb
   const dust=uv.x.add(uv.y.mul(.37)).add(high.r.mul(.34)).abs()
   const band=smoothstep(0,.34,dust).oneMinus().mul(high.g.mul(.9).add(.21))
-  const haze=mix(vec3(.023,.101,.188),vec3(.165,.065,.24),high.r).mul(band)
+  const haze=mix(vec3(.022,.039,.061),vec3(.101,.092,.088),high.r).mul(band)
   const twinkle=sin(t.mul(2.15).add(high.g.mul(16))).mul(.18).add(.93)
   const sky=haze.add(fleck.mul(twinkle).mul(band.add(1.4))).mul(smoothstep(.015,.24,y))
   const angle=dir.x.mul(4.3).add(dir.z.mul(1.9)).add(t.mul(.078))
@@ -42,11 +42,12 @@ export function firmament(noise,t,night,ribbons,moon){
   const rays=texture(noise,vec2(angle.mul(.36).add(t.mul(.035)),y.mul(.074))).level(0)
   const ribbon=(k,w)=>smoothstep(-.042,.012,k).mul(smoothstep(0,w,k).oneMinus())
   const glow=ribbon(hem,.38).mul(.68).add(ribbon(hem.add(.115),.16).mul(.47))
-  const veil=mix(vec3(.025,.85,.57),vec3(.61,.075,.95),smoothstep(-.04,.19,hem))
+  const veil=mix(vec3(.052,.27,.186),vec3(.113,.126,.165),smoothstep(-.04,.19,hem))
     .mul(glow).mul(rays.g.mul(rays.r).mul(2.5).add(.11)).mul(ribbons)
-  const disc=smoothstep(.99846,.99878,toward)
+  const disc=smoothstep(.99948,.99964,toward)
   const crater=texture(noise,dir.xy.sub(moon.xy).mul(3.4)).level(0)
-  const moonlight=vec3(.69,.91,1).mul(disc).mul(crater.r.mul(crater.g).mul(7).add(.96))
+  const moonlight=vec3(.98,.98,.94).mul(disc).mul(crater.r.mul(crater.g).mul(7).add(.96))
+    .add(vec3(.18,.2,.24).mul(toward.pow(240)))
   return sky.add(veil).add(moonlight).mul(night)
  }
 }
@@ -88,7 +89,7 @@ export function lamps(scene,w){
  return {step(t,p,camera,night,weather,nature,flash=0,strike){
   n=count=0;cam=camera;focus=Infinity;lights[1].intensity=0;candidate=null
   lights[0].position.set(p.x-.47,p.y+2.26,p.z+.57)
-  lights[0].intensity=night*2.45
+   lights[0].intensity=night*.74
   if(parts!==w.structures.parts){
    parts=w.structures.parts
    windows=parts.filter(b=>b.color===0x27414c||b.color===0xffb45a)
@@ -109,7 +110,7 @@ export function lamps(scene,w){
     const y=Math.max(w.height(x,z),w.water.level(x,z))+.95+.48*Math.cos(t*1.2+i*4)+.019*(i%53)
     const d=Math.hypot(p.x-x,p.y-y,p.z-z)
     const intensity=night*(1-weather*.8)*Math.max(0,Math.min(1,(16-d)/4,d-1))*(.54+.46*Math.sin(i+t*2.67))
-    light(x,y,z,.24+.19*(i%5)*.25,i%4?0xf7ff60:0x65eacf,intensity)
+    light(x,y,z,.22+.12*(i%5)*.25,i%4?0xffd278:0xffecad,intensity*.78)
    }
   }
   for(const [k,s] of w.water.fire){

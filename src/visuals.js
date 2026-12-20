@@ -93,8 +93,8 @@ function atlas(T){
 }
 const life={sun:.78,fireball:.48,explosion:1.04,wave:.85,guard:1.5,lance:.51,bolt:.54,
   shear:.59,heal:1.39,mist:2.65,ice:1.12,splash:.94,rift:.68,fault:.66};
-const WHITE=[1,.96,.82],GOLD=[1,.58,.14],FLAME=[1,.27,.028],CYAN=[.34,.86,1],
-  DARK=[.23,.28,.37],GREEN=[.34,1,.62];
+const WHITE=[1,.95,.84],GOLD=[1,.68,.29],FLAME=[1,.34,.072],CYAN=[.53,.74,.85],
+  DARK=[.21,.23,.27],GREEN=[.49,.73,.42];
 export function createVisuals(T,scene){
   const texture=atlas(T),geometry=new T.BufferGeometry();
   const xyz=new Float32Array(BUDGET*12),uv=new Float32Array(BUDGET*8);
@@ -118,7 +118,7 @@ export function createVisuals(T,scene){
   scene.add(mesh);
   const pool=Array.from({length:16},()=>({age:0,life:0,color:[1,1,1]})),tint=new T.Color();
   let count=0,serial=0,portalA=null,portalB=null,horizontal=false;
-  let rx=1,rz=0,ux=0,uy=1,uz=0,now=0;
+  let rx=1,rz=0,ux=0,uy=1,uz=0,now=0,exposure=1;
   const palm=new T.Vector3(),ink=[1,1,1];
   let spark=null,held='',charge=0;
   scene.getObjectByName('Wanderer')?.traverse(obj=>{
@@ -133,8 +133,13 @@ export function createVisuals(T,scene){
     k=count*8;
     uv[k++]=u;uv[k++]=v;uv[k++]=u+w;uv[k++]=v;uv[k++]=u+w;uv[k++]=v+w;uv[k++]=u;uv[k]=v+w;
     k=count*16;
+    // The atlas is premultiplied. Scale RGB together, preserving the
+    // original coverage so overlapping strips don't turn pure white.
+    const peak=max(col[0],col[1],col[2])*gain*exposure;
+    const shoulder=peak>.62?(.62+.38*(peak-.62)/(peak-.24))/peak:1;
+    const light=gain*shoulder*exposure;
     for(let j=0;j<4;j++){
-      rgba[k++]=col[0]*gain;rgba[k++]=col[1]*gain;rgba[k++]=col[2]*gain;rgba[k++]=min(1,gain);
+      rgba[k++]=col[0]*light;rgba[k++]=col[1]*light;rgba[k++]=col[2]*light;rgba[k++]=min(1,gain);
     }
     count++;
   }
@@ -175,7 +180,9 @@ export function createVisuals(T,scene){
     e.type=type;e.age=0;e.life=life[type];e.seed=++serial*51;
     e.x=from.x;e.y=from.y;e.z=from.z;e.X=to.x;e.Y=to.y;e.Z=to.z;
     e.r=clamp(radius,.3,52);
-    tint.set(color||'#90dfff');tint.toArray(e.color);
+    tint.set(color||'#b3ced4');
+    const luminance=.2126*tint.r+.7152*tint.g+.0722*tint.b;
+    tint.multiplyScalar(.76).addScalar(.24*luminance).toArray(e.color);
   }
   function portals(a,b,loop){
     portalA=a;portalB=b;horizontal=loop;
@@ -398,6 +405,7 @@ export function createVisuals(T,scene){
   }
   function step(dt,time,p,field,key=''){
     now=time;count=0;
+    exposure=.63+.37*clamp(scene.userData.daylight??1);
     rx=cos(p.yaw);rz=sin(p.yaw);
     ux=-rz*sin(p.pitch);uy=cos(p.pitch);uz=rx*sin(p.pitch);
     gate(portalA,1);gate(portalB,-1);

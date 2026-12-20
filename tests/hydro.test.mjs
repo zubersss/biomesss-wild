@@ -159,3 +159,42 @@ test('A remote impact cannot accelerate or damp an existing channel current',()=
  h.splash(36,10,3,.9)
  assert.deepEqual(h.current(22,20),v)
 })
+
+test('Saved momentum crosses a level channel without crossing a high lip or creating water',()=>{
+ const {w,h,id,water}=tray()
+ w.heights.fill(24)
+ for(let x=18;x<=22;x+=2)w.heights[id(x,20)]=10
+ const load=[18,20,22].map(x=>[id(x,20),1,0,2,0])
+ h.restore(load)
+ assert.deepEqual(h.save(),load)
+ h.flow(.1)
+ assert(h.level(22,20)>11)
+ assert(h.level(18,20)<11)
+ assert(!h.wet.has(id(24,20)))
+ near(water(),12)
+ const record=h.save()
+ const before=h.current(21,20)
+ h.restore(record)
+ assert.deepEqual(h.current(21,20),before)
+ h.restore([[id(20,20),1,0]])
+ near(h.current(20,20).x,0)
+})
+
+test('Current follows the terrain diagonal, stays continuous and respects a frozen cell',()=>{
+ const {h,id}=tray()
+ h.restore([[id(20,20),1,0,0,0],[id(22,20),1,0,2,0],[id(20,22),1,0,0,4],[id(22,22),1,0,1,1]])
+ assert.deepEqual(h.current(21,20.5),{x:1,z:1})
+ assert.deepEqual(h.current(21,21.5),{x:.75,z:2.25})
+ assert(Math.abs(h.current(21.001,21).x-h.current(20.999,21).x)<.003)
+ h.freeze(22,20,2)
+ assert.deepEqual(h.current(22,20),{x:0,z:0})
+})
+
+test('An oblique jet carries water downrange and preserves the incoming volume',()=>{
+ const {h,water}=tray()
+ h.rain(20,20,2,2)
+ h.splash(20,20,4,.29,18,0)
+ assert(h.level(22,20)>h.level(18,20))
+ assert(h.current(20,20).x>0)
+ near(water(),8)
+})

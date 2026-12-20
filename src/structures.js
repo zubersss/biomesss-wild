@@ -750,9 +750,14 @@ export class Structures {
     const x=Math.floor(p.x/1.6),z=Math.floor(p.z/1.6),cell=(x&127)+128*(z&127);
     for(let u=x-1;u<=x+1;u++)for(let v=z-1;v<=z+1;v++){
       for(let j=this.head[(u&127)+128*(v&127)];j>=0;j=this.next[j]){
-        const a=this.parts[j];if(p.state===REST&&a.state===REST)continue;
+        const a=this.parts[j];
         const dx=p.x-a.x,dy=p.y-a.y,dz=p.z-a.z,r=p.radius+a.radius;
-        const sq=dx*dx+dy*dy+dz*dz;if(sq>=r*r||sq<1e-7)continue;
+        const sq=dx*dx+dy*dy+dz*dz;
+        if((p.state===REST||a.state===REST)&&sq<(r+.06)**2){
+          if(dy>.035*r)p.support=true;
+          if(dy<-.035*r)a.support=true;
+        }
+        if(sq>=r*r||sq<1e-7||(p.state===REST&&a.state===REST))continue;
         const d=Math.sqrt(sq),nx=dx/d,ny=dy/d,nz=dz/d;
         const dv=nx*(p.vx-a.vx)+ny*(p.vy-a.vy)+nz*(p.vz-a.vz);
         const share=a.mass/(a.mass+p.mass);
@@ -791,6 +796,7 @@ export class Structures {
     this.head.fill(-1);
     for(let i=0;i<this.parts.length;i++){
       const j=(this.cursor+i)%this.parts.length,p=this.parts[j];
+      if(p.state===REST)p.support=false;
       if(p.state===FREE){
         if(p.held)this._carry(p,f,dt);
         if(!p.held)p.vy-=dt*(p.flight>0?5:15);
@@ -804,6 +810,9 @@ export class Structures {
     for(let i=0;i<this.parts.length;i++){
       const p=this.parts[i];
       if(p.state===BONDED)this.moving++;
+      if(p.state===REST&&!p.support&&!p.buoyant&&p.y>p.bed+bottom(p)+.07){
+        p.state=FREE;p.rest=0;
+      }
       if(p.state!==FREE)continue;
       if(p.held){this.captured++;this.moving++;continue;}
       const bed=rigidBed(this.world,p),floor=bed+bottom(p);

@@ -2,7 +2,7 @@ import {attribute,uniform} from 'three/tsl';
 // Original articulated traveller. One indexed mesh shares a skeleton with
 // the layered mantle, individual fingers and a pair of silk scarf tails.
 export function createHero(T,scene){
-  const bones=[],glow=[],pos=[],colors=[],index=[],ids=[],weights=[];
+  const bones=[],glow=[],finish=[],pos=[],colors=[],index=[],ids=[],weights=[];
   const col=new T.Color();
   function joint(name,parent,x,y,z){
     const b=new T.Bone();b.name=name;
@@ -13,7 +13,12 @@ export function createHero(T,scene){
   }
   function point(b,x,y,z,color,secondary=null,mix=0){
     col.setHex(color);
-    glow.push(color===0x9dffed?1:color===0xffefc7?.19:color===0xffd988?.093:0);
+    // Keep the cloth and all brass stitching lit by the scene. Only
+    // small inset jewels and the eyes respond to the casting pulse.
+    const gem=color===pearl;
+    const metal=color===gold||color===light;
+    glow.push(gem?(b===head?1:b.name==='earring'?.58:.24):0);
+    finish.push(metal?.42:gem?.32:color===leather||color===tan?.64:.86,metal?.36:.015);
     pos.push(x,y,z);colors.push(col.r,col.g,col.b);
     ids.push(b.slot,secondary?.slot||0,0,0);weights.push(1-mix,mix,0,0);
     return pos.length/3-1;
@@ -48,11 +53,11 @@ export function createHero(T,scene){
     point(b,ax+u,ay+v,az,color);point(b,bx+u,by+v,bz,color);point(b,bx-u,by-v,bz,color);
     join(k,k+1,k+2,k+3);
   }
-  const gold=0xe9b05b,light=0xffd988,leather=0x552c24,tan=0x94533b;
-  const night=0x112a37,blue=0x20516a,jade=0x237c80,ice=0x68cbb7;
-  const ochre=0xff6034,sun=0xffcb55,red=0xa01b24;
-  const poppy=0xf03527,wine=0x952139,ivory=0xffefc7;
-  const pearl=0x9dffed;
+  const gold=0xc59a5c,light=0xe2c790,leather=0x54342a,tan=0x875b42;
+  const night=0x1a303a,blue=0x36576a,jade=0x436f71,ice=0x83a9a2;
+  const ochre=0xc87448,sun=0xd7a659,red=0x873c36;
+  const poppy=0xb84938,wine=0x713239,ivory=0xe6d9bc;
+  const pearl=0xa2cac1;
   const hips=joint('hips',null,0,.91,0);
   const spine=joint('spine',hips,0,1,0);
   const chest=joint('shoulders',spine,0,1.19,0);
@@ -73,7 +78,7 @@ export function createHero(T,scene){
   // Deep cowl and a shaded, inset face.
   form(head,[[1.428,.133,.127,night,0,.029],[1.486,.184,.163,blue,0,.024],
     [1.635,.171,.193,jade,0,.018],[1.748,.15,.17,jade,0,.033],
-    [1.819,.104,.121,0x389390,0,.046],[1.861,.027,.041,ice,0,.095]],16);
+    [1.819,.104,.121,0x567f7e,0,.046],[1.861,.027,.041,ice,0,.095]],16);
   bead(head,0,1.61,-.116,.143,.166,.093,gold,14);
   bead(head,0,1.605,-.134,.131,.152,.097,0x192029,14);
   for(const s of [-1,1]){
@@ -185,6 +190,9 @@ export function createHero(T,scene){
       const stitched=j===6&&k%4===2;
       const id=point(b,w*Math.sin(a),y+dy,z+(d+fold)*Math.cos(a),
         k===0||k===n?light:stitched?sun:cloak[j],b2,t);
+      // Self-shade the valleys between pleats without a shadow map sample.
+      const cavity=.91+.09*Math.cos(a*14);
+      for(let channel=0;channel<3;channel++)colors[3*id+channel]*=cavity;
       if(k&&j)join(id-1,id,id-n-1,id-n-2);
     }
   }
@@ -256,8 +264,12 @@ export function createHero(T,scene){
   geometry.setAttribute('skinWeight',new T.Float32BufferAttribute(weights,4));
   geometry.setIndex(index);geometry.computeVertexNormals();
   geometry.setAttribute('inlay',new T.Float32BufferAttribute(glow,1));
-  const material=new T.MeshStandardNodeMaterial({vertexColors:true,roughness:.68,side:T.DoubleSide});
-  const aureole=uniform(new T.Color(0xffbe63)),lumen=uniform(.32);
+  geometry.setAttribute('finish',new T.Float32BufferAttribute(finish,2));
+  const material=new T.MeshStandardNodeMaterial({vertexColors:true,roughness:.86,side:T.DoubleSide});
+  const surface=attribute('finish','vec2'),damp=uniform(0);
+  material.roughnessNode=surface.x.mul(damp.mul(-.24).add(1));
+  material.metalnessNode=surface.y;
+  const aureole=uniform(new T.Color(0xd8c5a2)),lumen=uniform(.082);
   material.emissiveNode=attribute('inlay','float').mul(aureole).mul(lumen);
   const mesh=new T.SkinnedMesh(geometry,material);
   mesh.name='Wanderer';mesh.castShadow=true;mesh.receiveShadow=true;
@@ -269,7 +281,7 @@ export function createHero(T,scene){
   limbs[1].hand.add(spark);spark.position.set(0,-.157,-.038);spark.visible=false;
   scene.add(mesh);
   let phase=0,run=0,flight=0,power=0,lastColor,lastVy=0,land=0,swim=0,release=0,held=false;
-  let sway=0,turn=0,lastYaw;
+  let sway=0,turn=0,lastYaw,silkPhase=0,quillPhase=0,crosswind=0,billow=0;
   const art=new Set(['aurora','spring','lanterns','reef','vine','fault','slip','vent','swarm','bridge']);
   let heldFor=0,followThrough=1;
   const palms=new Set(['gather','hole','lift','crush','bloom','giant','rain','ice']);
@@ -279,7 +291,7 @@ export function createHero(T,scene){
   const direction=new T.Vector3(),knee=new T.Vector3(),pole=new T.Vector3(),angles=new T.Euler();
   let jump=0,fan=0,openRate=0,skate=0,castingStyle='',previousX,previousZ,facing=0;
   let support,playerY;
-  const enamel=new T.Color(0xffbe63);
+  const enamel=new T.Color(0xd8c5a2);
   function bed(w,x,z){
     const ground=support?support.floor(x,z,playerY):w.height(x,z);
     return w.water?.frozen?.(x,z)?Math.max(ground,w.water.level(x,z)):ground;
@@ -334,12 +346,14 @@ export function createHero(T,scene){
   }
   return {
     mesh,
-    step(dt,time,p,casting,color,id='',world,strata){
+    step(dt,time,p,casting,color,id='',world,strata,field,weather=0){
       support=strata;playerY=p.y;
       const speed=Math.hypot(p.vx||0,p.vz||0);
       const cos=Math.cos(p.yaw),sin=Math.sin(p.yaw);
       if(Math.hypot((previousX??p.x)-p.x,(previousZ??p.z)-p.z)>8){
         for(const l of limbs)l.planted=false;
+        for(const chain of tails)for(const b of chain)b.flex=b.velocity=0;
+        crosswind=billow=damp.value=0;
         run=jump=land=sway=turn=lastVy=facing=skate=0;lastYaw=p.yaw;
       }
       previousX=p.x;previousZ=p.z;
@@ -381,10 +395,38 @@ export function createHero(T,scene){
       const open=clamp(flight+power*(nature?.64:.22)+.21*jump,0,1);
       const h=Math.min(dt,.067);
       openRate+=(open-fan)*h*111;openRate*=Math.exp(-h*12);fan=clamp(fan+openRate*h,0,1.04);
-      lumen.value=.35+power*1.5+.39*release+.17*flight;
-      if(color!==lastColor){spark.material.color.set(color||'#ffcb55');lastColor=color;}
-      aureole.value.copy(enamel).lerp(spark.material.color,power);
+      lumen.value=.082+.51*power+.14*release+.035*flight;
+      if(color!==lastColor){
+        spark.material.color.set(color||'#ffcb55').lerp(enamel,.23).multiplyScalar(.82);
+        lastColor=color;
+      }
+      aureole.value.copy(enamel).lerp(spark.material.color,.86*power);
       const step=Math.sin(phase)*clamp(fore/Math.max(.2,speed)+Math.abs(side)/Math.max(.2,speed),-1,1),breath=Math.sin(2.1*time),rush=Math.min(1,speed*.034);
+      // Resolve active air in local axes. Only the costume responds here,
+      // never player motion. Wet fabric darkens and flutters less until dry.
+      const storm=clamp(weather,0,1);
+      let breeze=storm*(.39+.16*Math.sin(time*1.6)),lift=0,rain=0;
+      if(field?.radius>0&&field.strength>0){
+        const dx=p.x-field.x,dz=p.z-field.z;
+        const force=clamp(1-Math.hypot(dx,dz,p.y+1-field.y)/field.radius,0,1)*field.strength;
+        if(field.mode==='push'||field.mode==='whirl'){
+          const spin=field.mode==='whirl',r=Math.max(1,Math.hypot(dx,dz));
+          const u=spin?-dz/r:(field.dx||0),v=spin?dx/r:(field.dz||0);
+          breeze+=force*(u*cos+v*sin);
+          lift=force*(.27+.57*Math.max(0,v*cos-u*sin));
+        }else if(field.mode==='rain')rain=force;
+        else if(field.mode==='fire')lift=.27*force;
+      }
+      const wet=p.swimming?1:Math.max(.41*storm,.76*rain);
+      damp.value+=(wet-damp.value)*(1-Math.exp(-dt*(wet>damp.value?2.6:.19)));
+      material.color.setScalar(1-.27*damp.value);
+      const dry=1-.46*damp.value;
+      crosswind+=(clamp(breeze,-1,1)*dry-crosswind)*blend;
+      billow+=((.24*storm+lift)*dry-billow)*blend;
+      // Accumulate phase rather than rescaling elapsed time on takeoff.
+      // Otherwise a small speed change late in a flight jumps many cycles.
+      silkPhase=(silkPhase+h*(3.2+2.1*flight+1.6*billow))%(2*Math.PI);
+      quillPhase=(quillPhase+h*(4.1+2.8*rush+2*billow))%(2*Math.PI);
       mesh.position.set(p.x,p.y,p.z);mesh.rotation.y=-p.yaw;
       hips.position.y=.894+.007*breath+.036*run*Math.sin(phase)**2+.029*flight*breath-.19*land+.08*swim-.093*skate;
       hips.rotation.set(-.11*run-flight*(.29+.6*rush)-.22*land-.68*swim-.24*skate,.072*run*step+facing,.035*run*step+.24*sway);
@@ -413,7 +455,7 @@ export function createHero(T,scene){
         const bank=fans[i];
         bank.hinge.rotation.set(-.12-.31*flight-.17*swim,.14*s*sway,s*(.045+1.36*fan+.14*jump));
         for(let j=0;j<bank.feathers.length;j++){
-          const f=bank.feathers[j],flutter=Math.sin(time*(4.1+rush*2.8)-j*.73+s);
+          const f=bank.feathers[j],flutter=Math.sin(quillPhase-j*.73+s)*(dry+.43*billow)+.53*s*crosswind;
           f.quill.rotation.z=s*((2-j)*(.047+.2*fan)+.027*flutter);
           f.mid.rotation.set(-.031-.17*fan+.094*flutter,.09*s*flutter,s*(.043*flutter-.088*fan));
         }
@@ -470,20 +512,21 @@ export function createHero(T,scene){
           l.tips[j].rotation.z=-s*(curl*1.32-.17*gather);
         }
         for(let j=0;j<tails[i].length;j++){
-          const k=time*(3.2+flight*2.1)-j*.87+i,root=j===0;
+          const k=silkPhase-j*.87+i,root=j===0;
           // Propagate a turn down the ribbon with damped rotational
           // springs. Local differences keep the chain from winding up.
-          const b=tails[i][j],parent=root?sway*.86:tails[i][j-1].flex;
+          const b=tails[i][j],parent=root?sway*.76+.62*crosswind:tails[i][j-1].flex;
           b.velocity+=(parent-b.flex)*h*141;
           b.velocity*=Math.exp(-h*14);
           b.flex=clamp(b.flex+h*b.velocity,-.87,.87);
-          b.rotation.set((root?-.2-.35*run-.56*flight:0)+.127*Math.sin(k),
-            .09*Math.cos(.67*k),(root?-.23+b.flex:b.flex-parent)+.077*Math.cos(k));
+          b.rotation.set((root?-.2-.35*run-.56*flight-.3*billow:0)+.127*dry*Math.sin(k),
+            .09*dry*Math.cos(k),(root?-.23+b.flex:b.flex-parent)+.077*dry*Math.cos(k));
         }
       }
-      mantle.rotation.set(-.034-.16*run-.28*flight-.32*swim-.23*land,.24*sway,.36*sway);
-      pleat.rotation.set(-.026-.146*run-.21*flight+.058*Math.cos(phase*2)*run,.038*step*run,.044*breath);
-      hem.rotation.set(-.08-.16*run-.18*flight+.105*Math.sin(time*3.7+run*phase),.087*Math.sin(time*2.9)+.41*sway,.06*breath+.47*sway);
+      mantle.rotation.set(-.034-.16*run-.28*flight-.32*swim-.23*land-.09*billow,.24*sway,.36*sway+.075*crosswind);
+      pleat.rotation.set(-.026-.146*run-.21*flight+.058*Math.cos(phase*2)*run-.14*billow,.038*step*run,.044*breath+.12*crosswind);
+      hem.rotation.set(-.08-.16*run-.18*flight+.105*dry*Math.sin(silkPhase+run*Math.sin(phase))-.24*billow,
+        .087*Math.sin(time*2.9)+.41*sway,.06*breath+.47*sway+.17*crosswind);
       spark.visible=power>.05;
       if(spark.visible){
         spark.scale.setScalar(power*(1+.14*Math.sin(time*11)));

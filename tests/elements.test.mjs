@@ -171,6 +171,28 @@ test('Frequent casts share bounded instancing and retain individual light identi
  assert(scene.children.every(m=>!m.visible))
 })
 
+test('Moon lilies keep cream petals, amber highlights and soft local light at night',()=>{
+ const scene=new T.Scene(),{cast,tick,nature}=terrain(scene)
+ scene.userData.daylight=0
+ cast('lanterns')
+ nature.charge(48,64,14)
+ tick(11)
+ let lights=0
+ nature.glow((x,y,z,r,color,gain)=>{
+  assert(gain>0&&gain<.5)
+  assert(color>>16>(color&255))
+  lights++
+ },(x,y,z,color,watts)=>assert(watts<8))
+ assert(lights>12)
+ const lily=scene.getObjectByName('Veined petals')
+ assert.equal(lily.instanceColor.updateRanges[0].count,lily.count*3)
+ const sample=new T.Color()
+ for(let i=0;i<lily.count;i++){
+  lily.getColorAt(i,sample)
+  assert(sample.r>.2&&sample.r<1&&sample.g>.16&&sample.b>.08)
+ }
+})
+
 test('A crosswind bows the arc, freezing the intake suspends the droplets and their clock',()=>{
  const {water,cast,tick,site}=terrain()
  water.rain(48,64,6,1)

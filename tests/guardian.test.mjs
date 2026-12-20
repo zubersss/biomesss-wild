@@ -49,6 +49,19 @@ test('The four summoned guardians have independent silhouettes in one skin each'
   assert.equal(names.size,4);assert.equal(shapes.size,4);
 });
 
+test('Guardian flashes remain local to their marking channels between hits',()=>{
+  for(const place of ['prairie','dunes','snow','jungle']){
+    const {scene,boss,p,step}=duel(place);
+    boss.summon(p);step(58);
+    const mesh=scene.children[0],marks=mesh.geometry.attributes.radiance.array;
+    const shine=marks.filter(n=>n>.5).length;
+    assert(shine>0&&shine<marks.length*.2);
+    assert(marks.filter(n=>n===0).length>marks.length*.5);
+    assert(mesh.material.metalness<.2&&mesh.material.roughness>.36);
+    boss.dispose();
+  }
+});
+
 test('A locked target allows a sidestep, an unguarded hit damages once',()=>{
   for(const dodge of [false,true]){
     const {boss,p,step,blasts,events}=duel();

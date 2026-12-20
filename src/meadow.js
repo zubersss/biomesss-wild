@@ -2,6 +2,7 @@ import {attribute,uniform,vec2,vec3,mix,sin,smoothstep,texture,cameraPosition,no
 import {expandPairs} from './grid.js';
 import {createTrees} from './trees.js';
 import {sunflowers} from './sunflowers.js';
+import {thinLeaves} from './leaf-light.js';
 
 const tau=Math.PI*2;
 const saturate=x=>Math.max(0,Math.min(1,x));
@@ -191,10 +192,11 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
     refresh();
   }
   return {map,follow,brush,step,save,restore,growth,frozenAt,get snowVersion(){return snowVersion;},
-    cold:()=>Array.from(frost),wave:uniform(new T.Vector4(0,0,-20,0)),moon:uniform(0),remaining:k=>Math.min(data[4*k+2],data[4*k+3])};
+    cold:()=>Array.from(frost),wave:uniform(new T.Vector4(0,0,-20,0)),moon:uniform(0),weather:uniform(0),remaining:k=>Math.min(data[4*k+2],data[4*k+3])};
 }
 
-const blooms=[0xff354a,0xff6344,0xffbd26,0xfff1c1,0xa1afff,0xfb6ba7];
+// Field poppy, apricot, buttercup, flax, cornflower and campion.
+const blooms=[0xc64943,0xdd794d,0xeab648,0xece2c2,0x94a2cb,0xc87888];
 function flowerColor(x,z){
   const phase=Math.sin(x*.104+z*.143)+Math.cos(.18*x-.061*z)+.32*Math.sin(z*.43+x*.12);
   return blooms[Math.max(0,Math.min(5,Math.floor(3+phase*1.38)))];
@@ -303,7 +305,8 @@ function surface(T,time,roots,flower,lo,hi,biome){
   const pulse=smoothstep(0,2.85,range.sub(age.mul(8.6)).abs()).oneMinus()
     .mul(smoothstep(0,2.5,age).oneMinus()).mul(roots.wave.w)
   const ripple=sin(xz.x.mul(2.07).add(xz.y.mul(.84)).sub(time.mul(4.2)).add(bed.y.mul(.48)));
-  const gust=wave.mul(.16).add(.195).add(crest.mul(.235)).add(curl.mul(.059)).add(ripple.mul(.042));
+  const gust=wave.mul(.145).add(.175).add(crest.mul(.206)).add(curl.mul(.05)).add(ripple.mul(.036))
+    .mul(roots.weather.mul(.68).add(1));
   const rot=vec2(p.x.mul(bed.x).sub(p.z.mul(bed.y)),p.x.mul(bed.y).add(p.z.mul(bed.x)));
   // The unused sign of the existing instance height carries the frost
   // bit. Reuse it at every distance without another texture lookup.
@@ -313,29 +316,33 @@ function surface(T,time,roots,flower,lo,hi,biome){
   const height=root.w.abs().mul(fade).mul(effect.z);
   const side=rot.add(bend);
   m.positionNode=root.xyz.add(vec3(side.x,p.y.mul(drop),side.y).mul(height));
-  const pigment=biome==='dunes'?mix(vec3(.215,.097,.037),vec3(.46,.35,.09),bed.z):
-    biome==='snow'?mix(vec3(.23,.28,.37),vec3(.68,.52,.31),bed.z):
-    biome==='jungle'?mix(vec3(.01,.135,.095),vec3(.07,.32,.11),bed.z):
-    mix(vec3(.029,.255,.129),vec3(.46,.385,.10),bed.z);
+  const pigment=biome==='dunes'?mix(vec3(.162,.095,.042),vec3(.39,.296,.105),bed.z):
+    biome==='snow'?mix(vec3(.154,.18,.16),vec3(.39,.295,.152),bed.z):
+    biome==='jungle'?mix(vec3(.031,.099,.04),vec3(.167,.247,.067),bed.z):
+    mix(vec3(.085,.177,.048),vec3(.353,.303,.081),bed.z);
   const tip=smoothstep(.31,1.03,p.y);
-  const straw=mix(pigment.mul(vec3(.56,.67,.95)),pigment.add(vec3(.079,.11,.018)),tip);
-  let tint=straw.mul(ink.x).mul(bed.w).mul(wave.mul(.12).add(.96)).add(vec3(.18,.155,.045).mul(crest.mul(tip)));
+  const straw=mix(pigment.mul(vec3(.53,.6,.78)),pigment.add(vec3(.037,.042,.013)),tip);
+  // A distant vertex represents many tiny shoots. Use the tuft's
+  // average pigment as the root and tip merge in a single pixel.
+  const subpixel=smoothstep(14,66,dist);
+  const leaf=flower?straw.mul(ink.x):mix(straw.mul(ink.x),pigment.mul(1.13),subpixel.mul(.89));
+  let tint=leaf.mul(bed.w).mul(wave.mul(.089).add(.92)).add(vec3(.055,.046,.011).mul(crest.mul(tip)));
   if(flower){
     const petals=attribute('petal','vec3');
-    tint=mix(tint,petals.mul(ink.x).mul(1.49),ink.y);
-    tint=mix(tint,vec3(.57,.19,.023),ink.z);
-    // Emit only from surviving petals and their centre, never the stems.
-    const firelight=petals.mul(vec3(.32,.27,.45)).add(vec3(.028,.036,.102));
-    const open=effect.w.mul(effect.z).mul(roots.moon).mul(fade);
-    const glimmer=wave.mul(.21).add(.71).add(pulse.mul(.45));
-    m.emissiveNode=varying(firelight.mul(ink.y).add(vec3(.8,.42,.15).mul(ink.z)).mul(open).mul(glimmer));
+    tint=mix(tint,petals.mul(ink.x).mul(.94),ink.y);
+    tint=mix(tint,vec3(.33,.132,.021),ink.z);
   }
   if(!flower){
     const shine=tip.mul(crest.mul(.64).add(.28)).mul(ripple.mul(.18).add(.92));
-    tint=tint.add(vec3(.106,.095,.03).mul(shine));
+    tint=tint.add(vec3(.053,.046,.019).mul(shine));
   }
   const rime=vec3(.52,.79,.93).mul(tip.mul(.41).add(.54));
-  m.colorNode=varying(mix(tint.add(vec3(.28,.19,.05).mul(tip).mul(pulse)),rime,cold.mul(.83)));
+  // Dampness darkens the cuticle. Moonlight cools highlights through
+  // the ordinary sky and direct light, leaving unlit flowers in shadow.
+  const wet=roots.weather.mul(-.16).add(1);
+  const pale=mix(tint,tint.mul(.8).add(vec3(.022,.025,.029)),roots.moon.mul(.68));
+  m.colorNode=varying(mix(pale.add(vec3(.093,.07,.025).mul(tip).mul(pulse)).mul(wet),rime,cold.mul(.83)));
+  if(lo<20)thinLeaves(T,m,(flower?ink.y:tip).mul(cold.oneMinus()));
   m.normalNode=normalViewGeometry;
   return m;
 }
@@ -386,7 +393,7 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
     }
     if(!size)return;
     if(flower){
-      tint.setHex(w.biome==='jungle'?(r<.15?0xffd255:0xe6276d):flowerColor(x,z));
+      tint.setHex(w.biome==='jungle'?(r<.15?0xdfba67:0xbb5161):flowerColor(x,z));
       tint.toArray(sites,off+8);
     }
     const a=tau*hash(i,j,seed+2);
@@ -462,7 +469,7 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
 export function createMeadow(T,scene,world){
   let bursts=0,trail=0,lastChime=-1;
   function emit(x,y,z,color,count){if(bursts++<2)world.petals?.(x,y,z,color,count);}
-  const roots=createRoots(T,world,emit),time=uniform(0),trees=createTrees(T,scene,world,time,emit);
+  const roots=createRoots(T,world,emit),time=uniform(0),trees=createTrees(T,scene,world,time,emit,roots.weather);
   const layers=[];
   const add=(...a)=>layers.push(layer(T,scene,world,time,roots,...a));
   const thin=world.biome==='dunes'||world.biome==='snow';
@@ -513,6 +520,7 @@ export function createMeadow(T,scene,world){
     },
     night(level){roots.moon.value=saturate(level);},
     step(dt,t,p,f,camera){
+      roots.weather.value=saturate(scene.userData.weather||0);
       time.value=t;roots.follow(p);roots.step(dt,f);
       const speed=Math.hypot(p.vx||0,p.vz||0);
       if(speed>1.2&&p.y-world.height(p.x,p.z)<2.8&&!p.swimming){

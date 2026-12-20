@@ -38,3 +38,25 @@ test('Fragment bursts reuse four slots and do not relaunch the same wave every f
  impact(100,100,1,-1)
  assert.ok(slots.every(s=>!s.strength))
 })
+
+test('An inland wave travels with the current, slows in the shallows and dies under ice',()=>{
+ let ice=false
+ const w={height:x=>x<0?8:x<20?6.85:0,water:{
+  level:()=>7,frozen:()=>ice,current(x,z,out){out.x=2;out.z=-.5}
+ }}
+ const {slots,impact,step}=createRipples(w)
+ impact(-2,24,1,3)
+ assert(!slots.some(s=>s.strength))
+ impact(12,24,.7,3);impact(26,24,.7,3)
+ step(.5)
+ const [shallow,deep]=slots
+ assert(shallow.crest.value.z<deep.crest.value.z)
+ assert.equal(shallow.shape.value.w,7)
+ assert.equal(shallow.crest.value.x,13)
+ assert.equal(shallow.crest.value.y,23.75)
+ assert(shallow.crest.value.z<=.93+.5*Math.sqrt(9.81*.15))
+ ice=true;step(.01)
+ assert(!slots.some(s=>s.strength))
+ impact(26,24,.6,2)
+ assert(!slots.some(s=>s.strength))
+})

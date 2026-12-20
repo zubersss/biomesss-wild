@@ -72,7 +72,13 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
   let lane=(i+arrayLength(&places)-u32(f.span.x))%arrayLength(&places);
   var p=places[i];
   var v=motion[i];
-  if(lane<u32(f.span.y)){
+  // A wrapping emitter used to turn the entire held mass into new
+  // particles every two seconds. Keep local recaptures in their slots.
+  // A fixed eighth of the pool remains available for spray and sparks.
+  let wasLive=i<u32(f.travel.w)&&p.w!=0.;
+  let nearby=mode==2u&&dot(center-p.xyz,center-p.xyz)<1.4*radius*radius;
+  let secure=wasLive&&(nearby||p.w<0.)&&(hash(i+873u)&7u)!=0u;
+  if(lane<u32(f.span.y)&&!secure){
     var j=0u;
     while(j+1u<u32(f.span.z)&&lane>=u32(f.sources[j].origin.w)){j++;}
     let src=f.sources[j];
@@ -158,6 +164,11 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     let offset=vec3f(s*cos(a),y,s*sin(a))*ball*pow(.01+.99*rand(i+5u),.33333);
     let gap=delta+offset;
     bound=true;
+    if(!held&&sampleGrain&&f32(kind)==f.bed.x&&parcels[parcel].y!=0u){
+      // A settled parcel can travel again. Its next debit is from the
+      // latest landing, never from the original dune a second time.
+      parcels[parcel]=vec4u(parcels[parcel].y,0u,u32(f.tick.w)+1u,u32(f.bed.w));
+    }
     life=max(life,17.+13.*rand(i+83u));
     let chase=clipSpeed(gap*(7.+strength*6.),(18.+3.*radius)*(.42+.58*grain.w));
     speed=mix(speed,chase,min(1.,dt*(10.+6.*grain.w)));
@@ -227,29 +238,52 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     speed+=(wake*(12.+strength*24.)+vec3f(0,5,0))*dt;
     life=max(life,1.4+1.5*tint);
   }
-  point+=speed*dt;
-  let bed=surface(point.xz);
-  let floorY=select(bed.x,max(0.,bed.x),plant||kind==5u||kind==10u||flame)+.036;
+  let step=speed*dt;
+  point+=step;
+  var bed=surface(point.xz);
+  // The main throw has a shared collision sweep. A loose, fast-moving
+  // grain can still straddle a narrow crest during a longer frame.
+  if(!bound&&dot(step.xz,step.xz)>4.&&point.y>bed.x+.036){
+    let midpoint=point-.5*step;
+    let ridge=surface(midpoint.xz);
+    if(midpoint.y<ridge.x+.036){point=midpoint;bed=ridge;}
+  }
+  let floatingSurface=bed.x<0.&&(plant||kind==5u||kind==10u||flame);
+  if(floatingSurface){bed=vec3f(0);}
+  let floorY=bed.x+.036;
   if(point.y<floorY){
     point.y=floorY;
+    let grainContact=kind<=1u&&!bound;
+    // The last millimetres of the bed shelter settled grains from the
+    // ambient current. Magical impulses and strong gusts still lift them.
+    if(grainContact&&!fine){speed-=breeze*(dt*drag/(1.+dt*drag)*(.96-.54*gust));}
     let normal=normalize(vec3f(-bed.y,1.,-bed.z));
     let closing=max(0.,-dot(normal,speed));
     let bounce=select(0.,grain.z*(.91+.34*tint),closing>1.1);
-    speed=(speed+normal*closing)*.75+normal*(closing*bounce);
-    if(dot(speed,speed)<.012&&length(bed.yz)<.45){speed=vec3f(0.);}
-    if(kind<=1u&&!bound){
-      // Reuse the four terrain loads for the gradient. Snow settles on
-      // steeper slopes. Sand rolls and sheds its momentum more slowly.
+    let tangent=speed+normal*closing;
+    if(grainContact){
+      // Coulomb friction limits the tangential impulse in proportion
+      // to the normal load. This replaces frame-count-dependent damping.
       let snow=kind==1u;
-      let slip=clamp(length(bed.yz)-select(.62,.905,snow),0.,1.);
-      let slide=speed.xz*select(.86,.46,snow)-bed.yz*slip*dt*9.;
-      speed=vec3f(slide.x,speed.y,slide.y);
+      let mu=select(.62,.905,snow);
+      let grip=select(mu,mu*.74,dot(tangent,tangent)>.19);
+      let slip=max(0.,1.-grip*closing*(1.+bounce)*inverseSqrt(max(.0000001,dot(tangent,tangent))));
+      speed=tangent*slip+normal*(closing*bounce);
+      if(closing<1.1){
+        // Keep the corrected endpoint on the local contact plane. This
+        // also prevents sub-frame creeping of otherwise stationary soil.
+        let correction=speed.xz*dt-step.xz;
+        point+=vec3f(correction.x,dot(correction,bed.yz),correction.y);
+      }
       // Cohesive snow binds along both supported grid edges. The raw
       // diagonal can be steeper than either edge on a fresh mound.
-      let stable=select(slip<.04,max(abs(bed.y),abs(bed.z))<.945,snow);
+      let stable=select(dot(bed.yz,bed.yz)<.4356,max(abs(bed.y),abs(bed.z))<.945,snow);
       if(sampleGrain&&stable&&dot(speed,speed)<.36&&parcels[parcel].x!=0u&&parcels[parcel].y==0u){
         parcels[parcel].y=cellAt(point.xz);
       }
+    }else{
+      speed=tangent*.75+normal*(closing*bounce);
+      if(dot(speed,speed)<.012&&dot(bed.yz,bed.yz)<.2025){speed=vec3f(0.);}
     }
     if(kind==5u||flame){life=min(life,.16);}
   }
@@ -376,7 +410,10 @@ function cpuBank(world,position,velocity){
     let source=16;
     for(let j=0;j<f[13];j++){
       while(j>=f[source+3])source+=8;
-      const i=4*((f[12]+j)%cap),a=random()*6.283185,s=Math.sin(a),c=Math.cos(a);
+      const i=4*((f[12]+j)%cap);
+      if(i<4*f[travel+3]&&p[i+3]!==0&&((i>>2)&7)!==5&&
+        (p[i+3]<0||mode===2&&((p[i]-f[0])**2+(p[i+1]-f[1])**2+(p[i+2]-f[2])**2<1.4*r*r)))continue;
+      const a=random()*6.283185,s=Math.sin(a),c=Math.cos(a);
       const off=f[source+6]*Math.sqrt(random()),force=f[source+5]*(.4+.6*random());
       let kind=f[source+4];const style=f[source+7];
       p[i]=f[source]+c*off;p[i+2]=f[source+2]+s*off;
@@ -430,6 +467,13 @@ function cpuBank(world,position,velocity){
       v[i+2]=(v[i+2]+dt*drag*bz)*resistance;
       if((mode===9||mode===10)&&kind===7&&dist<r*r)life=Math.min(life,.15);
       if(mode===2&&(dist<r*r*1.4||held)){
+        if(!held&&sample(f,i)&&kind===f[extra]){
+          const k=4*((i>>2)>>f[extra+1]);
+          if(records[k+1]){
+            records[k]=records[k+1];records[k+1]=0;
+            records[k+2]=f[11]+1;records[k+3]=f[extra+3];
+          }
+        }
         const a=seed*6.283+t*(.7+.6*(i%541)/541);
         const ball=Math.min(2.25,Math.max(.68,r*.09))*(.74+.26*power);
         const rad=ball*Math.cbrt(.01+.99*(i%131)/131);
@@ -483,29 +527,55 @@ function cpuBank(world,position,velocity){
         v[i]+=(aimed?f[4]:.71)*force;v[i+1]+=(aimed?f[5]:.26)*force+5*dt;
         v[i+2]+=(aimed?f[6]:.34)*force;life=Math.max(life,1.4+1.5*seed);
       }
-      p[i]+=v[i]*dt;p[i+1]+=v[i+1]*dt;p[i+2]+=v[i+2]*dt;
-      const bed=world.height(p[i],p[i+2]);
-      const h=(plant||kind===5||kind===7||kind===10?Math.max(0,bed):bed)+.036;
-      if(p[i+1]<h){
-        p[i+1]=h;v[i]*=.75;v[i+1]=v[i+1]<-1.1?-v[i+1]*aero[k0+2]*(.91+.34*seed):0;v[i+2]*=.75;
-        if(kind<=1&&!bound&&f[extra]>=0){
-          // Match the two-metre terrain triangles, including next to
-          // freshly deposited piles. A one-sided one-metre probe can
-          // double a step and push settled snow endlessly downhill.
+      const dx=v[i]*dt,dy=v[i+1]*dt,dz=v[i+2]*dt;
+      p[i]+=dx;p[i+1]+=dy;p[i+2]+=dz;
+      let bed=world.height(p[i],p[i+2]);
+      if(!bound&&dx*dx+dz*dz>4&&p[i+1]>bed+.036){
+        const ridge=world.height(p[i]-.5*dx,p[i+2]-.5*dz);
+        if(p[i+1]-.5*dy<ridge+.036){
+          p[i]-=.5*dx;p[i+1]-=.5*dy;p[i+2]-=.5*dz;bed=ridge;
+        }
+      }
+      const buoyant=bed<0&&(plant||kind===5||kind===7||kind===10);
+      const floor=(buoyant?0:bed)+.036;
+      if(p[i+1]<floor){
+        p[i+1]=floor;
+        const granular=kind<=1&&!bound;
+        let gx=0,gz=0;
+        if(!buoyant&&world.heights){
+          // Match the same two-metre triangles as the compute path.
           const n=world.cols||513,rows=world.rows||513,h=world.heights;
-          const x=Math.max(0,Math.min(n-1.001,p[i]*.5)),z=Math.max(0,Math.min(rows-1.001,p[i+2]*.5));
-          const k=Math.floor(x)+n*Math.floor(z),other=x%1+z%1>1;
-          const gx=other?(h[k+n+1]-h[k+n])*.5:(h[k+1]-h[k])*.5;
-          const gz=other?(h[k+n+1]-h[k+1])*.5:(h[k+n]-h[k])*.5;
-          const slip=Math.min(1,Math.max(0,Math.sqrt(gx*gx+gz*gz)-(kind===1?.905:.62)));
-          const drag=kind===1?.46:.86;
-          v[i]=v[i]*drag-gx*slip*dt*9;v[i+2]=v[i+2]*drag-gz*slip*dt*9;
-          const stable=kind===1?Math.max(Math.abs(gx),Math.abs(gz))<.945:slip<.04;
+          const sx=Math.max(0,Math.min(n-1.001,p[i]*.5)),sz=Math.max(0,Math.min(rows-1.001,p[i+2]*.5));
+          const k=Math.floor(sx)+n*Math.floor(sz),other=sx%1+sz%1>1;
+          gx=other?(h[k+n+1]-h[k+n])*.5:(h[k+1]-h[k])*.5;
+          gz=other?(h[k+n+1]-h[k+1])*.5:(h[k+n]-h[k])*.5;
+        }else if(!buoyant){
+          gx=(world.height(p[i]+1,p[i+2])-world.height(p[i]-1,p[i+2]))*.5;
+          gz=(world.height(p[i],p[i+2]+1)-world.height(p[i],p[i+2]-1))*.5;
+        }
+        const slope2=gx*gx+gz*gz,ny=1/Math.sqrt(1+slope2),nx=-gx*ny,nz=-gz*ny;
+        const shield=granular&&!fine?dt*drag*resistance*(.96-.54*f[air+3]):0;
+        const vx=v[i]-bx*shield,vy=v[i+1]-by*shield,vz=v[i+2]-bz*shield;
+        const closure=Math.max(0,-(nx*vx+ny*vy+nz*vz));
+        const tx=vx+nx*closure,ty=vy+ny*closure,tz=vz+nz*closure;
+        const bounce=closure>1.1?aero[k0+2]*(.91+.34*seed):0;
+        const speed2=tx*tx+ty*ty+tz*tz;
+        const grip=(kind===1?.905:.62)*(speed2>.19?.74:1);
+        const slip=granular?Math.max(0,1-grip*closure*(1+bounce)/Math.sqrt(Math.max(.0000001,speed2))):.75;
+        v[i]=tx*slip+nx*closure*bounce;
+        v[i+1]=ty*slip+ny*closure*bounce;
+        v[i+2]=tz*slip+nz*closure*bounce;
+        if(granular){
+          if(closure<1.1){
+            const mx=v[i]*dt-dx,mz=v[i+2]*dt-dz;
+            p[i]+=mx;p[i+1]+=gx*mx+gz*mz;p[i+2]+=mz;
+          }
+          const stable=kind===1?Math.max(Math.abs(gx),Math.abs(gz))<.945:slope2<.4356;
           if(sample(f,i)&&stable&&v[i]**2+v[i+1]**2+v[i+2]**2<.36){
             const j=4*((i>>2)>>f[extra+1]);
             if(records[j]&&!records[j+1])records[j+1]=cell(p[i],p[i+2]);
           }
-        }
+        }else if(slope2<.2025&&v[i]**2+v[i+1]**2+v[i+2]**2<.012)v[i]=v[i+1]=v[i+2]=0;
         if(kind===5||kind===7)life=Math.min(life,.16);
       }
       if(fine&&!bound)life+=.5*dt;
@@ -640,6 +710,7 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
       cursor=active=Math.min(active,limit);
     }
     const start=cursor;
+    f[travel+3]=active;
     active=Math.min(cap,active+total);cursor=(cursor+total)%cap;
     stats.emitted+=total;stats.submitted=active;
     points.visible=active>0;geometry.setDrawRange(0,active);

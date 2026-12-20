@@ -216,7 +216,7 @@ export function createNature(T,scene,w,meadow){
 function gardenArt(T,scene){
  const layers=[],halos=new Float32Array(256*7),o=new T.Object3D(),tint=new T.Color(),up=new T.Vector3(0,1,0),axis=new T.Vector3()
  const sources=new Array(256),beacons=new WeakMap()
- let glowCount=0,source,lightIndex=0
+ let glowCount=0,source,lightIndex=0,daylight=1
  function halo(x,y,z,r,color,gain,watts=0){
   if(glowCount>=halos.length)return
   if(watts){
@@ -230,7 +230,10 @@ function gardenArt(T,scene){
    lightIndex++
   }
   halos[glowCount++]=x;halos[glowCount++]=y;halos[glowCount++]=z
-  halos[glowCount++]=r;halos[glowCount++]=color;halos[glowCount++]=gain;halos[glowCount++]=watts
+  halos[glowCount++]=r;halos[glowCount++]=color
+  // Daylight washes out a halo, leaving the reflective core visible.
+  halos[glowCount++]=gain*(.83-.51*daylight)
+  halos[glowCount++]=watts*(1-.54*daylight)
  }
  function layer(name,geometry,capacity,material=new T.MeshBasicMaterial()){
   const mesh=new T.InstancedMesh(geometry,material,capacity)
@@ -243,14 +246,19 @@ function gardenArt(T,scene){
    else o.rotation.set(bend,yaw,0,'YXZ')
    o.position.set(x,y,z);o.scale.set(w,h,d);o.updateMatrix()
    mesh.setMatrixAt(mesh.count,o.matrix)
+   // A ceiling on the common gain preserves hue and petal detail.
+   if(material.isMeshBasicMaterial){
+    k*=.68+.32*daylight
+    if(k>.62)k=.62+.38*(k-.62)/(k-.24)
+   }
    mesh.setColorAt(mesh.count++,tint.setHex(ink).multiplyScalar(k))
   }
  }
  const geom=new T.BufferGeometry(),verts=[],colors=[],tri=[]
- for(const [z,width,height,light] of [[0,.034,0,.28],[.39,.28,.12,.68],[.77,.226,.29,.98],[1,.009,.61,1.91]]){
+ for(const [z,width,height,light] of [[0,.034,0,.21],[.39,.25,.087,.61],[.72,.24,.25,.85],[.91,.14,.43,.99],[1,.009,.48,.88]]){
   const base=verts.length/3
   for(const edge of [-1,0,1]){
-   verts.push(edge*width,height+(edge?0:.067),z)
+   verts.push(edge*width,height+(edge?.042*sin(z*PI):.017),z)
    const v=light*(edge<0?.72:edge?.84:1)
    colors.push(v,v,v)
   }
@@ -262,8 +270,8 @@ function gardenArt(T,scene){
  const seed=layer('Pollen, tears and rising dew',new T.IcosahedronGeometry(1,0),1536)
  const crystal=layer('Prism crowns',new T.OctahedronGeometry(1),480,new T.MeshStandardMaterial({flatShading:true,roughness:.22,metalness:.28}))
  const stem=layer('Briar stems',new T.CylinderGeometry(.75,1,1,5),1900,new T.MeshLambertMaterial())
- const lily=[0xff977e,0xffdb7e,0xff7499,0x75ebeb,0xffedab]
- const glass=[0x68ebff,0x769dff,0xf6a7ff,0x79ffda]
+ const lily=[0xe8c8b4,0xf3e7ce,0xe2bab8,0xececdc,0xf1dbbd]
+ const glass=[0x9ebfc3,0x8eabb2,0xc3baaf,0xa7bec0]
  const rot=new T.Quaternion()
  const travelling=elementArt(seed,petal,crystal,halo,branch)
  function branch(a,b,c,x,y,z,r,color=0x85b952,gain=1){
@@ -273,19 +281,20 @@ function gardenArt(T,scene){
   stem((a+x)*.5,(b+y)*.5,(c+z)*.5,r,length+.023,r,color,gain,0,0,rot)
  }
  function flower(x,y,z,r,shade,t,energy=0,floating=false){
-  const k=1+energy
+  const k=1+.48*energy
   for(let j=0;j<13;j++){
    const inner=j>7,a=j*(inner?tau/5:tau/8)+t,bend=inner?-.46:.09
-   const h=r*(inner?.84:1)
-   petal(x,y,z,h,h,h,inner?0xffefad:shade,k,a,bend+.067*sin(j+t))
+   const h=r*(inner?.79:1)*(.95+.06*sin(j*2.49))
+   petal(x,y,z,h,h,h,inner?0xffe6b4:shade,k,a,bend+.073*sin(j*2.18+t))
   }
-  seed(x,y+.48*r,z,.26*r,.44*r,.26*r,0xffea96,4*k)
+  seed(x,y+.37*r,z,.21*r,.28*r,.21*r,0xffce7b,1.36*k)
   // Keep the bright part of a floating flower's glow above the opaque
   // water plane. Below the petal tips the reflection supplies its light.
-  if(floating)halo(x,y+.78*r,z,3.6*r,shade,.78*k,11*k)
-  else halo(x,y+.61*r,z,7*r,shade,.62*k,11*k)
+  if(floating)halo(x,y+.66*r,z,3.15*r,0xf4d29b,.36*k,5*k)
+  else halo(x,y+.61*r,z,4.5*r,0xe0b38b,.26*k,3.8*k)
  }
  function draw(sites,t,p,shine){
+  daylight=sat(scene.userData.daylight??1)
   glowCount=0
   for(const layer of layers)layer.count=0
   // Recent casts get their full silhouette even in an old crowded garden.
@@ -301,25 +310,25 @@ function gardenArt(T,scene){
     flower(x,y,z,r*fade,lily[i%5],i+t*.19,energy,true)
     for(let j=0;j<3;j++){
      const h=(age*.46+j/3+i*.45)%1,a=h*5+i+j
-     seed(x+.29*cos(a),y+.2+h*r*3.5,z+.29*sin(a),.019,.042,.019,0xffe28b,sin(PI*h)*3*fade)
+     seed(x+.29*cos(a),y+.2+h*r*3.5,z+.29*sin(a),.015,.025,.015,0xeaca8c,sin(PI*h)*1.15*fade)
     }
    }else if(id==='reef'){
     for(let j=0;j<7;j++){
      const a=angle*j+i*.4,dx=x+.83*cos(a),dz=z+.83*sin(a),h=fade*(.34+.17*(j%4))
      const shade=glass[(i+j)%glass.length]
-     crystal(dx,y+.079,dz,.24,h,.24,shade,2,a,.41)
+     crystal(dx,y+.079,dz,.24,h,.24,shade,1.27,a,.41)
      petal(dx,y+.07,dz,.17,h*.48,h*.89,shade,.74+energy,a,-.57)
-     seed(dx+.39*h*sin(a),y+.08+.92*h,dz+.39*h*cos(a),.037,.059,.037,shade,3+energy*6)
+     seed(dx+.39*h*sin(a),y+.08+.92*h,dz+.39*h*cos(a),.037,.059,.037,shade,.83+energy*1.24)
     }
-    halo(x,y+.86,z,3,glass[i%4],.44+energy,13+energy*8)
+    halo(x,y+.86,z,2.5,glass[i%4],.19+.37*energy,5+energy*4)
    }else if(id==='spring'){
     for(let j=0;j<92;j++){
      const a=tau*(j%7)/7,h=s.frozen?j/92:(age*.82+j*.053)%1,d=h*r*.47
      const H=fade*4*h*(1-h)*(2.6+.48*sin(j%7))
      const u=.036+.025*h
-     seed(x+d*cos(a),y+H,z+d*sin(a),u,s.frozen?.121:.09,u,j%3?0x61dfff:0xbefcff,1.16+1.33*h)
+     seed(x+d*cos(a),y+H,z+d*sin(a),u,s.frozen?.121:.09,u,j%3?0x9fbfc5:0xdce4df,.69+.55*h)
     }
-    halo(x,y+.68,z,5,0x49caff,.78,18)
+    halo(x,y+.68,z,3.7,0xabced1,.26,5)
    }else if(id==='vine'){
     for(let j=0;j<7;j++){
      let a=x,b=y-.36,c=z
@@ -327,8 +336,8 @@ function gardenArt(T,scene){
       const f=k*fade/19,q=tau*j/7+1.91*f+.062*sin(t+j)*f,d=r*(.52+.15*sin(j))*f
       const X=x+d*cos(q),Z=z+d*sin(q),Y=y+(.92+.44*cos(j*11))*sin(PI*f)+.71*f+.18*sin(f*14+j)
       branch(a,b,c,X,Y,Z,.047+.059*(1-f))
-      if(k%2===0)petal(X,Y,Z,.59,.51,.74,0x81ce57,.83,q+(k%4?1.21:-1.21),-.24)
-      if(k===19)flower(X,Y,Z,.3*fade,0xff638e,j)
+      if(k%2===0)petal(X,Y,Z,.59,.51,.74,0x78934e,.72,q+(k%4?1.21:-1.21),-.24)
+      if(k===19)flower(X,Y,Z,.3*fade,0xd58776,j)
       a=X;b=Y;c=Z
      }
     }
@@ -337,13 +346,17 @@ function gardenArt(T,scene){
      const f=(j*.027+age*.124)%1,a=j*angle+.88*t+4*f,d=r*(.24+(j%5)*.125)*(.68+.36*sin(f*PI))
      const X=x+d*cos(a),Y=y+17*f,Z=z+d*sin(a),shade=glass[j%4],m=sin(PI*f)*fade
      petal(X,Y,Z,.14*m,.23*m,.28*m,shade,.54+shine,a,-.58)
-     if(!(j%3))halo(X,Y,Z,.85,shade,.68*m)
+     if(!(j%3))halo(X,Y,Z,.64,shade,.34*m)
     }
    }
   }
   for(const m of layers){
    m.visible=!!m.count
-   if(m.visible)m.instanceMatrix.needsUpdate=m.instanceColor.needsUpdate=true
+   if(m.visible){
+    m.instanceMatrix.clearUpdateRanges();m.instanceMatrix.addUpdateRange(0,m.count*16)
+    m.instanceColor.clearUpdateRanges();m.instanceColor.addUpdateRange(0,m.count*3)
+    m.instanceMatrix.needsUpdate=m.instanceColor.needsUpdate=true
+   }
   }
  }
  function glow(light,beacon){

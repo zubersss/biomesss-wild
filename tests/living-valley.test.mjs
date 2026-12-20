@@ -163,24 +163,45 @@ test('Soft grove shadows turn with the sun, cull with the camera and vanish with
  const w=valley(),scene=new T.Scene(),sun=scene.userData.sun=new T.DirectionalLight()
  const grove=createTrees(T,scene,w,uniform(0),()=>{})
  const p={x:501,z:503,y:245},field={mode:'idle'}
- const shade=scene.getObjectByName('Grove contact'),matrix=new T.Matrix4()
+ const shade=scene.getObjectByName('Grove contact'),mesh=shade.geometry
+ // Include the exact 2 m edge fans where full-detail terrain meets the
+ // coarse level. A concavity and a ridge catch detached planar decals.
+ let step=2
+ w.groundStep=(x,z)=>x===384&&z===384?step:8
+ w.height=(x,z)=>5+1.7*Math.sin(x*.34)+Math.sin(z*.22)
+ w.version++
  sun.position.set(-4,4,-9)
- grove.step(.033,0,p,field)
- const count=shade.count
- assert(count>0&&count<=shade.instanceMatrix.count&&shade.userData.noMirror)
- shade.getMatrixAt(0,matrix)
- assert(matrix.elements[4]>0)
- sun.position.x=4
- grove.step(.033,.033,p,field)
- shade.getMatrixAt(0,matrix)
- assert(matrix.elements[4]<0)
- grove.damage(501,5,503,4,1,'blast')
- grove.step(.033,.066,p,field)
- assert(shade.count<count)
  const frustum=new T.Frustum()
+ frustum.planes[0].setComponents(1,0,0,-433)
+ frustum.planes[1].setComponents(-1,0,0,588)
+ frustum.planes[2].setComponents(0,0,1,-446)
+ frustum.planes[3].setComponents(0,0,-1,574)
+ const view={changed:true,frustum}
+ grove.step(.033,0,p,field,view)
+ const count=mesh.instanceCount
+ assert(count>0&&count<=mesh.attributes.stamp.count&&shade.userData.noMirror)
+ assert(shade.userData.axes.z>0)
+ for(const a of [mesh.attributes.triA,mesh.attributes.triB,mesh.attributes.triC]){
+  for(let i=0;i<count;i++){
+   assert(Math.abs(a.getY(i)-w.height(a.getX(i),a.getZ(i)))<1e-5)
+  }
+ }
+ // A cell level can change independently of view rotation, including
+ // on the frame the caster climbs through an altitude boundary.
+ step=8;view.changed=false
+ grove.step(.033,.016,p,field,view)
+ assert(mesh.instanceCount<count)
+ step=2;view.changed=true
+ sun.position.x=4
+ grove.step(.033,.033,p,field,view)
+ assert(shade.userData.axes.z<0)
+ const flipped=mesh.instanceCount
+ grove.damage(501,5,503,4,1,'blast')
+ grove.step(.033,.066,p,field,view)
+ assert(mesh.instanceCount<flipped)
  frustum.planes[0].setComponents(1,0,0,-5000)
- grove.step(.033,.1,p,field,{changed:true,frustum})
- assert.equal(shade.count,0)
+ grove.step(.033,.1,p,field,view)
+ assert.equal(mesh.instanceCount,0)
  assert(!shade.visible)
  grove.dispose()
 })

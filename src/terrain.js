@@ -96,8 +96,9 @@ export function ridgeSlope(h,n,rows,x,z,dx,dz){
   return Math.min(1,rise)
 }
 
-function surface(T,biome,noise,clock,sunSlope){
+function surface(T,biome,noise,clock,sunSlope,sunMask){
   const m=new T.MeshLambertNodeMaterial();
+  const shaft=sunMask?varying(sunMask):float(1)
   // Filter indirect diffuse only. Sun, moon, fire and spell lights
   // still reach surfaces in deep cuts from their actual directions.
   class HorizonLight extends T.PhongLightingModel{
@@ -106,7 +107,7 @@ function surface(T,biome,noise,clock,sunSlope){
       const horizons=attribute('ridges','vec2')
       const edge=mix(horizons.x,horizons.y,sunSlope.y)
       const shadow=smoothstep(.012,.17,edge.sub(sunSlope.x))
-      super.direct({...input,lightColor:input.lightColor.mul(shadow.mul(-.81).add(1))},builder)
+      super.direct({...input,lightColor:input.lightColor.mul(shadow.mul(-.81).add(1)).mul(shaft)},builder)
     }
     indirect(builder){
       super.indirect(builder);
@@ -129,8 +130,14 @@ function surface(T,biome,noise,clock,sunSlope){
   const cuts=smoothstep(.22,.74,soil.z.add(ridge.mul(.32)));
   const grassy=biome==='prairie'||biome==='jungle';
   const cliff=smoothstep(grassy?.69:.41,grassy?1.59:.89,soil.y.add(patches.r.sub(.5).mul(.44)).add(crest));
-  const strata=sin(y.mul(.49).add(hills.g.mul(13)).add(patches.r.mul(2))).mul(.072)
-  const stone=mix(color(0x384257),color(0xaea08e),patches.r.add(strata).add(hills.r.sub(.5).mul(.22)));
+  // Keep the grain of outcrops tied to elevation, including newly cut
+  // walls. Retire the narrow ledges just before they become subpixel.
+  const distance=positionWorld.sub(cameraPosition).length()
+  const relief=smoothstep(55,198,distance).oneMinus()
+  const bedding=y.mul(.52).add(hills.r.mul(8)).add(hills.g.mul(3.5)).add(patches.r.mul(2.6)).add(grit.g.mul(.27))
+  const seam=sin(bedding.mul(3.3)).mul(.5).add(.5)
+  const strata=sin(bedding).mul(.046).add(smoothstep(.05,.24,seam).sub(.8).mul(.086).mul(relief))
+  const stone=mix(color(0x454641),color(0xb1a993),patches.r.add(strata).add(hills.r.sub(.5).mul(.22)).clamp(0,1));
   const sand=mix(color(0xb58450),color(0xf5dca2),patches.r.mul(.34).add(hills.r.mul(.66)));
   let ground;
   if(biome==='dunes'){
@@ -146,46 +153,50 @@ function surface(T,biome,noise,clock,sunSlope){
     ground=ground.mul(field.x.mul(-.11).add(field.y).add(.98));
   }else{
     const jungle=biome==='jungle';
-    const greens=mix(color(jungle?0x23673e:0x317860),color(jungle?0x78963f:0xb4a957),dry);
-    const light=mix(color(jungle?0x639c3a:0x9bcc71),color(jungle?0xbab343:0xffd77a),dry);
+    const greens=mix(color(jungle?0x305937:0x4d712f),color(jungle?0x78963f:0xa89545),dry);
+    const light=mix(color(jungle?0x639c3a:0x94aa52),color(jungle?0xbab343:0xdec579),dry);
     // Match the phases that physically bend the near grasses. Long
     // shoulders keep moving beyond the last ring of separate blades.
     const wave=sin(p.x.mul(.26).add(p.y.mul(.146)).sub(clock.mul(1.48))
       .add(sin(p.y.mul(.35).add(p.x.mul(.12)).sub(clock.mul(.64)))));
     const opening=wave.mul(.24).add(.29).mul(patches.r.add(.47));
     const cover=field.x.mul(.76).add(field.y);
-    const grass=mix(greens,light,opening.mul(cover));
+    const folds=sin(p.x.mul(.81).add(p.y.mul(1.49)).add(patches.g.mul(3.6)).add(wave))
+    const comb=folds.mul(.086).add(grit.g.sub(.5).mul(.32)).mul(relief)
+    const grass=mix(greens,light,opening.mul(cover).add(comb).clamp(0,1));
     // Aerial colour wash stays registered with pollen() as petal meshes retire.
     const hollow=sin(p.x.mul(.098).add(p.y.mul(.106))).add(sin(p.x.mul(.272).sub(p.y.mul(.126))).mul(.54));
     const ribbons=sin(p.x.mul(.185).add(p.y.mul(.25)).add(hollow.mul(1.44)).add(1.571)).mul(.53).add(hollow.mul(.25));
     const pigment=mix(color(0xe8614e),color(0xffeb97),smoothstep(-.72,.58,sin(p.x.mul(.104).add(p.y.mul(.143))).add(sin(p.x.mul(.18).sub(p.y.mul(.061)).add(1.571)))));
     const clumps=patches.g.sub(.5).mul(.84).add(grit.r.sub(.5).mul(.36))
-    const petals=smoothstep(.26,.77,ribbons.add(clumps)).mul(jungle?.15:.45).mul(smoothstep(9,42,positionWorld.sub(cameraPosition).length()));
+    const petals=smoothstep(.25,.82,ribbons.add(clumps)).mul(jungle?.11:.24)
+      .mul(patches.g.mul(1.36).add(.27)).mul(smoothstep(12,51,distance));
     const turf=mix(mix(grass,pigment,petals),stone,cliff);
     const snow=smoothstep(92,133,y.add(hills.g.mul(21)));
     ground=mix(turf,color(0xdae4e1),snow.mul(cliff.oneMinus()));
   }
   const shore=smoothstep(.34,2.8,y.add(patches.g.mul(.55)));
   const beach=mix(color(0x9b7953),sand,smoothstep(-.55,.8,y));
-  const dirt=mix(color(0x533626),color(0x996537),grit.r);
+  const dirt=mix(mix(color(0x533626),color(0x996537),grit.r),stone,cliff.mul(.84));
   const albedo=mix(mix(beach,ground,shore),dirt,cuts);
-  // Project broad moving cloud shadows over the distant terrain. The
-  // nearby plants receive the directional shadow map instead.
-  const drift=texture(noise,p.sub(vec2(clock.mul(5.4),clock.mul(1.85))).div(710))
-  const shadows=smoothstep(.44,.68,drift.r).mul(smoothstep(32,115,positionWorld.sub(cameraPosition).length()))
-  m.colorNode=albedo.mul(float(.98).add(crest).add(ridge).add(pores)).mul(mix(color(0xffffff),color(0xb2c5ec),shadows));
+  m.colorNode=albedo.mul(float(.98).add(crest).add(ridge).add(pores));
   return m;
 }
 
-export function createTerrain(T,scene,world,noiseMap,heights){
+export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
   const {indices,ranges}=terrainIndices()
   // Compact the far tiles without dropping their 2 m seam vertices.
   const far=ranges[2][0],ids=[...new Set(indices.slice(far))],remap=new Uint16Array(S*S)
   ids.forEach((v,i)=>remap[v]=i)
   const buffers=[new T.BufferAttribute(indices,1),new T.BufferAttribute(indices.slice(far).map(i=>remap[i]),1)]
-  const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope)
+  const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope,sunMask)
   const N=world.cols||513,rows=world.rows||513,h=world.heights,packed=heights.image.data
   const tiles=(N-1)/L,deep=(rows-1)/L,all=new Map(),pool=[[],[]],stride=heights.image.width
+  world.groundStep=(x,z)=>{
+    if(x<0||z<0||x>=world.size||z>=world.depth)return 0
+    const tile=all.get(Math.floor(z/128)*tiles+Math.floor(x/128))
+    return tile ? 2<<tile.lod : 0
+  }
   const last=world.changed?null:h.slice(),origin=uniform(new T.Vector2(-1,-1))
   // A second consumer (the airborne grain solver) runs after land has
   // cleared the dirty set. Retain exact spans for this revision only.

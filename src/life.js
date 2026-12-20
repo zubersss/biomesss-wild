@@ -5,7 +5,7 @@ const clamp=(x,lo,hi)=>Math.min(hi,Math.max(lo,x))
 const range=(a,x,z)=>Math.hypot(a.x-x,a.z-z)
 const tau=2*Math.PI
 const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a))
-const ivory=0xffe9ba,coal=0x211b29,boot=0x452537,gold=0xffb13b,teal=0x146764
+const ivory=0xe3d7bd,coal=0x252732,boot=0x50392e,gold=0xc89b57,teal=0x3f6258
 const signs=[-1,1]
 
 // Bind poses are built once in metres, facing +Z. Every animal and person
@@ -76,7 +76,7 @@ function inhabitants(T,scene,biome){
   return {hip,knee,foot,x,y,z,l,side,end}
  }
  function resident(id){
-  const coat=[0xe55c22,0x216985,0xb62e59,0x268778,0xcd7230][id]
+  const coat=[0xb86438,0x46647c,0x984e57,0x587164,0xae7246][id]
   const skin=[0x8e4531,0xca8054,0x713723,0xe6a172,0x9f533c][id]
   const root=joint(null,'resident',0,0,0),chest=joint(root,'spine',0,.89,0)
   const head=joint(chest,'face',0,1.407,.01),legs=[],arms=[],beads=[]
@@ -114,7 +114,7 @@ function inhabitants(T,scene,biome){
   return {root,chest,head,legs,arms,beads}
  }
  function hart(id){
-  const fur=biome==='snow'?0xba9c98:id%2?0xc66d35:0x9a4028
+  const fur=biome==='snow'?0xb4a398:id%2?0xae754a:0x825139
   const root=joint(null,'hart',0,0,0),back=joint(root,'back',0,.914,0),legs=[],ears=[],beads=[]
   const neck=joint(back,'neck',0,1.082,.405),head=joint(neck,'muzzle',0,1.827,.405)
   const tail=joint(back,'tail',0,1.112,-.675)
@@ -135,7 +135,7 @@ function inhabitants(T,scene,biome){
     plume(head,gold,s*.081,1.889,.395,s*.307,2.382,.158,.055)
     plume(head,ivory,s*.193,2.153,.279,s*.462,2.34,.279,.036)
     plume(head,ivory,s*.252,2.24,.207,s*.142,2.526,.275,.034)
-    beads.push({b:head,x:s*.142,y:.699,z:-.13,r:.037,c:0x78ffdc})
+    beads.push({b:head,x:s*.142,y:.699,z:-.13,r:.024,c:0xc0ad8e})
    }
    for(let j=0;j<4;j++)gem(back,ivory,s*(.26+.05*Math.sin(.7*j)),1.109+.068*(j%2),-.448+j*.19,.025,.035,.049,4)
    for(const end of signs)legs.push(leg(root,.173*s,.886,.467*end,s,end,fur))
@@ -157,7 +157,7 @@ function inhabitants(T,scene,biome){
    gem(head,coal,s*.103,.08,.389,.032,.031,.031,4)
    wings.push({s,shoulder,wrist})
   }
-  return {root,head,tail,wings,beads:[{b:head,y:.042,z:.168,r:.025,c:0xffba44}]}
+  return {root,head,tail,wings,beads:[{b:head,y:.042,z:.168,r:.018,c:0xbd9256}]}
  }
  const rigs={resident:Array.from({length:5},(_,i)=>resident(i)),hart:Array.from({length:10},(_,i)=>hart(i)),swift:Array.from({length:10},swift),
   trout:Array.from({length:schoolSize},(_,i)=>fishRig(i,biome,joint,vertex,plume,index))}
@@ -181,7 +181,8 @@ function inhabitants(T,scene,biome){
    b.updateWorldMatrix(true,false)
    lamp.makeScale(r,r,r).setPosition(x,y,z).premultiply(b.matrixWorld)
    lights.setMatrixAt(lights.count,lamp)
-   lights.setColorAt(lights.count++,paint.setHex(c))
+   const light=b.name==='pendant'?1:.13+.61*(scene.userData.daylight??1)
+   lights.setColorAt(lights.count++,paint.setHex(c).multiplyScalar(light))
   }
  }
  function end(){

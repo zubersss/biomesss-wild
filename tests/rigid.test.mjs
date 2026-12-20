@@ -46,6 +46,32 @@ test('A vine field arrests throws and spin in both debris pools without attackin
   }
   rocks.dispose()
 })
+test('Lifting the bottom rock wakes the unsupported top without a terrain edit',()=>{
+  const w=flat(),rocks=rock(w)
+  w.height=()=>0
+  const data=rocks.save(),lower=data.rows[0]
+  lower.splice(0,24,100,.5,100,0,0,0,0,.5,.5,.5,1,.5,1,0,0,0,1,1,0,0,.17,1,0,0)
+  const top=lower.slice();top[1]=1.5
+  data.rows.push(top)
+  rocks.restore(data)
+  for(let i=0;i<20;i++)rocks.step(1/30,{mode:'gather',x:100+Math.min(4,.35*i),y:.5,z:100,radius:.65,strength:1})
+  assert.equal(rocks.captured,1)
+  assert(rocks.save().rows[1][1]<.55)
+  assert.equal(w.version,0)
+  rocks.dispose()
+})
+test('A saturated blast relaunches resting pieces instead of deleting them',()=>{
+  const w=flat(),rocks=rock(w)
+  w.height=()=>0
+  const data=rocks.save()
+  data.rows=Array.from({length:192},(_,i)=>[100+i%12,.45,100+Math.floor(i/12),0,0,0,0,.42,.41,.4,1,.43,1,0,0,0,1,1,0,0,.17,1,0,0])
+  rocks.restore(data)
+  assert.equal(rocks.blast(106,0,108,24,1),0)
+  assert.equal(rocks.count,192)
+  assert.equal(rocks.moving,192)
+  assert(rocks.save().rows.every(r=>r[4]>0&&r[21]===0))
+  rocks.dispose()
+})
 
 test('Sleeping masonry and stones stay above lake ice and sink when the ice melts',()=>{
   const w=flat(),p=loose(w),rocks=rock(w)

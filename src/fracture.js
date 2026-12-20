@@ -142,19 +142,24 @@ export function createFracture(T,scene,w){
     if(withColor&&logs.instanceColor)logs.instanceColor.needsUpdate=true;
     dirty=false;
   }
-  function slot(){
+  function slot(x,z){
     if(count<LIMIT)return count++;
-    // Recycle only dormant chips. A held projectile must never disappear
-    // because another explosion occurred elsewhere in the world.
+    // Prefer distant sleeping chips. Preserve nearby logs, large slabs
+    // and every moving or carried object when the valley fills up.
+    let best=-1,score=-1;
     for(let i=0;i<count;i++){
-      const k=(serial+i)%count;
-      if(parts[k].asleep){repack=true;return k;}
+      const k=(serial+i)%count,p=parts[k];
+      if(!p.asleep||p.held||p.flight)continue;
+      const d=(p.x-x)**2+(p.z-z)**2;
+      const rank=(1+d)/(.65+p.radius+(p.wood?1:0));
+      if(rank>score){best=k;score=rank;}
     }
-    return -1;
+    if(best>=0)repack=true;
+    return best;
   }
   function breakWood(x,y,z,vx,vy,vz,length,radius,charred=false,yaw){
     if(!Number.isFinite(x+y+z+vx+vy+vz+length+radius)||length<=0||radius<=0)return false;
-    const i=slot();if(i<0)return false;
+    const i=slot(x,z);if(i<0)return false;
     const p=parts[i],a=Number.isFinite(yaw)?yaw:serial*2.39996323;
     serial++;
     p.wood=charred?2:1;
@@ -173,6 +178,17 @@ export function createFracture(T,scene,w){
   w.breakWood=breakWood;
   function blast(x,y,z,r,force=1){
     if(!(r>0&&force>0&&Number.isFinite(x+y+z+r+force)))return 0;
+    // Re-launch existing material first. An explosion on an old pile
+    // still does work if there are no spare rigid-body slots.
+    for(let i=0;i<count;i++){
+      const p=parts[i];if(!p.asleep)continue;
+      const dx=p.x-x,dy=p.y-y,dz=p.z-z,d=Math.hypot(dx,dy,dz);
+      const pulse=force*(1-d/(r+p.radius))/(.6+.4*Math.cbrt(p.mass));
+      if(pulse<=.04)continue;
+      const speed=Math.min(21,13*pulse),k=speed/Math.max(1,d);
+      p.vx=k*dx+.56*p.gx;p.vz=k*dz+.56*p.gz;p.vy=.59*speed+dy*k*.26;
+      p.spin+=p.gx*speed*.31;p.asleep=p.rest=0;moving++;
+    }
     const h=w.height(x,z),alt=Math.max(0,y-h);
     // Same radial profile as World.damage, sampled before the crater
     // changes. A high air burst cannot summon rocks from empty space.
@@ -183,7 +199,7 @@ export function createFracture(T,scene,w){
     const n=clamp(Math.ceil(4+Math.sqrt(radius)*5.5*power),4,32);
     let made=0;
     for(let i=0;i<n;i++){
-      const index=slot();if(index<0)break;
+      const index=slot(x,z);if(index<0)break;
       const p=parts[index],a=serial++*2.39996323;
       p.wood=p.buoyant=0;
       const u=Math.sin(a),v=Math.cos(a),jitter=Math.sin(a*4.65);
@@ -269,9 +285,16 @@ export function createFracture(T,scene,w){
     // exceeds the largest colliding diameter and every pair is seen once.
     for(let a=x-1;a<=x+1;a++)for(let b=z-1;b<=z+1;b++){
       for(let j=head[(a&63)+64*(b&63)];j>=0;j=next[j]){
-        const q=parts[j];if(p.asleep&&q.asleep)continue;
+        const q=parts[j];
         const dx=p.x-q.x,dy=p.y-q.y,dz=p.z-q.z,r=p.radius+q.radius;
         const s=dx*dx+dy*dy+dz*dz;
+        // Revalidate support even between sleeping neighbours. The skin
+        // covers the gap left by the previous positional correction.
+        if((p.asleep||q.asleep)&&s<(r+.06)**2){
+          if(dy>.035*r)p.support=true;
+          if(dy<-.035*r)q.support=true;
+        }
+        if(p.asleep&&q.asleep)continue;
         if(s>r*r||s<.000001)continue;
         const d=Math.sqrt(s),nx=dx/d,ny=dy/d,nz=dz/d;
         const v=nx*(p.vx-q.vx)+ny*(p.vy-q.vy)+nz*(p.vz-q.vz);
@@ -320,7 +343,13 @@ export function createFracture(T,scene,w){
     }
     moving=captured=0;
     for(let i=0;i<count;i++){
-      const p=parts[i];if(p.asleep)continue;
+      const p=parts[i];
+      if(p.asleep){
+        if(p.support||p.buoyant||p.y<=p.bed+supportRadius(p)+.07)continue;
+        // A lower stone may have been lifted by a power without changing
+        // a single vertex in the heightfield.
+        p.asleep=p.rest=0;
+      }
       if(p.held){captured++;moving++;write(p);continue;}
       const bed=rigidBed(w,p),floor=bed+supportRadius(p);
       if(p.y<=floor){

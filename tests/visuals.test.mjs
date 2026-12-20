@@ -37,6 +37,20 @@ test('Delayed spell visuals snapshot their launch points and expire at impact',(
   }
   fx.dispose();assert.equal(scene.children.length,0);
 });
+test('A charged effect retains highlight detail and no RGB channel is driven past white',()=>{
+  const scene=new T.Scene(),fx=createVisuals(T,scene),mesh=scene.children[0];
+  scene.userData.daylight=0;
+  fx.burst('explosion',player,player,8,'#ff7323');
+  fx.step(.01,1,player);
+  const attr=mesh.geometry.getAttribute('color');
+  let bright=0;
+  for(let i=0;i<mesh.geometry.drawRange.count/6*4;i++){
+    const max=Math.max(attr.getX(i),attr.getY(i),attr.getZ(i));
+    assert(max>=0&&max<1);
+    if(max>.65)bright++;
+  }
+  assert(bright>0);fx.dispose();
+});
 test('A pair of gates and simultaneous bursts share fixed buffers and one transparent mesh',()=>{
   const scene=new T.Scene(),fx=createVisuals(T,scene);
   const batch=scene.children[0],p=batch.geometry.getAttribute('position');

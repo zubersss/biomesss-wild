@@ -183,9 +183,15 @@ export function watershed(w){
    }
    commitImpulse()
  }
- function splash(x,z,r,strength){
+ function splash(x,z,r,strength,forwardX=0,forwardZ=0){
    if(!(r>0&&strength>0&&Number.isFinite(x+z+r+strength)))return
    breeze(x,z,r,0,0,'splash',strength)
+   // An oblique impact transfers some horizontal momentum. Keep the
+   // radial component, even for a fast delivery into shallow water.
+   const speed=Math.hypot(forwardX,forwardZ)
+   const bias=Number.isFinite(speed)?Math.min(.72,speed*.07):0
+   const ux=bias?forwardX/speed:0,uz=bias?forwardZ/speed:0
+   if(bias&&h[key(x,z)]<0)breeze(x,z,r,ux,uz,'push',bias*strength*4)
    let changed=false
    // The impact breaks local ice first. Weak impacts chip the perimeter.
    disk(x,z,r,(k,q)=>{
@@ -201,7 +207,9 @@ export function watershed(w){
    disk(x,z,r,(k,q,dx,dz)=>{
      const a=wet.get(k)
      if(!a?.depth||a.ice)return
-     const mass=a.depth*Math.min(.8,strength*q),rise=2.5*strength
+     const total=a.depth*Math.min(.8,strength*q),rise=2.5*strength
+     const mass=total*(1-bias)
+     if(bias)shove(k,a,ux,uz,total*bias,rise)
      if(dx||dz)shove(k,a,dx,dz,mass,rise)
      else for(const off of offset)if(h[k+off]-h[k]<=rise)exchange(a,k,k+off,mass*.25,true)
    })
@@ -221,20 +229,31 @@ export function watershed(w){
      let sum=0
      for(let i=0;i<4;i++){
        const j=k+offset[i],b=wet.get(j)
-       const head=valid(j)&&!b?.ice?h[k]+a.depth-Math.max(0,h[j])-(b?.depth||0):0
-       heads[i]=head>.0001?head:0
+       if(!valid(j)||b?.ice){heads[i]=0;continue}
+       const head=h[k]+a.depth-Math.max(0,h[j])-(b?.depth||0)
+       // Average the previous currents on this face before committing
+       // any new velocity. A river coasts over flat ground. Its maximum
+       // uphill reach follows the kinetic head v² / (2 g).
+       const face=(i<2?a.vx+(b?.vx||0):a.vz+(b?.vz||0))*(i&1?-.5:.5)
+       if(head<0&&(face<=0||-19.62*head>=face*face)){heads[i]=0;continue}
+       const depth=Math.min(3,a.depth)
+       const carried=face*depth*(.45*depth/(depth+.035))
+       // The reciprocal two metre spacing is folded into the transport
+       // factor. A little more drag at the wetting edge settles thin film.
+       const rate=1.35*head+carried
+       heads[i]=rate>.00012?rate:0
        sum+=heads[i]
      }
      // Bound outflow by the available volume and the explicit stability
      // limit. New cells are empty until commit, so order is immaterial.
      if(!sum)continue
-     const fraction=Math.min(dt*1.65,a.depth*.76/sum)
+     const fraction=Math.min(dt,a.depth*.76/sum)
      for(let i=0;i<4;i++)if(heads[i])exchange(a,k,k+offset[i],heads[i]*fraction)
    }
    let moved=false
    const gain=1-Math.exp(-dt*6)
    for(const [k,a] of wet){
-     if(a.delta)moved=true
+     if(a.delta||Math.abs(a.vx)+Math.abs(a.vz)>.002)moved=true
      integrateCell(k,a,dt,gain)
      // The thinnest films soak into soil. Keep an explicit budget
      // for this sink, separate from exchange with the open lake.
@@ -258,7 +277,19 @@ export function watershed(w){
    out.x=out.z=0
    if(k<0||a?.ice)return out
    if(h[k]>=0){
-     if(a?.depth>FILM){out.x=a.vx;out.z=a.vz}
+     // Interpolate over the same triangle as the runoff shader. Avoid
+     // a full-cell jump in speed as a swimmer or lily crosses a seam.
+     const i=Math.min(n-2,x>>1),j=Math.min(w.rows-2,z>>1)
+     const u=x*.5-i,v=z*.5-j,m=j*n+i
+     const near=u+v<=1
+     const p=wet.get(near?m:m+n+1),b=wet.get(m+1),c=wet.get(m+n)
+     const wa=p&&!p.ice?Math.abs(1-u-v):0
+     const wb=b&&!b.ice?(near?u:1-v):0
+     const wc=c&&!c.ice?(near?v:1-u):0
+     if((p?.depth||0)*wa+(b?.depth||0)*wb+(c?.depth||0)*wc>FILM){
+       out.x=(p?.vx||0)*wa+(b?.vx||0)*wb+(c?.vx||0)*wc
+       out.z=(p?.vz||0)*wa+(b?.vz||0)*wb+(c?.vz||0)*wc
+     }
      return out
    }
    // The lake has no inland nodes. Surface waves contribute a short
@@ -366,14 +397,16 @@ export function watershed(w){
    if(!Array.isArray(record))return
    for(const row of record.slice(0,LIMIT)){
      if(!Array.isArray(row))continue
-     const [k,d,t]=row
+     const [k,d,t,vx=0,vz=0]=row
      if(Number.isInteger(k)&&valid(k)&&d>=0&&t>=0&&Number.isFinite(t+d)&&(d||t)){
        const a=cell(k);a.depth=d;a.ice=t
+       a.vx=!t&&Number.isFinite(vx)?clamp(vx,-5,5):0
+       a.vz=!t&&Number.isFinite(vz)?clamp(vz,-5,5):0
      }
    }
  }
  return {wet,fire,flow,step,rain,freeze,heat,thaw,take,pour,splash,level,current,frozen,liquid,conduct,restore,
-   save:()=>Array.from(wet,([k,a])=>[k,a.depth,a.ice]),
+   save:()=>Array.from(wet,([k,a])=>a.vx||a.vz?[k,a.depth,a.ice,a.vx,a.vz]:[k,a.depth,a.ice]),
    get revision(){return revision+impulses},get surfaceRevision(){return revision},get soaked(){return soaked}}
 }
 

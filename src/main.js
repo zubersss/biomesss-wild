@@ -54,7 +54,7 @@ async function start(){
  world.attach(T,scene)
  const phone=matchMedia('(pointer: coarse)').matches
  const light=createLight(scene,world,renderer,params.get('shadow')!=='0',await packs,{
-  phone,mirror:params.get('mirror')!=='0',atmosphere:params.get('air')!=='0'
+  phone,mirror:params.get('mirror')!=='0',atmosphere:params.get('air')!=='0',cloudshade:params.get('cloudshade')!=='0'
  })
  const meadow=createMeadow(T,scene,world)
  const life=createLife(T,scene,world),petals=createPetals(T,scene,world)
@@ -139,7 +139,7 @@ async function start(){
   guardian.step(sim,g.time,p,g.guard>0,visuals.burst)
   if(p.health<=0){g.journey(512,512);g.guard=1.5;note('You fell · back in the meadow')}
   life.step(sim,g.time,p,field,g.period)
-  hero.step(dt,g.time,p,g.casting,catalog.get(g.key).color,g.activeSpell||g.key,world,strata)
+  hero.step(dt,g.time,p,g.casting,catalog.get(g.key).color,g.activeSpell||g.key,world,strata,field,g.weather)
   light.step(dt,g.time,p,camera,g.period,g.weather,g.power,g.nature)
   meadow.night(light.night)
   meadow.step(sim,g.time,p,field,camera)

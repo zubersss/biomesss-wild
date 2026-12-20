@@ -137,6 +137,11 @@ export function elementPowers(w,meadow,sites,add,surface){
    return
   }
   s.ty=surface(tx,tz)
+  // Height determines impact speed. Split the impulse into the horizontal
+  // velocity of the travelling stream and the radial splash on arrival.
+  const fallSpeed=4*s.arc/s.delay+(s.y-s.ty)/s.delay
+  const impulse=clamp(volume*max(0,fallSpeed)*.003,0,.27)
+  water.splash(tx,tz,r*1.25,impulse,dx/s.delay,dz/s.delay)
   w.ripple?.(x,z,.15,r);w.ripple?.(tx,tz,.34,r)
   meadow.nourish(tx,tz,r*1.6)
  }

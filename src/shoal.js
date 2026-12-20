@@ -8,8 +8,8 @@ const clamp=(n,a,b)=>min(b,max(a,n))
 
 export function fishRig(id,biome,joint,vertex,plume,index){
  const cool=biome==='snow'||id%3===1
- const back=cool?0x126b86:0xb94229,side=cool?0x59d8c3:0xffad38
- const fin=cool?0x89f0cb:0xff6a34,pearl=cool?0xd6f7ed:0xffdfaa
+ const back=cool?0x425d62:0x833e2e,side=cool?0x79a8a3:0xc79556
+ const fin=cool?0x96b7aa:0xc76b45,pearl=cool?0xd2dfd9:0xe2cfb1
  const root=joint(null,'trout',0,0,0)
  const spine=joint(root,'caudal spine',0,0,-.08),tail=joint(spine,'tail fan',0,0,-.39)
  const fins=[],beads=[]
@@ -42,7 +42,7 @@ export function fishRig(id,biome,joint,vertex,plume,index){
   fins.push(wing)
   plume(root,0x182731,s*.078,.056,.32,s*.096,.077,.224,.024,.024)
  }
- beads.push({b:root,r:.017,y:.155,z:.186,c:cool?0x59ffdc:0xffc954})
+ beads.push({b:root,r:.017,y:.155,z:.186,c:cool?0xa2c4ba:0xdca86b})
  return {root,spine,tail,fins,beads}
 }
 

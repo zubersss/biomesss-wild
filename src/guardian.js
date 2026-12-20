@@ -4,10 +4,10 @@ import {attribute,uniform} from 'three/tsl';
 // two additional unlit meshes that only draw during an attack.
 const TAU=Math.PI*2;
 const designs={
-  prairie:{name:'Ashwing',color:'#ff8635',ink:[0x311929,0x843027,0xda4620,0xffad36,0xffefae,0xff6826]},
-  dunes:{name:'The Gilded Coil',color:'#ffd157',ink:[0x102032,0x1b515b,0x278f94,0xdf9744,0xffe297,0x55ead4]},
-  snow:{name:'Rime Sail',color:'#79e8ff',ink:[0x17274c,0x354f8c,0x6498d2,0xa7e7f5,0xf6ffff,0x48e9ff]},
-  jungle:{name:'Orchid Regent',color:'#ff8cbd',ink:[0x1a192f,0x25555f,0xa64285,0xf77b8b,0xffdda4,0x54edbb]},
+  prairie:{name:'Ashwing',color:'#eca55e',ink:[0x36262b,0x743a2c,0xb85532,0xd59855,0xe9d6a8,0xe88d43]},
+  dunes:{name:'The Gilded Coil',color:'#e5bd73',ink:[0x212b34,0x38565c,0x537a78,0xc49052,0xe7d29e,0x87beb3]},
+  snow:{name:'Rime Sail',color:'#a6d5e6',ink:[0x253449,0x4d6583,0x809eb6,0xaecbd1,0xe6ece7,0x9bc6d8]},
+  jungle:{name:'Orchid Regent',color:'#e5a1a6',ink:[0x272637,0x365655,0x914f6d,0xd78585,0xe5c59d,0x88b9a0]},
 };
 
 function carve(T,biome,design){
@@ -25,7 +25,7 @@ function carve(T,biome,design){
     // independently while the part attached to the wing stays sewn on.
     const mix=b.name==='primary'?Math.min(1,b.anchor.distanceTo({x,y,z})*.62):1;
     vertices.push(x,y,z);skin.push(b.idInSkin,b.parent?.idInSkin||0,0,0);weight.push(mix,1-mix,0,0);
-    glow.push(ink===5?1:ink===4?.36:ink===3?.09:0);
+    glow.push(ink===5?1:ink===4?.16:0);
     return vertices.length/3-1;
   }
   function tri(a,b,c){indices.push(a,b,c);}
@@ -272,8 +272,9 @@ function carve(T,biome,design){
   geometry.setAttribute('skinWeight',new T.Float32BufferAttribute(weight,4));
   geometry.setIndex(indices);geometry.computeVertexNormals();
   geometry.setAttribute('radiance',new T.Float32BufferAttribute(glow,1));
-  const material=new T.MeshStandardNodeMaterial({vertexColors:true,roughness:.45,
-    metalness:.14,side:T.DoubleSide});
+  const material=new T.MeshStandardNodeMaterial({vertexColors:true,
+    roughness:biome==='snow'?.39:biome==='dunes'?.54:.72,
+    metalness:biome==='dunes'?.19:.02,side:T.DoubleSide});
   const pulse=uniform(0),flicker=uniform(0),tint=uniform(new T.Color(design.color));
   material.emissiveNode=tint.mul(attribute('radiance','float').mul(pulse).add(flicker));
   const mesh=new T.SkinnedMesh(geometry,material);
@@ -283,8 +284,10 @@ function carve(T,biome,design){
   function pose(time,charge,recoil,flash,bank=0){
     const cycle=time*(biome==='snow'?1.72:biome==='jungle'?4.42:3.27);
     const beat=Math.sin(cycle);
-    pulse.value=.66+.19*Math.cos(time*2)+2.7*charge+.78*recoil;
-    flicker.value=.029+.11*charge+.38*flash;
+    // Keep the telegraph on the inlaid markings. A hit briefly lights
+    // the whole body, then fur, feathers and ice return to scene lighting.
+    pulse.value=.134+.049*Math.cos(time*2)+.83*charge+.28*recoil;
+    flicker.value=.18*flash;
     root.rotation.set(.106+.078*beat+.17*recoil+.18*flash,.045*Math.sin(time*1.2),.047*Math.sin(time*1.5)+bank);
     for(let i=1;i<joints.length;i++){
       const b=joints[i],s=b.side,k=b.order;
@@ -450,7 +453,7 @@ export function createGuardian(T,scene,world){
       if(guarded&&gap<3.16){
         state='return';clock=0;seal.visible=false;
         origin.copy(projectile);
-        orb.material.color.setHex(0x89ffff);
+        orb.material.color.setHex(0xc3e9e9);
         burst?.('guard',origin,origin,2.6,'#8fffff');
         burst?.('lance',origin,position,1.4,'#bafafa');
       }else if(u===1){

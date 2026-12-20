@@ -1,5 +1,6 @@
 import {attribute,varying,texture,cameraPosition,mix,smoothstep,sin,vec2,vec3} from 'three/tsl';
 import {mesh,center,count} from './sunflower-model.js';
+import {thinLeaves} from './leaf-light.js';
 
 // Decode the compact Blender mesh once. Linear colours join the same
 // daylight, shadows, fog and exposure as the rest of the meadow.
@@ -40,15 +41,18 @@ export function sunflowers(T,scene,w,time,roots){
   const locations=new T.InstancedBufferAttribute(new Float32Array(4*sites.length),4);
   const poses=new T.InstancedBufferAttribute(new Float32Array(2*sites.length),2);
   g.setAttribute('sunflowerRoot',locations);g.setAttribute('sunflowerAxis',poses);
-  const m=new T.MeshLambertNodeMaterial({vertexColors:true,side:T.DoubleSide});
+  const m=new T.MeshLambertNodeMaterial({side:T.DoubleSide});
   const root=attribute('sunflowerRoot','vec4'),angle=attribute('sunflowerAxis','vec2');
   const effect=texture(roots.map,root.xz.div(1024)).level(0);
   // Translucent rays catch the diffuse sky even with the sun behind
   // them. Use reflected light so the flowers darken at night.
   const ray=attribute('rayWeight','float');
-  m.colorNode=vec3(1.08,1.1,1.02).add(ray.mul(vec3(.72,.68,.32)));
   const cold=root.w.negate().mul(32).clamp(0,1);
-  m.emissiveNode=varying(mix(vec3(.38,.16,.046).mul(ray).mul(roots.moon),vec3(.175,.33,.46),cold).mul(effect.w).mul(effect.z));
+  const pigment=attribute('color','vec3').mul(vec3(1.02,.976,.92));
+  const rays=mix(pigment,pigment.mul(.76).add(vec3(.14,.077,.032)),ray);
+  const ice=vec3(.44,.68,.83).mul(ray.mul(.39).add(.49));
+  m.colorNode=varying(mix(rays,ice,cold.mul(.74)).mul(roots.weather.mul(-.13).add(1)));
+  thinLeaves(T,m,ray.mul(cold.oneMinus()));
   // Released rays retract into the disk. Seeds, stem and leaves stay
   // attached under wind and come away with a strong gravity pull.
   const p=mix(attribute('position','vec3'),vec3(...center),ray.mul(effect.w.oneMinus()));
@@ -60,7 +64,7 @@ export function sunflowers(T,scene,w,time,roots){
   const pulse=smoothstep(0,2.85,range.sub(age.mul(8.6)).abs()).oneMinus()
     .mul(smoothstep(0,2.5,age).oneMinus()).mul(roots.wave.w);
   const lean=effect.xy.mul(255).sub(128).div(126).add(offset.div(range.max(1)).mul(pulse).mul(.38));
-  const gust=wave.mul(.15).add(.2);
+  const gust=wave.mul(.14).add(.17).mul(roots.weather.mul(.64).add(1));
   const lateral=xz.add(lean.add(vec2(gust,gust.mul(.47))).mul(p.y.mul(p.y)).mul(.38).mul(cold.mul(-.88).add(1)));
   const height=p.y.mul(lean.dot(lean).mul(.67).oneMinus().max(.2));
   const fade=smoothstep(38,65,root.xyz.sub(cameraPosition).length()).oneMinus()

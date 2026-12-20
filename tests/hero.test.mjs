@@ -95,3 +95,60 @@ test('Above walking speed on ice the traveller glides with a wide, low stance',(
   }
   hero.dispose();
 });
+
+test('The mantle stays matte and only the inset jewels glow on the shared skin',()=>{
+  const hero=createHero(T,new T.Scene());
+  const {finish,color,inlay}=hero.mesh.geometry.attributes;
+  let fabric=0,brass=0,gems=0;
+  assert.equal(finish.count,color.count);
+  for(let i=0;i<color.count;i++){
+    const roughness=finish.getX(i),metal=finish.getY(i);
+    if(roughness>.8){fabric++;assert.equal(inlay.getX(i),0);}
+    if(metal>.2){brass++;assert.equal(inlay.getX(i),0);}
+    if(inlay.getX(i)>0)gems++;
+    assert(Math.max(color.getX(i),color.getY(i),color.getZ(i))<.85);
+  }
+  assert(fabric>1000&&brass>200&&gems>0&&gems<color.count*.1);
+  hero.dispose();
+});
+
+test('A local gust changes the drape without moving the player and wet cloth dries gradually',()=>{
+  const hero=createHero(T,new T.Scene());
+  const p={x:3,y:0,z:4,yaw:0,vx:0,vy:0,vz:0};
+  const field={x:3,y:1,z:4,mode:'push',dx:1,dz:0,strength:1,radius:10};
+  const hem=hero.mesh.skeleton.bones.find(b=>b.name==='hem');
+  const silk=hero.mesh.skeleton.bones.find(b=>b.name==='silk');
+  let t=0;
+  function advance(count){
+    while(count-->0)hero.step(1/30,t+=1/30,p,false,'#cc9944','',null,null,field);
+  }
+  advance(38);
+  const drape=hem.rotation.z,tail=silk.rotation.z;
+  field.dx=-1;
+  advance(38);
+  assert(drape-hem.rotation.z>.2&&tail-silk.rotation.z>.8);
+  assert.deepEqual([p.x,p.y,p.z,p.vx,p.vy,p.vz],[3,0,4,0,0,0]);
+  p.swimming=true;advance(48);
+  const wet=hero.mesh.material.color.r;
+  assert(wet<.8);
+  p.swimming=false;advance(5);
+  assert(hero.mesh.material.color.r>wet&&hero.mesh.material.color.r<.83);
+  advance(600);assert(hero.mesh.material.color.r>.99);
+  hero.dispose();
+});
+
+test('Feathers and scarf retain their phase through a speed change late in a session',()=>{
+  const pose=offset=>{
+    const hero=createHero(T,new T.Scene());
+    const p={x:0,y:4,z:0,yaw:0,vx:0,vy:0,vz:0,flying:false};
+    for(let i=0;i<36;i++){
+      p.vz=-i;p.flying=i>5;
+      hero.step(1/30,offset+i/30,p,false,'#cc9944');
+    }
+    const angles=hero.mesh.skeleton.bones.filter(b=>b.name==='silk'||b.name==='quill')
+      .map(b=>b.rotation.z);
+    hero.dispose();
+    return angles;
+  };
+  assert.deepEqual(pose(0),pose(28800));
+});
