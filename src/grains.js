@@ -11,7 +11,7 @@ const dark=[0x86532e,0x859ab0,0x344520,0x233c20,0x8f3425,0x3389a3,0x6494af,0xed4
 const colors=[0xdeb373,0xeff6ff,0x93913e,0x738038,0xdc934a,0xe5ffff,0xc6ecfa,0xffc349,0x987969,0xb78b50,0xcb9056];
 const modes=['idle','whirl','gather','lift','push','crush','throw','drift','fire','rain','ice','impact','splash','vine'];
 const batch=16, extra=16+8*batch, air=extra+4, travel=air+4, profiles=travel+4;
-const waterProfiles=profiles+4*materials.length,lake=waterProfiles+hydro.length,size=lake+4+10*8;
+const waterProfiles=profiles+4*materials.length,lake=waterProfiles+hydro.length,patch=lake+4+10*8,size=patch+4;
 // Drag per second, downward acceleration, restitution and wind coupling.
 // Gravity acts on all solid particles. Drag creates different terminal
 // velocities. Heat provides buoyancy for fire and suspended ash.
@@ -29,7 +29,7 @@ struct Source { origin:vec4f, shape:vec4f }
 struct Frame {
   center:vec4f, heading:vec4f, tick:vec4f, span:vec4f, sources:array<Source,16>, bed:vec4f,
   air:vec4f, travel:vec4f, profiles:array<vec4f,${materials.length}>,
-  hydro:array<vec4f,${materials.length}>,lake:vec4f,surge:array<vec4f,20>
+  hydro:array<vec4f,${materials.length}>,lake:vec4f,surge:array<vec4f,20>,clearance:vec4f
 }
 @group(0) @binding(0) var<uniform> f:Frame;
 @group(0) @binding(1) var<storage,read_write> places:array<vec4f>;
@@ -48,11 +48,13 @@ fn surface(p:vec2f)->vec3f{
   let c=clamp(p*.5,vec2f(0),vec2f(${cols-1}.0,${rows-1}.0)-vec2f(.001));
   let d=fract(c);
   let i=u32(c.x)+${cols}u*u32(c.y);
-  let a=heights[i];let b=heights[i+1u];let c0=heights[i+${cols}u];let e=heights[i+${cols+1}u];
-  if (d.x+d.y<=1.) {
+  let near=d.x+d.y<=1.;
+  let a=heights[select(i+${cols+1}u,i,near)];
+  let b=heights[i+1u];let c0=heights[i+${cols}u];
+  if (near) {
     return vec3f(a+d.x*(b-a)+d.y*(c0-a),.5*(b-a),.5*(c0-a));
   }
-  return vec3f(e+(1.-d.x)*(c0-e)+(1.-d.y)*(b-e),.5*(e-c0),.5*(e-b));
+  return vec3f(a+(1.-d.x)*(c0-a)+(1.-d.y)*(b-a),.5*(a-c0),.5*(a-b));
 }
 fn cellAt(p:vec2f)->u32{
   if(any(p<vec2f(1.))||any(p>vec2f(${2*cols-3}.,${2*rows-3}.))){return 0u;}
@@ -255,15 +257,21 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
   }
   let step=speed*dt;
   point+=step;
-  var bed=surface(point.xz);
-  // The main throw has a shared collision sweep. A loose, fast-moving
-  // grain can still straddle a narrow crest during a longer frame.
-  if(!bound&&dot(step.xz,step.xz)>4.&&point.y>bed.x+.036){
-    let midpoint=point-.5*step;
-    let ridge=surface(midpoint.xz);
-    if(midpoint.y<ridge.x+.036){point=midpoint;bed=ridge;}
+  // A loose fast grain still needs its midpoint sweep. The persistent
+  // snow prefix needs the water flag even high above the surface.
+  let sweep=!bound&&dot(step.xz,step.xz)>4.;
+  let airborne=point.y>f.clearance.z&&all(abs(point.xz-f.clearance.xy)<=vec2f(f.clearance.w));
+  var bed=vec3f(0.);
+  var pool=vec4f(0.);
+  if(!airborne||sweep||(kind==1u&&i<1024u)){
+    bed=surface(point.xz);
+    if(sweep&&point.y>bed.x+.036){
+      let midpoint=point-.5*step;
+      let ridge=surface(midpoint.xz);
+      if(midpoint.y<ridge.x+.036){point=midpoint;bed=ridge;}
+    }
+    pool=waterAt(point.xz,bed.x,point.y-bed.x);
   }
-  let pool=waterAt(point.xz,bed.x,point.y-bed.x);
   let frozen=pool.y>0.&&pool.x>bed.x;
   let liquid=pool.x>bed.x&&!frozen;
   if(frozen){bed=vec3f(pool.x,0,0);}
@@ -278,7 +286,9 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
       let wet=dt*portion;
       // Replace only the submerged share of the air impulse. Let loose
       // grains dive and resurface through the animated lake, in its flow.
-      let flow=vec3f(pool.z,0.,pool.w);
+      var current=pool.zw;
+      if(bed.x<0.&&(point.y-bed.x)+bed.x<=.12){current=surgeFlow(point.xz,current);}
+      let flow=vec3f(current.x,0.,current.y);
       let undo=wet*(drag*(speed-breeze)+vec3f(0.,weight,0.));
       let rel=speed-flow+undo;
       let phase=.65-.25*min(1.,abs(rel.y));
@@ -378,6 +388,43 @@ export function syncBed(q,surface,world,version,lastRebuild){
   return h.byteLength;
 }
 
+// A single 48 m square follows the field in 8 m steps. Both triangular
+// interpolants stay below their node maxima. Include a border node, the
+// lake at zero and at least .12 m for ice and the tallest floating tip.
+// Everything else, including a fast swept throw, keeps exact contacts.
+function contactPatch(world){
+  let lastX,lastZ,version,rebuild,grid,water,wetRevision,ceiling=0;
+  return (f,n,gpuDepth)=>{
+    f[patch+3]=-1;
+    if(n<2048||world.cell!==2||world.version===undefined)return;
+    const x=Math.round(f[0]/8)*4,z=Math.round(f[2]/8)*4;
+    const h=world.heights,cols=world.cols,rows=world.rows;
+    // GPU water already reports its deepest packed node. Only the CPU
+    // fallback needs to check local wet nodes on a surface revision.
+    const hyd=gpuDepth===undefined&&world.water?.wet?.size?world.water:null;
+    const rev=hyd?.surfaceRevision;
+    if(!h||!cols||!rows||(hyd&&rev===undefined))return;
+    if(x!==lastX||z!==lastZ||version!==world.version||rebuild!==world.rebuild||
+       h!==grid||hyd!==water||rev!==wetRevision){
+      let top=-Infinity,depth=0;
+      const lo=Math.max(0,x-13),hi=Math.min(cols-1,x+13);
+      for(let j=Math.max(0,z-13);j<=Math.min(rows-1,z+13);j++){
+        const end=j*cols+hi;
+        for(let k=j*cols+lo;k<=end;k++){
+          top=Math.max(top,h[k]);
+          if(hyd)depth=Math.max(depth,hyd.wet.get(k)?.depth||0);
+        }
+      }
+      lastX=x;lastZ=z;version=world.version;rebuild=world.rebuild;
+      grid=h;water=hyd;wetRevision=rev;ceiling=top+depth;
+    }
+    if(!Number.isFinite(ceiling))return;
+    f[patch]=2*x;f[patch+1]=2*z;
+    f[patch+2]=Math.max(0,ceiling+(gpuDepth??0))+.13;
+    f[patch+3]=24;
+  };
+}
+
 async function gpuBank(renderer,world,position,velocity){
   const backend=renderer.backend,d=backend.device,q=d.queue;
   const code=d.createShaderModule({label:'Wild grain dynamics',code:gpuCode(world)});
@@ -395,6 +442,7 @@ async function gpuBank(renderer,world,position,velocity){
   let lastRebuild=-1;
   const surface=d.createBuffer({size:world.heights.byteLength,usage:U.STORAGE|U.COPY_DST});
   const pages=createWetPages(world.cols||513,world.rows||513);
+  const clearance=contactPatch(world);
   const water=d.createBuffer({size:pages.data.byteLength,usage:U.STORAGE|U.COPY_DST});
   const counts=d.createBuffer({size:12,usage:U.STORAGE|U.COPY_SRC|U.COPY_DST});
   const read=d.createBuffer({size:12,usage:U.COPY_DST|U.MAP_READ});
@@ -422,6 +470,7 @@ async function gpuBank(renderer,world,position,velocity){
       frame[lake]=world.water?.wet?.size||0;
       frame[lake+1]=pages.depth*.001;
       frame[lake+2]=world.water?.writeSurges?.(frame,lake+4)||0;
+      clearance(frame,n,frame[lake+1]);
       q.writeBuffer(uniforms,0,frame);
       run(move,n,collect);
       return bytes+4*words;
@@ -446,6 +495,7 @@ async function gpuBank(renderer,world,position,velocity){
 // WebGL2 uses a smaller particle pool and the same material and field inputs.
 function cpuBank(world,position,velocity){
   const flow={x:0,z:0};
+  const clearance=contactPatch(world);
   const p=position.array,v=velocity.array,cap=p.length/4;
   const records=new Uint32Array(4*PARCELS);
   function cell(x,z){
@@ -454,6 +504,7 @@ function cpuBank(world,position,velocity){
   function sample(f,i){return f[extra]>=0&&((i>>2)&f[extra+2])===0;}
   const random=Math.random;
   function step(f,n){
+    clearance(f,n);
     const dt=f[8],t=f[9],mode=f[10],r=f[3],power=f[7];
     let source=16;
     for(let j=0;j<f[13];j++){
@@ -578,14 +629,17 @@ function cpuBank(world,position,velocity){
       }
       const dx=v[i]*dt,dy=v[i+1]*dt,dz=v[i+2]*dt;
       p[i]+=dx;p[i+1]+=dy;p[i+2]+=dz;
-      let bed=world.height(p[i],p[i+2]);
-      if(!bound&&dx*dx+dz*dz>4&&p[i+1]>bed+.036){
+      const sweep=!bound&&dx*dx+dz*dz>4;
+      const clear=!sweep&&p[i+1]>f[patch+2]&&Math.abs(p[i]-f[patch])<=f[patch+3]&&
+        Math.abs(p[i+2]-f[patch+1])<=f[patch+3]&&!(kind===1&&i<4096);
+      let bed=clear?0:world.height(p[i],p[i+2]);
+      if(sweep&&p[i+1]>bed+.036){
         const ridge=world.height(p[i]-.5*dx,p[i+2]-.5*dz);
         if(p[i+1]-.5*dy<ridge+.036){
           p[i]-=.5*dx;p[i+1]-=.5*dy;p[i+2]-=.5*dz;bed=ridge;
         }
       }
-      const pool=world.water?.wet?.size?world.water.level(p[i],p[i+2]):0;
+      const pool=!clear&&world.water?.wet?.size?world.water.level(p[i],p[i+2]):0;
       const frozen=bed<pool&&world.water?.frozen(p[i],p[i+2]);
       const liquid=bed<pool&&!frozen;
       if(liquid&&!bound&&p[i+1]<pool+.12){

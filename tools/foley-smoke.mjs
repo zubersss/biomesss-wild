@@ -117,7 +117,8 @@ async function check(gl){
   })
   const result=await stats()
   assert.equal(result.graphCount,1);assert.equal(result.loops,3)
-  assert.ok(result.peakVoices>=8&&result.peakVoices<=10,'Unexpected voice count '+JSON.stringify(result))
+  // Three ambient layers and at most eight effect slots, including a ridge echo.
+  assert.ok(result.peakVoices>=8&&result.peakVoices<=11,'Unexpected voice count '+JSON.stringify(result))
   assert.deepEqual(errors,[])
   console.log(backend,{ambient,whirl,paused,muted,resumed,...result})
  }finally{await browser.close()}

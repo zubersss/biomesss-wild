@@ -145,13 +145,11 @@ export function createFracture(T,scene,w){
   const mesh=new T.InstancedMesh(rock(T,w.biome),
     new T.MeshStandardMaterial({vertexColors:true,roughness:1}),LIMIT);
   mesh.name='Fracture';mesh.visible=false;mesh.count=0;
-  mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
   mesh.castShadow=true;mesh.receiveShadow=true;
   mesh.boundingSphere=new T.Sphere(new T.Vector3(),0);
   scene.add(mesh);
   const logs=new T.InstancedMesh(timber(T),mesh.material,LIMIT);
   logs.name='Split timber';logs.visible=false;logs.count=0;
-  logs.instanceMatrix.setUsage(T.DynamicDrawUsage);
   logs.castShadow=logs.receiveShadow=true;
   logs.boundingSphere=new T.Sphere(new T.Vector3(),0);
   const up=new T.Vector3(0,1,0),axis=new T.Vector3(),q=new T.Quaternion(),rotation=new T.Quaternion();
@@ -161,16 +159,32 @@ export function createFracture(T,scene,w){
     return {gx:s*Math.cos(i*2.4),gy:u,gz:s*Math.sin(i*2.4),bed:0,wood:0,slot:i};
   });
   const head=new Int16Array(64*64),next=new Int16Array(LIMIT);
-  let count=0,moving=0,captured=0,serial=0,clock=0,dirty=false,dustTime=0;
+  let count=0,moving=0,captured=0,serial=0,clock=0,dustTime=0;
   let impact=0,contact=null,bedVersion=w.version,wetVersion=w.water?.revision;
   let packed=0,repack=false;
+  // DynamicDrawUsage forces Three's WebGPU backend to upload even when
+  // no instance moved. Use explicit revisions and one range per attribute.
+  const uploads=[mesh,logs].map(batch=>({batch,lo:LIMIT,hi:-1,first:LIMIT,last:-1,
+    matrices:{start:0,count:0},colors:{start:0,count:0}}));
+  function publish(attr,range,lo,hi){
+    let start=lo*attr.itemSize,end=(hi+1)*attr.itemSize;
+    // A second spell can create or move pieces before the next draw.
+    const pending=attr.updateRanges[0];
+    if(pending){
+      start=Math.min(start,pending.start);
+      end=Math.max(end,pending.start+pending.count);
+    }else attr.updateRanges.push(range);
+    range.start=start;range.count=end-start;
+    attr.needsUpdate=true;
+  }
   function write(p,color=false){
-    const batch=p.wood?logs:mesh,i=p.slot;
+    const changes=uploads[p.wood?1:0],batch=changes.batch,i=p.slot;
     transform.position.set(p.x,p.y,p.z);
     transform.scale.set(p.rx,p.ry,p.rz);
     transform.quaternion.set(p.qx,p.qy,p.qz,p.qw);
     transform.updateMatrix();
     batch.setMatrixAt(i,transform.matrix);
+    changes.lo=Math.min(changes.lo,i);changes.hi=Math.max(changes.hi,i);
     if(color){
       if(!p.wood)tint.setScalar(p.brightness);
       else{
@@ -179,13 +193,13 @@ export function createFracture(T,scene,w){
         tint.multiplyScalar(p.brightness);
       }
       batch.setColorAt(i,tint);
+      changes.first=Math.min(changes.first,i);changes.last=Math.max(changes.last,i);
     }
     const b=batch.boundingSphere;
     if(!i&&color)b.center.copy(transform.position);
     b.radius=Math.max(b.radius,transform.position.distanceTo(b.center)+4);
-    dirty=true;
   }
-  function flush(withColor=false){
+  function flush(){
     if(repack){
       packed=mesh.count=logs.count=0;
       mesh.boundingSphere.radius=logs.boundingSphere.radius=0;
@@ -197,12 +211,12 @@ export function createFracture(T,scene,w){
     }
     mesh.visible=mesh.count>0;logs.visible=logs.count>0;
     if(logs.visible&&!logs.parent)scene.add(logs);
-    if(!dirty)return;
-    if(mesh.visible)mesh.instanceMatrix.needsUpdate=true;
-    if(logs.visible)logs.instanceMatrix.needsUpdate=true;
-    if(withColor&&mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
-    if(withColor&&logs.instanceColor)logs.instanceColor.needsUpdate=true;
-    dirty=false;
+    for(const u of uploads){
+      if(u.hi<0)continue;
+      publish(u.batch.instanceMatrix,u.matrices,u.lo,u.hi);
+      if(u.last>=0)publish(u.batch.instanceColor,u.colors,u.first,u.last);
+      u.lo=u.first=LIMIT;u.hi=u.last=-1;
+    }
   }
   function slot(x,z){
     if(count<LIMIT)return count++;
@@ -235,7 +249,7 @@ export function createFracture(T,scene,w){
     p.ax=-Math.sin(a);p.ay=0;p.az=Math.cos(a);
     p.spin=Math.sin(serial*4.1)*clamp(Math.hypot(vx,vy,vz)*.41,0,4);
     p.buoyant=p.rest=p.asleep=p.held=p.flight=0;
-    moving++;flush(true);return true;
+    moving++;flush();return true;
   }
   w.breakWood=breakWood;
   function blast(x,y,z,r,force=1){
@@ -292,7 +306,7 @@ export function createFracture(T,scene,w){
     }
     // Magic supplies the initial dust cloud. This solver emits the
     // individual landing puffs, gated by the largest impulse in a step.
-    if(made)flush(true);
+    if(made)flush();
     return made;
   }
   function fieldForce(p,f,dt,sin,cos){
@@ -309,7 +323,7 @@ export function createFracture(T,scene,w){
         p.vy=1+p.gy;p.vz=p.gz*2+(f?.dz||0);
       }
     }
-    if(!f||f.mode==='throw'||f.mode==='drift')return;
+    if(!f||f.mode==='throw'||f.mode==='drift'||f.mode==='rain'||f.mode==='fire')return;
     const x=f.x-p.x,y=f.y-p.y,z=f.z-p.z,d=Math.hypot(x,y,z);
     if(d>f.radius&&!p.held)return;
     const pull=1/(.71+.29*Math.cbrt(p.mass));
@@ -385,7 +399,7 @@ export function createFracture(T,scene,w){
     if(p.wood)return Math.abs(b)*p.ry+side;
     return Math.max(Math.abs(b)*p.ry*.91+side*.48,side*.83+Math.abs(b)*p.ry*.59);
   }
-  function tick(dt,f){
+  function tick(dt,f,last){
     clock+=dt;
     const sin=Math.sin(clock*1.28),cos=Math.cos(clock*1.28);
     head.fill(-1);
@@ -412,7 +426,7 @@ export function createFracture(T,scene,w){
         // a single vertex in the heightfield.
         p.asleep=p.rest=0;
       }
-      if(p.held){captured++;moving++;write(p);continue;}
+      if(p.held){captured++;moving++;if(last)write(p);continue;}
       const bed=rigidBed(w,p),floor=bed+supportRadius(p);
       if(p.y<=floor){
         const force=clamp(-p.vy*.07*Math.cbrt(p.mass),0,1);
@@ -450,7 +464,9 @@ export function createFracture(T,scene,w){
       }else if(p.vy<-1)p.rest=0;
       if(p.rest>.16){p.asleep=1;p.bed=bed;p.vx=p.vy=p.vz=p.spin=0;}
       else moving++;
-      write(p);
+      // A piece that sleeps on the first substep is skipped on the
+      // second one. Publish its final transform before it goes dormant.
+      if(last||p.asleep)write(p);
     }
   }
   const flow={x:0,z:0};
@@ -482,7 +498,7 @@ export function createFracture(T,scene,w){
     if(!moving&&!f)return;
     impact=0;dustTime-=dt;
     const steps=dt>1/60?2:1;
-    for(let i=0;i<steps;i++)tick(Math.min(dt/steps,1/30),f);
+    for(let i=0;i<steps;i++)tick(Math.min(dt/steps,1/30),f,i===steps-1);
     if(impact>.24&&dustTime<=0){
       dustTime=.12;w.dust?.(contact.x,contact.y,contact.z,impact);
     }
@@ -520,7 +536,7 @@ export function createFracture(T,scene,w){
         count++;
       }
     }
-    flush(true);
+    flush();
   }
   function dispose(){
     if(w.breakWood===breakWood)delete w.breakWood;

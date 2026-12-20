@@ -38,7 +38,7 @@ try{
       const n=65,w={size:128,depth:128,cols:n,rows:n,biome:'prairie',version:1,
         heights:new Float32Array(n*n).fill(-4),height(){return this.heights[0]}}
       const water=w.water=watershed(w)
-      const bank=await createGrains(T,r,scene,w,1024)
+      const bank=await createGrains(T,r,scene,w,4096)
       const gpu=bank.stats.gpu
       if(gpu===forceWebGL)throw new Error('Requested grain backend unavailable')
       const {position,grainMotion}=scene.getObjectByName('Wild grains').geometry.attributes
@@ -109,6 +109,21 @@ try{
         seed([[64,4.25,64,10],[62,3.72,63,0],[90,4.25,64,10]])
         step(54)
         const inland=await read()
+        // Follow the same 4096 grains down through the air shortcut into
+        // the inland pond.  Index pairs straddle the 24 metre bounds.
+        const rows=Array.from({length:4096},(_,i)=>[32+(i%64),4.3+(i%19)*.3,32+(i>>6),[0,10,3,6][i%4]])
+        async function trace(cell){
+          w.cell=cell;frame=0
+          seed(rows)
+          step(16)
+          const high=await read()
+          step(52)
+          const low=await read()
+          return [high.a,high.v,low.a,low.v]
+        }
+        const direct=await trace(undefined),bounded=await trace(2)
+        for(let a=0;a<4;a++)if(!direct[a].every((x,i)=>x===bounded[a][i]))
+          throw new Error('Air bounds changed a grain at readback '+a+' on '+(gpu?'WebGPU':'WebGL2'))
         return {gpu,chip:lake.a[5],leaf:lake.a[9],sandY:lake.a[1],sandVy:lake.v[1],
           ice:lake.a[13],iceVy:lake.v[13],spark:lake.a[19],held,left:wave.v[0],right:wave.v[4],
           frozen:frozen.a[1],outside:frozen.a[5],thawed:thawed.a[1],

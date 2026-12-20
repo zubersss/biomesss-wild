@@ -28,7 +28,8 @@ const clamp=(v,a,b)=>Math.min(b,Math.max(a,v))
 const bench=params.get('bench')==='all',key='nightfall.1.'+biome
 const garden=!bench&&biome==='prairie'&&params.get('garden')==='1'
 const driftwood=!bench&&!garden&&biome==='prairie'&&params.get('driftwood')==='1'
-const shore=driftwood||!bench&&params.get('shore')==='1'
+const outlook=!bench&&!garden&&!driftwood&&biome==='prairie'&&params.get('outlook')==='1'
+const shore=outlook||driftwood||!bench&&params.get('shore')==='1'
 const breach=!bench&&!shore&&!garden&&biome==='prairie'&&params.get('breach')==='1'
 const afterRain=!bench&&params.get('afterrain')==='1'
 const preview=garden||shore||breach||afterRain||params.has('demo')
@@ -73,6 +74,7 @@ async function start(){
  const light=createLight(scene,world,renderer,params.get('shadow')!=='0',await packs,{
   phone,mirror:params.get('mirror')!=='0',atmosphere:params.get('air')!=='0',
   caustics:params.get('caustics')!=='0',waterlight:params.get('waterlight')!=='0',
+  cloudlight:params.get('cloudlight')!=='0',
   cloudshade:params.get('cloudshade')!=='0',leaflight:params.get('leaflight')!=='0'
  })
  // Reserve the practice keep's footprint when planting the village.
@@ -114,6 +116,7 @@ async function start(){
  if(params.has('sky'))g.period=clamp(+params.get('sky')|0,0,2)
  if(shore)Object.assign(p,{x:565,z:517,yaw:.055,pitch:driftwood?-.24:-.16})
  p.y=world.height(p.x,p.z)
+ if(outlook)Object.assign(p,{y:p.y+22,flying:true,yaw:g.period===2?.34:-.42,pitch:g.period===0?.33:.18})
  if(garden)Object.assign(p,{x:562,z:512,y:1.32,yaw:.004,pitch:-.095,flying:true})
  if(+params.get('alt')>0){p.y+=clamp(+params.get('alt'),1,500);p.flying=true;p.pitch=-.86}
  const input=controls(g)
@@ -248,6 +251,7 @@ async function start(){
  draw(1/30);window.wild=g
  $('load').hidden=true;$('hud').hidden=bench||breach
  if(!bench&&!breach)note(garden?'Moon garden · Try a gust across the water · Practice only':
+  outlook?'Drag to follow the clouds · Practice only':
   driftwood?'Hold Gather to lift the logs · Flick to throw · Practice only':
   shore?'Hold Gather, then swipe up to throw across the water · Practice only':
   afterRain?'After the storm · Practice only':'Drag to look · Open Spells to choose a power')

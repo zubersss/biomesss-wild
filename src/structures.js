@@ -364,13 +364,19 @@ function gable(T){
 
 // A spell and the windmill can both update the village before a render.
 // Retain earlier writes until Three consumes this range on GPU upload.
-function pendingRange(attribute,lo,hi){
+function pendingRange(attribute,lo,hi,range){
   const start=lo*attribute.itemSize,end=(hi+1)*attribute.itemSize
-  const pending=attribute.updateRanges[0]
+  const ranges=attribute.updateRanges,pending=ranges[0]
   if(pending){
-    const until=Math.max(end,pending.start+pending.count)
+    // A previous update may have left two spans unconsumed. Collapse
+    // to one conservative union, never dropping the second span.
+    const last=ranges[ranges.length-1]
+    const until=Math.max(end,last.start+last.count)
     pending.start=Math.min(start,pending.start)
     pending.count=until-pending.start
+    ranges.length=1
+  }else if(range){
+    range.start=start;range.count=end-start;ranges.push(range)
   }else attribute.addUpdateRange(start,end-start)
   attribute.needsUpdate=true
 }
@@ -393,6 +399,8 @@ class Batch {
     mesh.boundingSphere=new T.Sphere(new T.Vector3(490,10,465),47);
     this.object=new T.Object3D();this.color=new T.Color();this.ice=new T.Color(0xcceaff);
     this.min=this.start=n;this.max=this.end=-1;
+    this.first={start:0,count:0};this.last={start:0,count:0};
+    this.gap=0;
     scene.add(mesh);
   }
   update(p,init){
@@ -410,6 +418,11 @@ class Batch {
       m.setColorAt(p.id,this.color.setHex(p.color).multiplyScalar(1-.8*p.scorch).lerp(this.ice,.77*p.frost));
       this.start=Math.min(this.start,p.id);this.end=Math.max(this.end,p.id);
     }
+    // _sync visits each shape in increasing instance order. Look for the
+    // largest untouched gap between the mill, cottages and remote wheels.
+    if(this.max>=0&&p.id-this.max-1>this.gap){
+      this.gap=p.id-this.max-1;this.split=p.id;
+    }
     this.min=Math.min(this.min,p.id);this.max=Math.max(this.max,p.id);
     const s=m.boundingSphere;
     s.radius=Math.max(s.radius,o.position.distanceTo(s.center)+Math.max(p.w,p.h,p.d));
@@ -417,13 +430,22 @@ class Batch {
   commit(init){
     const m=this.mesh;
     if(this.max<0)return;
-    pendingRange(m.instanceMatrix,this.min,this.max);
+    const attr=m.instanceMatrix;
+    // At most one extra write, and only to skip at least 6 KiB.
+    if(this.gap>=96&&!attr.updateRanges.length){
+      this.first.start=this.min*16;
+      this.first.count=(this.split-this.gap-this.min)*16;
+      this.last.start=this.split*16;
+      this.last.count=(this.max-this.split+1)*16;
+      attr.updateRanges.push(this.first,this.last);
+      attr.needsUpdate=true;
+    }else pendingRange(attr,this.min,this.max,this.first);
     if(init&&this.finish)pendingRange(this.finish.finish,this.min,this.max)
     if(this.end>=0){
       pendingRange(m.instanceColor,this.start,this.end);
       this.start=m.count;this.end=-1;
     }
-    this.min=m.count;this.max=-1;
+    this.min=m.count;this.max=-1;this.gap=0;
   }
 }
 
@@ -462,6 +484,14 @@ export class Structures {
     else if(b.kind==='vane')vane(b);
     else house(b,i);
     b.top=b.h;b.baseCount=b.parts.length;
+    // Bound every possible fixed piece, including all rotations of the
+    // sails. Removing a piece can only make this bound more conservative.
+    b.aimY=b.y+.5*b.h;b.aimRadius=0;
+    for(const p of b.parts){
+      const distance=p.bx===undefined?Math.hypot(p.x-b.x,p.y-b.aimY,p.z-b.z):
+        Math.abs(b.y+(b.hub??8.69)-b.aimY)+Math.hypot(p.bx,p.by,p.bz);
+      b.aimRadius=Math.max(b.aimRadius,distance+.5*Math.hypot(p.w,p.h,p.d));
+    }
     bearings(b);
     return b;
   }
@@ -524,12 +554,24 @@ export class Structures {
     // Transform the view ray into each intact stone's own frame.
     // Test each slab without allocations or a triangle walk.
     let best=range,found=false;
-    for(let i=0;i<this.parts.length;i++){
-      const p=this.parts[i];if(p.state!==FIXED)continue;
-      const x=origin.x-p.x,y=origin.y-p.y,z=origin.z-p.z;
-      const u=direction.x,v=direction.y,w=direction.z;
-      const t=boxHit(p,x,y,z,u,v,w,best,pad);
-      if(t<best){best=t;found=true;}
+    const u=direction.x,v=direction.y,w=direction.z,n=u*u+v*v+w*w;
+    // Most camera rays miss whole buildings. A padded oriented box can
+    // grow by sqrt(3) times the padding at its farthest corner.
+    const groups=this.buildings;
+    for(let i=0;i<(groups?.length??1);i++){
+      let parts=this.parts;
+      if(groups){
+        const b=groups[i];if(!b.baseCount)continue;
+        const x=origin.x-b.x,y=origin.y-b.aimY,z=origin.z-b.z;
+        const q=n?clamp(-(x*u+y*v+z*w)/n,0,best):0;
+        if((x+q*u)**2+(y+q*v)**2+(z+q*w)**2>(b.aimRadius+Math.sqrt(3)*pad+.001)**2)continue;
+        parts=b.parts;
+      }
+      for(let j=0;j<parts.length;j++){
+        const p=parts[j];if(p.state!==FIXED)continue;
+        const t=boxHit(p,origin.x-p.x,origin.y-p.y,origin.z-p.z,u,v,w,best,pad);
+        if(t<best){best=t;found=true;}
+      }
     }
     return found?{x:origin.x+best*direction.x,y:origin.y+best*direction.y,
       z:origin.z+best*direction.z,distance:best}:null;
@@ -1027,7 +1069,10 @@ export class Structures {
       for(const foot of b.feet){
         if(foot.caveIn>0&&(foot.caveIn-=dt)<=0)this._shedBay(b,foot);
       }
-      if(!f)continue;
+      if(!f||f.mode==='throw'||f.mode==='drift')continue;
+      // Loose objects can travel anywhere. Only skip an intact assembly.
+      if(b.baseCount===b.parts.length&&
+        (b.x-f.x)**2+(b.aimY-f.y)**2+(b.z-f.z)**2>(b.aimRadius+f.radius+.001)**2)continue;
       let loss=false;
       for(let i=0;i<b.parts.length;i++){
         const p=b.parts[i];

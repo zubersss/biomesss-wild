@@ -89,6 +89,20 @@ test('An impact storm stays bounded and muting cancels delayed thunder',t=>{
  g.paused=false;sound.volume();sound.chime()
  assert.ok(gains[0].gain.value>0);assert.equal(sources.length,10)
 })
+test('Thunder returns once from a facing bluff, following both legs of the sound path',t=>{
+ const {world,sound,sources,unlock}=rig(t)
+ world.size=world.depth=320
+ world.height=(x,z)=>x>=105&&Math.abs(z-20)<1?19:0
+ unlock()
+ for(let i=0;i<30;i++)sound.thunder(49,1,20)
+ assert.equal(sources.length,5)
+ const [strike,echo]=sources.slice(-2)
+ assert.ok(strike.next.next.next.pan.value<0&&echo.next.next.next.pan.value>0)
+ assert.ok(echo.at>strike.at+.1&&echo.next.next.gain.peak<strike.next.next.gain.peak)
+ assert.ok(Math.abs(echo.at-.049-(Math.hypot(57,18)+Math.hypot(36,19))/343)<1e-6)
+ sound.mute()
+ assert.equal(echo.stopAt,.04)
+})
 test('Shore sound follows the wet bank, ice silences it and weather returns a centered wash',t=>{
  const {world,g,sound,sources,contexts,unlock}=rig(t)
  unlock()

@@ -12,6 +12,14 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 ## Integrated
 
+### Prairie lookout, storms and structural work
+
+- [Fly above the lake](https://zubersss.github.io/biomesss-wild/nightfall/?outlook=1) in unsaved practice. Try [dusk](https://zubersss.github.io/biomesss-wild/nightfall/?outlook=1&sky=1), [moonlight](https://zubersss.github.io/biomesss-wild/nightfall/?outlook=1&sky=2) and the [previous clouds](https://zubersss.github.io/biomesss-wild/nightfall/?outlook=1&cloudlight=0). The moving front now shapes the gaps, base and spacing of clouds. A low layer fills in when it rains. The lake samples the same front from each point on the water and skips sky tracing where a bank blocks the view. Lightning illuminates the side of the sky where it strikes.
+- The cloud body uses the 32 m directional probe and diffuse fit from notebook cells 41–42. Cell 43 compared 38 extinction rules on 192 combinations of camera height, sun, weather and seed. The six-step lake and fourteen-step sky use separate transmission curves. In the independent 8,192-ray CPU test, opacity RMS error against 384 steps fell from 0.08424 to 0.05364 for reflections and from 0.04128 to 0.02012 for sky. Both methods used the same new geometry. This measures integration error alone. A separate 240-case display study found greater error when cutting the step counts, so those cuts stayed out. Uniform steps can still show bands near the horizon.
+- Lightning has distance-delayed thunder. Animals turn toward it, steer away from recent strikes and move if their windbreak falls. A nearby facing ridge can return one softer rumble. Only audible thunder triggers the terrain queries. Mute and pause cancel pending returns.
+- The debris renderer limits instance updates to changed ranges and skips distant intact buildings on relevant queries. Recording the Three.js upload queue showed 48% fewer instance bytes during collapse and 64% fewer in the five-blast fixture. This measures transfers only. Airborne grains inside a verified 48 m patch skip unnecessary surface lookups. The 4,096-grain comparison reads back identical buffers with and without this shortcut on each renderer.
+- Local Chrome with touch emulation at 1135 × 529 and one million WebGPU grains measured 29.73 fps on Prairie and 29.53 on Dunes. The two Storm and tower stages ran at 30 fps. Dunes Gather reached 28.11 fps with two hitches. These desktop runs have not been verified on the owner's Samsung.
+
 ### Water contact, trees and disrupted meadows
 
 - [Try the shoreline](https://zubersss.github.io/biomesss-wild/nightfall/?driftwood=1). Look for the narrow shadow under each floating trunk, then cast Gather and throw. Long pieces make broad wakes. The sway of a fragment and the pitch of its splash depend on the material and the water around it. Splashes reuse the four existing wave slots. The audio mixer keeps the existing voice ceiling. Rain quiets under a vault and in high flight.
@@ -56,7 +64,7 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 - Bore can cross a foundation while the roof of a passage is intact. Ground edits check the bearing points, damaged walls admit the player and a moving section can strike a second building. A burst of impacts produces one directed splash per brief interval. Large terrain edits share a compact dependency mask for the normals, diffuse horizon and directional ridge samples.
 - The village still uses three instanced draws. The block batch has one packed 512 × 256 surface atlas with mips. Try `craft=0` to isolate material detail. Keep updates merge pending attribute ranges so the rotating mill cannot discard a newly summoned tower before the renderer consumes it.
-- Deer regroup, swifts rest at dusk and fish scatter around splashes. The sound graph starts on input, with three ambient noise layers and seven effect slots. The tests check audible signal levels and the pause and mute controls. Benchmarks keep sound disabled.
+- Deer regroup, swifts rest at dusk and fish scatter around splashes. The sound graph starts on input, with three ambient noise layers and eight effect slots. The tests check audible signal levels and the pause and mute controls. Benchmarks keep sound disabled.
 - The water columns use 0.15, 1 and 4 metre depths selected from a 76-case A100 sweep. The four ripple slots integrate group velocity and dispersion as the water depth changes. The shader warms up with one degenerate triangle behind the loading curtain. The dust pool fades with the simulated mass remaining at five ages, from the four-seed 384³ study. Lightning, flying debris, impacts and currents share their physical locations with the sound system. These are reduced models for the phone.
 
 ### Natural light and motion, Dec 20
@@ -111,6 +119,9 @@ node tools/route.mjs million
 node tools/collapse-smoke.mjs gpu
 node tools/collapse-smoke.mjs gl
 node tools/foley-smoke.mjs
+node tools/cloud-optics.mjs --verify
+node tools/cloud-smoke.mjs
+node tools/cloud-smoke.mjs gl
 python tools/water-reference.py --quick
 ```
 

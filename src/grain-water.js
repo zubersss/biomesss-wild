@@ -84,19 +84,23 @@ fn waterAt(p:vec2f,bed:f32,above:f32)->vec4f{
     ice=select(0.,1.,(closest&32768u)!=0u);
     if(sample.x>.005){h=max(0.,bed+sample.x);flow=sample.yz;}
   }
-  if(bed<0.&&ice==0.&&above+bed<=.12){
-    for(var j=0u;j<u32(f.lake.z);j++){
-      let impulse=f.surge[2u*j];
-      let delta=p-impulse.xy;
-      let r=length(delta);
-      if(r<impulse.z){
-        let axis=f.surge[2u*j+1u];
-        var dir=axis.xy;
-        if(axis.z>0.){dir=select(delta,vec2f(-delta.y,delta.x),axis.z>1.)/max(.001,r);}
-        flow+=dir*((1.-r/impulse.z)*impulse.w);
-      }
+  return vec4f(h,ice,flow);
+}
+// Spawning only needs height and ice, and bound grains cannot immerse.
+// Ask for surge velocity only after a grain actually enters the lake.
+fn surgeFlow(p:vec2f,base:vec2f)->vec2f{
+  var flow=base;
+  for(var j=0u;j<u32(f.lake.z);j++){
+    let impulse=f.surge[2u*j];
+    let delta=p-impulse.xy;
+    let r=length(delta);
+    if(r<impulse.z){
+      let axis=f.surge[2u*j+1u];
+      var dir=axis.xy;
+      if(axis.z>0.){dir=select(delta,vec2f(-delta.y,delta.x),axis.z>1.)/max(.001,r);}
+      flow+=dir*((1.-r/impulse.z)*impulse.w);
     }
   }
-  return vec4f(h,ice,flow);
+  return flow;
 }
 `;

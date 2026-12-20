@@ -30,7 +30,7 @@ function noise(){
  t.wrapS=t.wrapT=T.RepeatWrapping;t.minFilter=T.LinearMipmapLinearFilter;t.magFilter=T.LinearFilter;t.generateMipmaps=true;t.needsUpdate=true;return t
 }
 const C=h=>new T.Color(h)
-export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=true,atmosphere=true,cloudshade=true,leaflight=true,caustics=true,waterlight=true}={}){
+export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=true,atmosphere=true,cloudshade=true,leaflight=true,caustics=true,waterlight=true,cloudlight=true}={}){
  const noiseMap=noise(),heights=new T.DataTexture(new Uint8Array(513*513*4),513,513)
  // Both packed height bytes enter the decoder linearly. Let the hardware
  // interpolate them together so reflections don't step from cell to cell.
@@ -45,26 +45,44 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  }
  const t=uniform(0),skyColor=uniform(C(0x458ac4)),horizon=uniform(C(0xffebbe)),cloudLight=uniform(C(0xfff7e6)),disk=uniform(C(0xffe1a3)),day=uniform(1),sunDir=uniform(new T.Vector3()),fog=uniform(0)
  const night=uniform(0),ribbons=uniform(0),vault=firmament(noiseMap,t,night,ribbons,sunDir),lightsAtNight=lamps(scene,w)
- const land=createTerrain(T,scene,w,noiseMap,heights,cloudshade?cloudShadow(packs,positionWorld,t,sunDir,fog):null)
+ const land=createTerrain(T,scene,w,noiseMap,heights,cloudshade?cloudShadow(packs,positionWorld,t,sunDir,fog,cloudlight):null)
  const energy=new Float32Array(8),beam=uniform(1),diffuse=uniform(1)
  const leaf=scene.userData.leaf=leaflight?createLeafLight(T,uniform,w.biome):null
  const orb=new T.PointLight(0xffb15d,0,85,1.5);scene.add(orb)
  scene.userData.orb=orb
  const reflection=mirror?createReflection(scene,w,renderer,sun.shadow,phone):null
  const atmosphereLight=atmosphere?skylight():null
- const flash=uniform(0),strike=new T.Vector3()
+ const flash=uniform(0),strike=new T.Vector3(),bolt=uniform(new T.Vector3())
  const altitude=uniform(0)
- w.flash=(x,y,z)=>{strike.set(x,y,z);flash.value=1;w.foley?.thunder(x,y,z)}
+ w.flash=(x,y,z)=>{strike.set(x,y,z);bolt.value.set(x,y+85,z);flash.value=1;w.foley?.thunder(x,y,z)}
  const lamp=uniform(new T.Vector3()),watts=uniform(0)
  scene.fog=new T.FogExp2(0xffecd0,.0025)
- const skyShader=(dir,steps=14)=>{
+ const skyShader=(dir,steps=14,origin=cameraPosition)=>{
   const y=dir.y.max(0),toward=dot(dir,sunDir).max(0)
   const paint=mix(horizon,skyColor,smoothstep(0,.51,y).pow(.52).max(altitude.mul(.56)))
   const clear=atmosphereLight?mix(paint,atmosphereLight.radiance(dir,sunDir,night),night.mul(-.18).add(.34)):paint
   const glow=toward.pow(18).mul(.23).add(toward.pow(310).mul(1.06)).add(smoothstep(.99961,.99989,toward).mul(6))
-  const stars=vault(dir,toward)
+  const stars=cloudlight?vault(dir,toward).mul(fog.mul(-.79).add(1)):vault(dir,toward)
   const air=clear.mul(diffuse).add(disk.mul(glow).mul(night.mul(-.985).add(1)).mul(beam)).add(stars.mul(diffuse))
-  const clouds=cloudMarch(packs,dir,t,sunDir,cloudLight,air,fog,steps)
+  if(cloudlight)return Fn(()=>{
+    const sky=air.toVar()
+    If(y.greaterThan(.115),()=>{
+     const clouds=cloudMarch(packs,dir,t,sunDir,cloudLight,sky,fog,steps,true,origin,night)
+     sky.assign(mix(sky,clouds,smoothstep(.115,.29,y)))
+    })
+    // The luminous column and its reflection share a physical origin.
+    // A distant strike lifts the sky on that side of the valley only.
+    If(flash.greaterThan(.001),()=>{
+     const source=bolt.sub(origin)
+     const distance=dot(source,source)
+     const alignment=dot(dir,source).div(distance.max(.01).sqrt()).clamp()
+     const gain=alignment.pow(6).mul(.88).add(.12).mul(flash)
+       .mul(fog.mul(.62).add(.36)).div(distance.mul(.000011).add(1))
+     sky.addAssign(vec3(.51,.64,.8).mul(gain))
+    })
+    return sky
+  })()
+  const clouds=cloudMarch(packs,dir,t,sunDir,cloudLight,air,fog,steps,false)
   return mix(air,clouds,smoothstep(.115,.29,y).mul(night.mul(-.76).add(1).add(fog.mul(.71)).min(1)))
    .add(vec3(.28,.42,.68).mul(flash).mul(fog.add(.06)))
  }
@@ -93,7 +111,9 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
   const slope=data.xy.mul(2).sub(1).mul(fog.mul(.17).add(.105)).mul(fade).mul(smoothstep(.02,.28,depth))
   const normal=normalize(vec3(a.sub(.5).mul(.09).add(wave.x).add(slope.x),1,b.sub(.5).mul(.14).add(wave.y).add(slope.y)))
   const ray=reflect(dir,normal).toVar()
-  const reflected=skyShader(ray,6).toVar()
+  // Terrain can hide the entire sky from a ripple. Trace the existing
+  // height field first, then march the clouds only on rays that escape.
+  const reflected=vec3(-1).toVar()
   const distance=float(1.6).toVar()
   Loop(15,()=>{
    const hit=pos.add(ray.mul(distance)).toVar()
@@ -105,6 +125,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
    })
    distance.mulAssign(1.44)
   })
+  If(reflected.x.lessThan(0),()=>reflected.assign(skyShader(ray,6,pos)))
   // Keep the facet direction for the mirror. Weight its brightness by
   // the amount of sky that can escape the surrounding waves.
   const mu=dot(dir,normal).negate().clamp().toVar(),grazing=mu.oneMinus()
@@ -217,7 +238,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
    land.film.water.value=wetness
    land.film.sky.value.copy(horizon.value).lerp(skyColor.value,.48).multiplyScalar(diffuse.value)
   }
-  scene.fog.density=.00255-.00158*altitude.value+fog.value*.01+
+  scene.fog.density=.00255-.00158*altitude.value+fog.value*(cloudlight?.003-.002*altitude.value:.01)+
    (w.biome==='jungle'?.0018:w.biome==='snow'?.001:0)*(1-.7*altitude.value)
   orb.position.copy(power);orb.intensity=power.intensity;orb.distance=power.distance;lamp.value.copy(orb.position);watts.value=orb.intensity
   lightsAtNight.step(time,p,camera,night.value,weather,nature,flash.value,strike)

@@ -50,7 +50,7 @@ export function createFoley(g,host=globalThis.window){
      b[i]=(2*random()-1)*(.07+.93*envelope)
     }
     air=loop(noise,terrain[0],.88);pressure=loop(noise,175,.61);spray=loop(grit,3400,1.04)
-    for(let i=0;i<7;i++)voices.push(channel())
+    for(let i=0;i<8;i++)voices.push(channel())
    }
    if(ac.state!=='running')ac.resume().catch(ignore)
   }catch{dispose()}
@@ -63,9 +63,9 @@ export function createFoley(g,host=globalThis.window){
   const v=voices[slot],now=ac.currentTime
   if(v.end>now)return
   const dx=x-p.x,dz=z-p.z,d=hypot(dx,y-p.y,dz)
-  if(d>(slot===0?240:115))return
+  if(d>(slot===0||slot===7?240:115))return
   const blocked=d>9&&w.height(p.x+dx*.5,p.z+dz*.5)>(p.y+y)*.5+1.2
-  const range=slot===0?40:15
+  const range=slot===0||slot===7?40:15
   const gain=level*(blocked?.48:1)/hypot(1,d/range)
   if(gain<.012)return
   const start=now+delay+d/343,end=start+seconds,top=(blocked?.32:1)/(1+d*.008)
@@ -88,8 +88,33 @@ export function createFoley(g,host=globalThis.window){
   v.end=end;v.source=s
   s.onended=()=>{s.disconnect();if(v.source===s)v.source=null}
   s.start(start,random()*(3-seconds),seconds)
+  return true
  }
- function thunder(x,y,z){hit(0,x,y,z,1.1,360,78,1.95,.066,false,.049)}
+ function thunder(x,y,z){
+  if(!hit(0,x,y,z,1.1,360,78,1.95,.066,false,.049))return
+  if(voices[7].end>ac.currentTime)return
+  // A second, lower rumble from the strongest ridge facing the listener.
+  // Probe only when the first arrival is actually audible. Delaying by
+  // both legs of the path prevents echoes preceding the direct sound.
+  const direct=hypot(x-p.x,y-p.y,z-p.z)
+  let best=0,bx,by,bz,leg
+  for(let i=0;i<8;i++){
+   const a=i*Math.PI/4,dx=cos(a),dz=sin(a)
+   let before=p.y
+   for(let r=36;r<=144;r*=2){
+    const u=p.x+dx*r,v=p.z+dz*r
+    if(u<0||v<0||u>w.size||v>w.depth)break
+    const h=w.height(u,v),rise=h-before
+    before=h
+    if(rise<6||h<p.y+5)continue
+    const d=hypot(x-u,y-h,z-v),travel=d+hypot(r,h-p.y)
+    if(travel-direct<27||travel>390)continue
+    const score=clamp(2.4*rise/r)/(1+d/51)
+    if(score>best){best=score;bx=u;by=h;bz=v;leg=d}
+   }
+  }
+  if(best)hit(7,bx,by,bz,best*.78,245,79,1.68,.12,false,.049+leg/343)
+ }
  function splash(x,z,strength,radius=1,footprint){
   if(!ready()||voices[1].end>ac.currentTime)return
   const n=clamp(.76*strength+.024*radius)
