@@ -1,7 +1,7 @@
 // Detached, folded petals have their own angular velocity. Unlike the
 // grain bank, these keep the pigment of the plant that released them.
 export function createPetals(T,scene,w){
- const limit=384,items=[],g=new T.BufferGeometry()
+ const limit=384,items=[],current={},g=new T.BufferGeometry()
  g.setAttribute('position',new T.Float32BufferAttribute([0,0,-1,-.57,.11,-.12,.61,.07,0,0,-.19,.02,-.38,.31,.8,.41,.28,.94],3))
  g.setIndex([0,1,3,3,2,0,3,1,4,3,4,5,3,5,2]);g.computeVertexNormals()
  const m=new T.MeshLambertMaterial({side:T.DoubleSide,emissive:0x431907,emissiveIntensity:.33})
@@ -33,7 +33,7 @@ export function createPetals(T,scene,w){
   let j=0
   for(let i=items.length-1;i>=0;i--){
    const b=items[i],dx=b.x-f.x,dz=b.z-f.z,dist=Math.hypot(dx,dz,b.y-f.y)
-   const u=Math.max(0,1-dist/f.radius)*f.strength*dt
+   const u=f.strength>0&&dist<f.radius?(1-dist/f.radius)*f.strength*dt:0
    const flutter=Math.sin(b.a+t*5+b.z*.41)
    b.vx+=(1.9+1.7*flutter-b.vx)*dt*1.55;b.vz+=(.62+Math.cos(t*3.4+b.x)-b.vz)*dt
    b.vy+=(-1.25+flutter*.96-b.vy)*dt*1.49
@@ -41,15 +41,30 @@ export function createPetals(T,scene,w){
    if(f.mode==='push'||f.mode==='throw'){b.vx+=f.dx*u*52;b.vz+=f.dz*u*52;b.vy+=u*11}
    if(f.mode==='gather'){b.vx-=dx*u*7;b.vz-=dz*u*7;b.vy+=(f.y-b.y)*u*7}
    if(f.mode==='lift')b.vy+=u*21
+   if(f.mode==='rain')b.vy-=u*9
+   if(f.mode==='fire')b.age-=u*12
    b.x+=b.vx*dt;b.y+=b.vy*dt;b.z+=b.vz*dt;b.age-=dt
-   const bed=Math.max(w.height(b.x,b.z),w.water.level(b.x,b.z))
-   if(b.y<bed+.03){b.y=bed+.04;b.age=Math.min(.5,b.age);b.vy=b.vx=b.vz=0}
+   const ground=w.height(b.x,b.z),surface=w.water.level(b.x,b.z),bed=Math.max(ground,surface)
+   const resting=b.y<=bed+.048&&b.vy<=0
+   if(resting){
+    // Water carries the petal until it beaches, freezes or is lifted.
+    b.y=bed+.036;b.vy=0
+    if(surface>ground+.015&&!w.water.frozen?.(b.x,b.z)){
+     const flow=w.water.current?.(b.x,b.z,current)
+     const q=Math.min(1,dt*10)
+     b.vx+=((flow?.x||0)+.14-b.vx)*q;b.vz+=((flow?.z||0)-b.vz)*q
+    }else{b.age=Math.min(.5,b.age);b.vx=b.vz=0}
+   }else if(b.y<bed+.036)b.y=bed+.036
    if(b.age<=0||Math.abs(p.x-b.x)>100||Math.abs(p.z-b.z)>100){items.splice(i,1);continue}
    o.position.set(b.x,b.y,b.z);o.scale.setScalar(b.scale*Math.min(1,b.age*2.5))
-   o.rotation.set(1.8*flutter,t*2.6+b.a,b.a+2*flutter);o.updateMatrix()
+   if(resting)o.rotation.set(.07*flutter,t*.36+b.a,0)
+   else o.rotation.set(1.8*flutter,t*2.6+b.a,b.a+2*flutter)
+   o.updateMatrix()
    mesh.setMatrixAt(j,o.matrix);mesh.setColorAt(j++,ink.setHex(b.color).multiplyScalar(1.35))
   }
   mesh.count=j;mesh.visible=j>0
-  if(j)mesh.instanceMatrix.needsUpdate=mesh.instanceColor.needsUpdate=true
+  if(j)for(const attr of [mesh.instanceMatrix,mesh.instanceColor]){
+   attr.clearUpdateRanges();attr.addUpdateRange(0,j*attr.itemSize);attr.needsUpdate=true
+  }
  }}
 }

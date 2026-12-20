@@ -98,3 +98,5 @@ p{line-height:1.45;margin:6px 0;color:#f0ecd9}
 @media(max-width:890px){#notice{top:66px;width:max-content;max-width:70%}#height{top:63px;left:16px;right:auto}}
 @media(orientation:portrait){#stick{width:78px;height:78px;bottom:22px}#notice{top:101px}}
 @media(max-width:354px){#stick{bottom:99px;width:66px;height:66px}#choose{left:118px}}
+
+.tc-aurora{--pc:#71ffda}.tc-lanterns{--pc:#ffcf85}.tc-spring{--pc:#68e6ff}.tc-reef{--pc:#d593ff}.tc-vine{--pc:#c6f771}

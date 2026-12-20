@@ -154,7 +154,7 @@ function grow(T,biome,lod){
     const a=tau*j/5;
     limb(new V(0,.67,0),new V(.76*Math.cos(a),-.06,.76*Math.sin(a)),.17,.06);
   }
-  const groups=pine?6:palm?5:9;
+  const groups=pine?6:palm?5:9,endpoints=[];
   for(let j=0;j<groups;j++){
     const t=j/groups,a=j*2.4;
     const p=fork.clone().lerp(tip,palm?.91:.04+.87*t);
@@ -168,20 +168,21 @@ function grow(T,biome,lod){
     const r=pine?2.38-1.64*t:palm?1.22:(1.65+.41*rand())*(1-.18*t);
     if(lod===2&&j%2)continue;
     crown(end.x,end.y,end.z,r*(lod===2?1.14:1),a);
+    if(jung&&!lod)endpoints.push(end);
   }
   if(jung&&!lod){
     // Hooked vines hang from the canopy. Free tips carry the most wind.
-    for(let j=0;j<12;j++){
-      const a=j*2.4,x=Math.sin(a)*(1.4+j%3*.5),z=Math.cos(a)*1.86,y=7.2+2*Math.sin(j)
-      const n=4+j%5
+    for(let j=0;j<endpoints.length;j++){
+      const {x,y,z}=endpoints[j];
+      const n=Math.min(4+j%5,Math.floor((y-.7)/.64));
       let k
       for(let i=0;i<=n;i++){
-        const u=x+.16*Math.sin(i*.83+j)
+        const u=x+.16*(Math.sin(i*.83+j)-Math.sin(j))
         k=pt(u-.037,y-i*.64,z,low,1.15,i/n)
         pt(u+.037,y-i*.64,z,low,1.24,i/n)
         if(i)indices.push(k-2,k-1,k,k,k-1,k+1)
       }
-      const q=pt(x,y-n*.64,z,low,1,1)
+      const q=pt(vertices[3*k]+.037,y-n*.64,z,low,1,1)
       pt(x-.24,y-n*.64-.36,z+.1,high,.85,1);pt(x+.026,y-n*.64-.57,z+.31,high,.8,1)
       indices.push(q,q+1,q+2)
     }
@@ -206,18 +207,19 @@ function grow(T,biome,lod){
 export function createTrees(T,scene,w,time,emit){
   const rand=random(948512),trees=[],jungle=w.biome==='jungle',dunes=w.biome==='dunes';
   const count=jungle?2850:dunes?390:1480;
+  const seedHeight=(w.seedHeight||w.height).bind(w);
   function plant(x,z){
-    const y=w.height(x,z);
-    if(y<.36||y>113||w.clearAt(x,z)||Math.abs(w.height(x+1,z)-y)>.94)return;
+    const y=seedHeight(x,z);
+    if(y<.36||y>113||w.clearAt(x,z)||Math.abs(seedHeight(x+1,z)-y)>.94)return;
     if(Math.abs(x-512)<5&&z>473&&z<520)return;
     const k=.76+rand()*.87;
     const color=new T.Color(.84+.48*Math.sin(x*.047+z*.061)**2,.91+.18*rand(),.76+.42*rand());
     if(w.biome==='prairie'&&rand()<.10)color.setRGB(1.4,.71,.67);
-    trees.push({x,y,z,k,color,yaw:rand()*tau,fall:0,dir:0,hp:1});
+    trees.push({x,y:w.height(x,z),z,k,color,yaw:rand()*tau,fall:0,dir:0,hp:1});
   }
   for(let i=0;i<count;i++){
     const x=4+rand()*1016,z=4+rand()*1016;
-    if(dunes&&w.height(x,z)>5)continue;
+    if(dunes&&seedHeight(x,z)>5)continue;
     if(!jungle&&Math.sin(.05*x+.017*z)+Math.sin(.047*z-.03*x)<-.63)continue;
     plant(x,z);
     if(rand()<.37)plant(x+rand()*11-5,z+rand()*11-5);
@@ -228,13 +230,42 @@ export function createTrees(T,scene,w,time,emit){
   for(let i=0;i<count*15;i++){
     const x=6+rand()*(w.size-12),z=6+rand()*(w.depth-12)
     if(x<1024&&z<1024)continue
-    if(Math.abs(w.height(x,z+2)-w.height(x,z-2))>2.3)continue
-    if(dunes&&w.height(x,z)>9)continue
+    if(Math.abs(seedHeight(x,z+2)-seedHeight(x,z-2))>2.3)continue
+    if(dunes&&seedHeight(x,z)>9)continue
     if(!jungle&&Math.sin(x*.043+z*.016)+Math.sin(z*.052-x*.03)<-.24)continue
     plant(x,z)
     if(rand()<.35)plant(x+rand()*9-4,z+rand()*9-4)
   }
   const batches=[],natural=trees.length,maxGiants=24;
+  // Keep save IDs in generation order. Spatial bins accelerate local fire,
+  // storms and healing, which formerly traversed the whole biome per cell.
+  const unit=128,cols=Math.ceil(w.size/unit),rows=Math.ceil(w.depth/unit);
+  const bins=Array.from({length:rows*cols},()=>[]);
+  const touched=new Set(),bending=new Set(),falling=new Set();
+  const bucket=(x,n)=>Math.min(n-1,Math.max(0,Math.floor(x/unit)));
+  const bin=tr=>bins[bucket(tr.z,rows)*cols+bucket(tr.x,cols)];
+  trees.forEach((tr,i)=>{tr.id=i;bin(tr).push(tr);});
+  function visit(x,z,r,fn){
+    const left=Math.max(0,Math.floor((x-r)/unit)),right=Math.min(cols-1,Math.floor((x+r)/unit));
+    const top=Math.max(0,Math.floor((z-r)/unit)),bottom=Math.min(rows-1,Math.floor((z+r)/unit));
+    for(let j=top;j<=bottom;j++)for(let i=left;i<=right;i++){
+      const list=bins[j*cols+i];
+      for(let k=0;k<list.length;k++)fn(list[k]);
+    }
+  }
+  // The largest neighbourhood bounds every batch even if all giants
+  // are planted in one place. Avoid three copies of the whole forest.
+  function capacity(radius){
+    const d=Math.ceil(radius/unit);
+    let peak=0;
+    for(let z=0;z<rows;z++)for(let x=0;x<cols;x++){
+      let n=0;
+      for(let j=Math.max(0,z-d);j<=Math.min(rows-1,z+d);j++)
+        for(let i=Math.max(0,x-d);i<=Math.min(cols-1,x+d);i++)n+=bins[j*cols+i].length;
+      peak=Math.max(n,peak);
+    }
+    return peak+maxGiants;
+  }
   const sprays=!dunes&&w.biome!=='snow'?sprayMap(T):null;
   for(let i=0;i<3;i++){
     const mat=new T.MeshLambertNodeMaterial({side:T.DoubleSide,vertexColors:true});
@@ -246,26 +277,60 @@ export function createTrees(T,scene,w,time,emit){
       const motion=gust.mul(attribute('twig','float')).mul(.14);
       mat.positionNode=positionLocal.add(vec3(motion,motion.mul(.36),motion.mul(.52)));
     }
-    const m=new T.InstancedMesh(grow(T,w.biome,i),mat,trees.length+maxGiants);
+    const m=new T.InstancedMesh(grow(T,w.biome,i),mat,capacity([51,189,650][i]));
     m.name=['Groves · branch tips','Groves · crowns','Groves · distant'][i];
     m.castShadow=m.receiveShadow=i===0;
     m.count=0;
     m.boundingSphere=new T.Sphere(new T.Vector3(w.size/2,128,w.depth/2),Math.hypot(w.size,w.depth)*.53);
     scene.add(m);batches.push(m);
   }
-  let lx=Infinity,ly=0,lz=0,revision=-1,dirty=true,prev=0;
+  let lx=Infinity,ly=0,lz=0,revision=-1,dirty=true;
   const obj=new T.Object3D();
+  function ground(tr){
+    if(tr.version!==w.version){
+      tr.y=w.height(tr.x,tr.z);tr.version=w.version;
+    }
+  }
   function damage(x,y,z,r,force=1){
-    for(const tr of trees){
-      if(tr.fall)continue;
-      const dx=tr.x-x,dz=tr.z-z,dy=Math.max(0,tr.y-y,y-tr.y-7*tr.k);
+    visit(x,z,r+4,tr=>{
+      if(tr.fall)return;
+      ground(tr);
+      const dx=tr.x-x,dz=tr.z-z,dy=Math.max(0,tr.y-y,y-tr.y-(jungle?11:7)*tr.k);
       const d=dx*dx+dz*dz+dy*dy,reach=r+tr.k;
-      if(d>reach*reach)continue;
+      if(d>reach*reach)return;
       tr.hp-=force*(1.41-.77*d/(reach*reach));
+      touched.add(tr.id);
       if(tr.hp<=0){
-        tr.fall=.001;tr.dir=Math.atan2(dz,dx);
+        tr.fall=.001;tr.dir=Math.atan2(dz,dx);falling.add(tr);
         emit(tr.x,tr.y+4*tr.k,tr.z,0xaec45b,24);
         dirty=true;
+      }
+    });
+  }
+  // Gusts bend trunks in the direction of the force. A vortex drives
+  // tangentially and a larger, heavier specimen deflects less.
+  function bend(dt,f){
+    if(f&&(f.mode==='push'||f.mode==='whirl'||f.mode==='throw')&&f.strength>0)
+      visit(f.x,f.z,f.radius+5,tr=>{
+        ground(tr);
+        const x=tr.x-f.x,z=tr.z-f.z,alt=Math.max(0,tr.y-f.y,f.y-tr.y-8*tr.k);
+        const d=Math.hypot(x,z,alt),strength=1-d/(f.radius+tr.k);
+        if(strength<=0||tr.fall||d<.01)return;
+        const whirl=f.mode==='whirl';
+        const force=strength*f.strength*dt*12/Math.max(1,tr.k);
+        if(!bending.has(tr)){
+          tr.vx=tr.vz=tr.bx=tr.bz=0;bending.add(tr);
+        }
+        tr.vx+=force*(whirl?-z/d:f.dx||0);tr.vz+=force*(whirl?x/d:f.dz||0);
+      });
+    if(bending.size)dirty=true;
+    const drag=Math.exp(-dt*4.9);
+    for(const tr of bending){
+      tr.vx=(tr.vx-42*tr.bx*dt)*drag;tr.vz=(tr.vz-42*tr.bz*dt)*drag;
+      tr.bx=Math.max(-.34,Math.min(.34,tr.bx+tr.vx*dt));
+      tr.bz=Math.max(-.34,Math.min(.34,tr.bz+tr.vz*dt));
+      if(tr.fall||Math.abs(tr.bx)+Math.abs(tr.bz)+Math.abs(tr.vx)+Math.abs(tr.vz)<.002){
+        tr.bx=tr.bz=0;bending.delete(tr);
       }
     }
   }
@@ -273,62 +338,73 @@ export function createTrees(T,scene,w,time,emit){
     if(trees.length>=natural+maxGiants||!(x>0&&x<w.size&&z>0&&z<w.depth&&k>0&&k<=4))return;
     const y=w.height(x,z);
     if(y<=.3||w.clearAt(x,z))return;
-    trees.push({x,y,z,k,color:new T.Color(0xdbffca),yaw:x+z,fall:0,dir:0,hp:1});
+    const tr={x,y,z,k,color:new T.Color(0xdbffca),yaw:x+z,fall:0,dir:0,hp:1,id:trees.length};
+    trees.push(tr);bin(tr).push(tr);
     dirty=true;
   }
   function bloom(x,z,r,giant){
     let nearby=false;
-    for(const tr of trees){
+    visit(x,z,Math.max(r,4),tr=>{
       const d=(tr.x-x)**2+(tr.z-z)**2;
-      if(d<=r*r){tr.hp=1;tr.fall=0;dirty=true;}
+      if(d<=r*r){tr.hp=1;tr.fall=0;touched.delete(tr.id);falling.delete(tr);dirty=true;}
       if(d<16)nearby=true;
-    }
+    });
     if(giant&&!nearby)giantTree(x,z,Math.min(4,2.8+.08*r));
   }
   function save(){
     const damage=[],giants=[];
-    trees.forEach(({hp,x,z,k},i)=>{
-      if(hp<1)damage.push(i,Math.max(0,hp));
-      if(i>=natural)giants.push([x,z,k]);
-    });
+    for(const i of [...touched].sort((a,b)=>a-b))damage.push(i,Math.max(0,trees[i].hp));
+    for(let i=natural;i<trees.length;i++){
+      const {x,z,k}=trees[i];giants.push([x,z,k]);
+    }
     return {natural,damage,giants};
   }
   function restore(saved){
-    trees.length=natural;dirty=true;
-    for(const tr of trees){tr.hp=1;tr.fall=0;}
+    for(const tr of bending){tr.bx=tr.bz=0;}
+    for(const id of touched){trees[id].hp=1;trees[id].fall=0;}
+    bending.clear();falling.clear();touched.clear();
+    while(trees.length>natural)bin(trees.pop()).pop();
+    dirty=true;
     if(Array.isArray(saved?.giants))for(const a of saved.giants)if(Array.isArray(a))giantTree(a[0],a[1],a[2]);
     const damage=saved?.damage||[];
     for(let j=0;j<damage.length;j+=2){
       const id=damage[j],old=saved.natural??legacyNatural;
       const tr=trees[id<old?id:natural+id-old],hp=damage[j+1];
-      if(tr&&Number.isInteger(damage[j])&&Number.isFinite(hp)&&hp>=0&&hp<=1){tr.hp=hp;tr.fall=hp?0:4;}
+      if(tr&&Number.isInteger(damage[j])&&Number.isFinite(hp)&&hp>=0&&hp<=1){tr.hp=hp;tr.fall=hp?0:4;if(hp<1)touched.add(tr.id);}
     }
   }
   function step(dt,t,p,f){
     if(f&&(f.mode==='crush'||f.mode==='fire'||f.mode==='lift')&&f.strength>.5)
       damage(f.x,f.y,f.z,f.radius,dt*f.strength*.69);
+    bend(Math.min(.08,dt),f);
+    if(falling.size)dirty=true;
+    for(const tr of falling){
+      tr.fall+=dt;
+      if(tr.fall>3.5)falling.delete(tr);
+    }
     const changed=w.version!==revision;
     if(!dirty&&!changed&&Math.abs(p.x-lx)+Math.abs(p.y-ly)+Math.abs(p.z-lz)<5)return;
     dirty=false;revision=w.version;lx=p.x;ly=p.y;lz=p.z;
-    const delta=Math.min(.1,t-prev);prev=t;
     for(const m of batches)m.count=0;
-    for(const tr of trees){
-      if(tr.fall>3.5)continue;
-      const dx=tr.x-p.x,dz=tr.z-p.z,dy=tr.y-p.y,d=dx*dx+dy*dy+dz*dz;
-      if(changed)tr.y=w.height(tr.x,tr.z);
-      if(tr.fall){tr.fall+=delta;dirty=true;}
-      if(d>650*650||tr.y<0)continue;
+    visit(p.x,p.z,650,tr=>{
+      const dx=tr.x-p.x,dz=tr.z-p.z,horizontal=dx*dx+dz*dz;
+      if(tr.fall>3.5||horizontal>650*650)return;
+      ground(tr);
+      const dy=tr.y-p.y,d=horizontal+dy*dy;
+      if(d>650*650||tr.y<0)return;
       const m=batches[d<51*51?0:d<189*189?1:2];
       const angle=Math.min(1.48,tr.fall*tr.fall*1.9);
       obj.position.set(tr.x,tr.y-Math.max(0,tr.fall-1.8)*2.6,tr.z);
-      obj.rotation.set(angle*Math.sin(tr.dir),tr.yaw,-angle*Math.cos(tr.dir),'ZXY');
+      obj.rotation.set(angle*Math.sin(tr.dir)+(tr.bz||0),tr.yaw,-angle*Math.cos(tr.dir)-(tr.bx||0),'ZXY');
       const width=tr.k*(.94+.18*Math.sin(3*tr.yaw));
       obj.scale.set(width,tr.k,width);obj.updateMatrix();
       m.setMatrixAt(m.count,obj.matrix);m.setColorAt(m.count++,tr.color);
-    }
+    });
     for(const m of batches){
-      m.instanceMatrix.needsUpdate=true;
-      if(m.instanceColor)m.instanceColor.needsUpdate=true;
+      if(!m.count)continue;
+      for(const attr of [m.instanceMatrix,m.instanceColor]){
+        attr.clearUpdateRanges();attr.addUpdateRange(0,m.count*attr.itemSize);attr.needsUpdate=true;
+      }
     }
   }
   return {step,damage,save,restore,bloom,get count(){return trees.length;},dispose(){

@@ -55,3 +55,101 @@ test('Local scars and border normals update only affected tiles and pack the sam
   update.dispose();
   assert.equal(scene.children.length,0);
 });
+
+function groundFixture(height){
+  const n=257,base=Float32Array.from({length:n*n},(_,k)=>height(k%n,Math.floor(k/n)));
+  const world={base,heights:base.slice(),cols:n,rows:n,biome:'prairie',version:0,changed:new Set(),rebuild:0};
+  const scene=new T.Scene(),map=new T.DataTexture(new Uint8Array(n*n*4),n,n);
+  const update=createTerrain(T,scene,world,new T.Texture(),map);
+  const move=(alt=8)=>update({x:128,y:alt,z:192},1);
+  move();
+  const tile=(x,z)=>scene.getObjectByName('Hills '+x+' '+z).geometry.attributes;
+  function read(tx,tz,x,z){
+    const {position,horizon}=tile(tx,tz);
+    for(let i=0;i<position.count;i++){
+      if(position.getX(i)===2*x&&position.getZ(i)===2*z)return [...horizon.array.slice(i*4,i*4+4)];
+    }
+    assert.fail('Missing sample at '+x+','+z);
+  }
+  function edit(x,z,h,alt){
+    const k=z*n+x;
+    world.heights[k]=h;world.changed.add(k);world.version++;
+    move(alt);
+  }
+  return {world,tile,read,move,edit,dispose(){update.dispose();map.dispose();}};
+}
+
+test('Flat and sloping ground keep an open horizon up to the world boundary',()=>{
+  const g=groundFixture((x,z)=>9+x*.5+z*.75);
+  for(const [tx,tz,x,z] of [[0,0,0,0],[0,1,64,90],[1,1,71,95],[3,3,256,256]]){
+    assert.deepEqual(g.read(tx,tz,x,z),[0,0,0,255]);
+  }
+  g.dispose();
+});
+
+test('Exposed earth bounces warm light across a seam without rebuilding adjacent geometry',()=>{
+  const g=groundFixture(()=>7);
+  const adjacent=g.tile(0,1),other=g.tile(3,3);
+  const vertices=adjacent.position.version,untouched=other.horizon.version;
+  g.edit(72,96,43);
+  const light=g.read(0,1,64,96);
+  assert.ok(light[0]>light[1]&&light[1]>light[2]&&light[3]<255);
+  assert.deepEqual(light,g.read(1,1,64,96));
+  assert.equal(adjacent.position.version,vertices);
+  assert.equal(other.horizon.version,untouched);
+  assert.equal(g.world.changed.size,0);
+  assert.deepEqual(g.world.lastTerrainEdit,{x:144,z:192,r:3,revision:0,version:1});
+  const version=adjacent.horizon.version;
+  g.move();
+  assert.equal(adjacent.horizon.version,version);
+  // Recycle fine geometry for the thinner airborne mesh and repeat
+  // the edit there. Both sides retain all their shared edge samples.
+  g.move(500);
+  assert.ok(g.tile(0,1).horizon.count<65*65);
+  assert.deepEqual(g.read(0,1,64,96),light);
+  g.edit(72,96,7,500);
+  assert.deepEqual(g.read(0,1,64,96),[0,0,0,255]);
+  assert.deepEqual(g.read(1,1,64,96),[0,0,0,255]);
+  g.dispose();
+});
+
+test('An excavated pit loses sky, keeps bounded diffuse bounce and clears on landscape restore',()=>{
+  const g=groundFixture(()=>24);
+  g.edit(36,98,5);
+  const [red,green,blue,sky]=g.read(0,1,36,98);
+  assert.ok(sky<60&&Math.min(red,green,blue)>0&&Math.max(red,green,blue)+sky<255);
+  g.world.heights.set(g.world.base);
+  g.world.rebuild++;g.world.version++;
+  g.move();
+  assert.deepEqual(g.read(0,1,36,98),[0,0,0,255]);
+  assert.equal(g.world.lastTerrainEdit,null);
+  g.dispose();
+});
+
+test('Incremental shading, normals and elevations match a full refresh at edges and corners',()=>{
+  const g=groundFixture((x,z)=>7+.75*Math.sin(.24*x+z*.59));
+  for(const alt of [10,450]){
+    g.move(alt);
+    for(const [x,z,h] of [[0,73,24],[63,65,22],[64,65,43],[107,66,18],[122,114,35],[256,256,14]]){
+      const k=z*g.world.cols+x;
+      g.world.heights[k]=h+alt*.015;g.world.changed.add(k);
+    }
+    g.world.version++;g.move(alt);
+    const capture=()=>{
+      const records=[];
+      for(let j=0;j<4;j++)for(let i=0;i<4;i++){
+        const {position,normal,horizon}=g.tile(i,j);
+        records.push(position.array.slice(),normal.array.slice(),horizon.array.slice());
+      }
+      return records;
+    };
+    const partial=capture();
+    g.world.rebuild++;g.world.version++;g.move(alt);
+    const complete=capture();
+    for(let i=0;i<partial.length;i++){
+      const bad=partial[i].findIndex((value,k)=>value!==complete[i][k]);
+      assert.equal(bad,-1,'Stale data in terrain attribute '+i);
+    }
+  }
+  g.dispose();
+});

@@ -3,6 +3,7 @@ import {catalog} from './controls.js'
 import {packedRadius,sweepThrow} from './throw.js'
 const rate=x=>Math.max(0,Math.min(1,x))
 const ground=(world,q)=>world.height(q.x,q.z)
+const surface=(w,q)=>Math.max(ground(w,q),w.water.level(q.x,q.z))
 const actions={gather:'gather',hole:'gather',whirl:'whirl',lift:'lift',crush:'crush',push:'push',fire:'fire',rain:'rain',ice:'ice',frost:'ice',storm:'rain',out:'rain'}
 const waits={sun:.78,fireball:.48,wave:.85}
 export function magic(g){
@@ -15,12 +16,12 @@ export function magic(g){
   w.ripple?.(x,z,.48,radius);carried=0
  }
  let held='',age=0,releaseAt=0,send=false,travel=0,duration=0,flight=0,delay=0,undo=null
- let a=null,b=null,loop=false,reentry=0,storm=0,cloud=0,flash=0,torch=0,hot=0,arc=0,chain=0
+ let latch=false,a=null,b=null,loop=false,reentry=0,storm=0,cloud=0,flash=0,torch=0,hot=0,arc=0,chain=0
  const ball=new T.Vector3(),arcDir=new T.Vector3(),lastArc=new T.Vector3()
  const source=new T.Vector3(),target=new T.Vector3(),burn=new T.Vector3(),dir=new T.Vector3()
  const scheduled=[]
  let rippleDelay=0,ballRadius=0,loaded=false
- const hits=g.impacts={ground:0,wall:0,water:0,guardian:0,roof:0}
+ const hits=g.impacts={conduction:0,ground:0,wall:0,water:0,guardian:0,roof:0}
  const lamp=new T.Mesh(new T.SphereGeometry(1,18,12),new T.MeshBasicMaterial({color:0xffe5a6}))
  const flare=new T.Sprite(new T.SpriteMaterial({transparent:true,depthWrite:false,blending:T.AdditiveBlending}))
  const cv=document.createElement('canvas');cv.width=cv.height=96
@@ -29,17 +30,40 @@ export function magic(g){
  ctx.fillStyle=fade;ctx.fillRect(0,0,96,96);flare.material.map=new T.CanvasTexture(cv)
  lamp.add(flare);flare.scale.set(13,13,1);g.scene.add(lamp)
  const power=g.power={x:0,y:0,z:0,intensity:0,distance:0}
- function backup(){if(!g.bench)undo={land:w.save(true),plants:m.save(),rocks:g.rocks.save(),strata:g.strata.save()}}
+ function backup(){if(!g.bench)undo={land:w.save(true),period:g.period,nature:g.nature.save(),plants:m.save(),rocks:g.rocks.save(),strata:g.strata.save()}}
  function debris(q,r){
   const type=w.biome==='snow'?'snow':w.biome==='dunes'?'sand':'dust'
   grains.emit(q.x,q.y+.2,q.z,type,Math.round(550*r),11+r)
  }
+ // Connected cells are selected before the impulse can break ice or
+ // evaporate a channel. One strike can shock a guardian at most once.
+ function discharge(q,r){
+  if(Math.abs(q.y-surface(w,q))>r)return false
+  g.nature.charge(q.x,q.z,r*1.5)
+  if(!w.water.liquid(q.x,q.z))return false
+  const end=new T.Vector3()
+  let shock=false
+  hits.conduction+=w.water.conduct(q.x,q.z,r*1.64,(x,y,z)=>{
+   end.set(x,y+.24,z)
+   fx.burst('bolt',q,end,2,'#a6fbff')
+   w.ripple?.(x,z,.27,3)
+   g.nature.charge(x,z,4)
+   if(!shock&&boss.active&&end.distanceTo(boss.position)<6&&q.distanceTo(boss.position)>r+4){
+    boss.hit(x,y,z,5,12);shock=true
+   }
+  })
+  return true
+ }
  function impact(id,q,r,u){
   const level=w.water.level(q.x,q.z),wet=ground(w,q)<level&&q.y<level+1
   const flame=['sun','fireball','wave','bolt','orb'].includes(id)
-  if(flame&&q.y<Math.max(level,ground(w,q))+r&&w.water.heat(q.x,q.z,r,u))fx.burst('mist',q,q,r,'#e4fcff')
-  w.water.splash(q.x,q.z,r,u)
-  w.disturb?.(q.x,q.z,r+10,u)
+  const touches=Math.abs(q.y-surface(w,q))<=r
+  const conducted=id==='bolt'&&discharge(q,r)
+  if(touches){
+   if(flame&&!conducted&&w.water.heat(q.x,q.z,r,u))fx.burst('mist',q,q,r,'#e4fcff')
+   w.water.splash(q.x,q.z,r,u)
+   w.disturb?.(q.x,q.z,r+10,u)
+  }
   fx.burst(wet?'splash':'explosion',q,q,r,wet?'#cdf5ff':'#ffab47')
   if(!wet){
    g.rocks.blast(q.x,q.y,q.z,r,u)
@@ -48,7 +72,7 @@ export function magic(g){
    w.dust(q.x,q.y,q.z,u)
    m.damage(q.x,q.y,q.z,r,u)
    debris(q,r)
-   if(flame&&!w.water.level(q.x,q.z)){
+   if(touches&&flame&&!conducted&&!w.water.level(q.x,q.z)){
     hot=4;burn.copy(q);burn.y=Math.max(q.y,w.height(q.x,q.z))+.5
     grains.emit(q.x,q.y+1,q.z,'fire',3000,16)
    }
@@ -69,28 +93,28 @@ export function magic(g){
  function cast(id,seconds=Infinity,throwIt=false,variant=id){
   if(!catalog.has(id))return
   spill(f.x,f.z)
-  g.key=id;held=variant;g.charge=age=0;releaseAt=seconds;send=throwIt;travel=delay=0;f.mode='idle'
+  g.key=id;held=variant;g.activeSpell=held;g.charge=age=0;releaseAt=seconds;send=throwIt;travel=delay=0;f.mode='idle'
   f.impact='';loaded=false
   if(!['slow','rewind','light','day','door','loop','mist','guard'].includes(id))backup()
   target.copy(aim)
   g.casting=true
  }
- function cancel(){spill();held='';g.casting=false;travel=0;f.mode='idle';f.strength=0;f.impact=''}
+ function cancel(){spill();held='';g.activeSpell='';g.casting=false;travel=0;f.mode='idle';f.strength=0;f.impact=''}
  function aimField(id,r){
   if(id==='hole'){
    target.copy(aim);target.y+=.7
   }else if(id==='gather'||id==='whirl'){
    const distance=id==='gather'?9:Math.min(25,r+6)
    target.set(p.x+dir.x*distance,p.y+2.9+dir.y*distance,p.z+dir.z*distance)
-   const surface=Math.max(0,ground(w,target))
-   target.y=id==='whirl'?surface:Math.max(surface+2.8,target.y)
+   const level=surface(w,target)
+   target.y=id==='whirl'?level:Math.max(level+2.8,target.y)
   }else target.copy(aim)
   f.x=target.x;f.y=target.y;f.z=target.z
  }
  function release(flick=false,gesture){
   if(!held)return
   const id=flick&&catalog.has(gesture?.id)?gesture.id:held,u=.37+.63*rate(age/1.55),r=g.radius,q=target.copy(aim),c=catalog.get(id).color
-  held='';g.casting=false
+  held='';g.activeSpell='';g.casting=false
   source.set(p.x,p.y+1.25,p.z)
   g.camera.getWorldDirection(dir)
   if(flick&&gesture&&['gather','whirl','push','grow','fireball'].includes(id)){
@@ -105,6 +129,10 @@ export function magic(g){
   }
   f.dx=dir.x;f.dy=dir.y;f.dz=dir.z
   f.mode='idle';f.radius=r
+  if(g.nature.cast(id,q,r,u,g)){
+   fx.burst('heal',source,q,Math.min(6,r*.3),c)
+   return
+  }
   // On a short touch, release may arrive before the first simulation tick.
   if(!age&&(id==='hole'||id==='gather'||id==='whirl'))aimField(id,r)
   if(id==='hole'){
@@ -137,13 +165,13 @@ export function magic(g){
   if(id==='storm'){storm=9+age;flash=0;return}
   if(id==='slow'){g.slow=g.slow>0?0:8;return}
   if(id==='rewind'){
-   if(undo){grains.clear?.();w.restore(undo.land);m.restore(undo.plants);g.rocks.restore(undo.rocks);g.strata.restore(undo.strata);undo=null;scheduled.length=0;hot=storm=0;fx.burst('heal',q,q,r,c);g.note('Last change undone')}
+   if(undo){grains.clear?.();w.restore(undo.land);m.restore(undo.plants);g.nature.restore(undo.nature);g.period=undo.period;g.rocks.restore(undo.rocks);g.strata.restore(undo.strata);undo=null;scheduled.length=0;hot=storm=0;fx.burst('heal',q,q,r,c);g.note('Last change undone')}
    else g.note('Cast a spell first')
    return
   }
   if(id==='keep'){w.raise(q.x,q.z);fx.burst('heal',q,q,8,c);return}
   if(id==='loop'||id==='door'){
-   const pos=q.clone();pos.y=Math.max(0,ground(w,pos))+(id==='door'?2.35:.24)
+   latch=false;const pos=q.clone();pos.y=surface(w,pos)+(id==='door'?2.35:.24)
    if(id==='loop'){a=pos;b=a.clone();b.y+=18+r;loop=true}
    else if(!a||b){a=pos;b=null;loop=false;g.note('Aim somewhere else for the second rift')}
    else b=pos
@@ -176,7 +204,7 @@ export function magic(g){
   }
   if(id==='lance'){if(age<.15)launch(id,q,.34,2.6);return}
   if(id==='crush'){impact(id,q,r*.55,u);return}
-  if(id==='fire'&&ground(w,q)>=w.water.level(q.x,q.z)){burn.copy(q);hot=6}
+  if(id==='fire'&&Math.abs(q.y-surface(w,q))<=r&&ground(w,q)>=w.water.level(q.x,q.z)){burn.copy(q);hot=6}
   if(id==='out'||id==='rain'){if(hot&&burn.distanceTo(q)<r){fx.burst('mist',burn,burn,6,'#ffffe9');hot=0}}
   if(id==='frost'){
    q.set(p.x,p.y+.5,p.z);f.radius=Math.min(50,r*1.5)
@@ -235,7 +263,7 @@ export function magic(g){
    }else{
     f.x+=f.dx*dist;f.z+=f.dz*dist;f.y+=f.dy*dist
     if(!travel)spill(f.x,f.z)
-    if(f.mode==='whirl')f.y=Math.max(0,ground(w,f))
+    if(f.mode==='whirl')f.y=surface(w,f)
    }
   }else{f.mode='idle';f.strength=0}
   if(arc>0){
@@ -245,7 +273,7 @@ export function magic(g){
    if(chain<=0){
     chain=.42;const victim=boss.active&&ball.distanceTo(boss.position)<r
     if(victim)target.copy(boss.position)
-    else{target.set(ball.x+Math.sin(arc*4)*5,0,ball.z+Math.cos(arc*5)*5);target.y=ground(w,target)}
+    else{target.set(ball.x+Math.sin(arc*4)*5,0,ball.z+Math.cos(arc*5)*5);target.y=surface(w,target);discharge(target,5)}
     fx.burst('bolt',ball,target,3,'#b1dcff');boss.hit(target.x,target.y,target.z,4,9)
     grains.emit(target.x,target.y+.2,target.z,'ice',240,6)
    }
@@ -256,32 +284,35 @@ export function magic(g){
    if(flash<0){
     flash=.64+Math.random()*.73
     const x=p.x+Math.sin(g.time*4)*r,z=p.z-Math.cos(g.time*3)*r
-    target.set(x,w.height(x,z),z);source.set(x,target.y+85,z);fx.burst('bolt',source,target,6,'#cbe3ff')
+    target.set(x,0,z);target.y=surface(w,target);discharge(target,10);source.set(x,target.y+85,z);fx.burst('bolt',source,target,6,'#cbe3ff')
     boss.hit(x,target.y,z,10,10)
    }
   }
   if(hot>0){
    hot-=dt
-   if(w.water.level(burn.x,burn.z)>ground(w,burn))hot=0
-   if(g.frame%3===0)grains.emit(burn.x,burn.y,burn.z,'fire',144,4)
+   if(w.water.level(burn.x,burn.z)>ground(w,burn)||f.mode==='rain'&&burn.distanceTo(f)<f.radius)hot=0
+   if(hot>0&&g.frame%3===0)grains.emit(burn.x,burn.y,burn.z,'fire',144,4)
   }
   if(rippleDelay<=0&&(f.mode==='whirl'||f.mode==='gather'||f.mode==='push'||f.mode==='rain')&&
-    f.y<=f.radius&&ground(w,f)<0){
+    Math.abs(f.y-surface(w,f))<=f.radius&&w.water.liquid(f.x,f.z)){
    w.ripple?.(f.x,f.z,.18+.31*f.strength,Math.min(12,f.radius*.48));rippleDelay=.52
   }
   for(let i=scheduled.length-1;i>=0;i--){
    const ev=scheduled[i]
    if((ev.t-=dt)<=0){impact(ev.id,ev.q,ev.r,ev.u);scheduled.splice(i,1)}
   }
+  g.nature.step(dt,g.time,p,f,g.period)
   if(cloud>0)cloud-=dt
   g.weather=rate(Math.max(storm*.22,cloud*.4))
   reentry-=dt
-  if(a&&b&&reentry<=0){
+  if(latch&&[a,b].every(gate=>Math.abs(p.z-gate.z)>1.1||Math.hypot(p.x-gate.x,p.y+1-gate.y)>=3))latch=false
+  if(a&&b&&!latch&&reentry<=0){
    for(const gate of [a,b]){
     const dist=loop?Math.hypot(p.x-gate.x,p.z-gate.z):Math.hypot(p.x-gate.x,p.y+1-gate.y)
     if(dist<(loop?3.8:3)&&Math.abs(loop?p.y-gate.y:p.z-gate.z)<(loop?1.9:1.1)){
      const other=gate===a?b:a
-     p.x=other.x;p.z=other.z+(loop?0:Math.cos(p.yaw)*-1.6)
+     latch=!loop
+     p.x=other.x;p.z=Math.min(w.depth-1,Math.max(1,other.z+(loop?0:Math.cos(p.yaw)*-1.6)))
      p.y=other.y-(loop?2.4:1.8);if(loop){p.flying=false;p.vy=-12}
      reentry=.28;break
     }
@@ -295,5 +326,5 @@ export function magic(g){
    power.intensity=hot>0?24:0;power.x=burn.x;power.y=burn.y;power.z=burn.z;power.distance=14
   }
  }
- Object.assign(g,{cast,release,cancel,updateMagic:step,resetMagic(){carried=0;cancel();a=b=undo=null;fx.portals(null,null,false);arc=storm=hot=cloud=torch=0;scheduled.length=0}})
+ Object.assign(g,{cast,release,cancel,updateMagic:step,resetMagic(){latch=false;reentry=0;g.nature.restore(null);carried=0;cancel();a=b=undo=null;fx.portals(null,null,false);arc=storm=hot=cloud=torch=0;scheduled.length=0}})
 }

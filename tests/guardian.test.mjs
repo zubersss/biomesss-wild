@@ -34,6 +34,9 @@ test('The four summoned guardians have independent silhouettes in one skin each'
     const mesh=scene.children[0];
     assert.ok(mesh.isSkinnedMesh);assert.equal(scene.children.length,3);
     assert.ok(mesh.geometry.index.count/3<4608);
+    assert.ok(mesh.skeleton.bones.length>=25);
+    const weights=mesh.geometry.attributes.skinWeight;
+    for(let i=0;i<weights.count;i++)assert.ok(Math.abs(weights.getX(i)+weights.getY(i)-1)<1e-6);
     names.add(boss.name);shapes.add(mesh.geometry.attributes.position.count);
     step(5);mesh.skeleton.update();
     const first=mesh.skeleton.boneMatrices.slice();
@@ -80,4 +83,17 @@ test('Direct hits have a radius, defeat stops the pending attack and a fresh sum
   assert.ok(scene.children.every(o=>!o.visible));
   step(90);assert.equal(blasts.length,0);
   boss.summon(p);assert.equal(boss.hp,100);
+});
+
+test('Summoning toward a corner preserves a safe initial distance and map bounds',()=>{
+  const {boss,p,step}=duel('snow');
+  Object.assign(p,{x:2,z:2,yaw:0});
+  boss.summon(p);
+  assert.ok(Math.hypot(boss.position.x-p.x,boss.position.z-p.z)>17);
+  for(let i=0;i<120;i++){
+    step(1);
+    assert.ok(boss.position.x>=10&&boss.position.z>=10);
+    assert.ok(boss.position.y>=13.6);
+  }
+  boss.dispose();
 });

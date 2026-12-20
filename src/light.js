@@ -1,3 +1,4 @@
+import {firmament,lamps} from './illumination.js'
 import {cloudMarch} from './weather.js'
 import {runoff} from './watershed.js'
 import * as T from 'three/webgpu'
@@ -37,6 +38,7 @@ export function createLight(scene,w,renderer,shadows,packs){
   sun.shadow.mapSize.set(1024,1024);sun.shadow.normalBias=.08;sun.shadow.bias=-.00038
  }
  const t=uniform(0),skyColor=uniform(C(0x458ac4)),horizon=uniform(C(0xffebbe)),cloudLight=uniform(C(0xfff7e6)),disk=uniform(C(0xffe1a3)),day=uniform(1),sunDir=uniform(new T.Vector3()),fog=uniform(0)
+ const night=uniform(0),ribbons=uniform(0),vault=firmament(noiseMap,t,night,ribbons,sunDir),lightsAtNight=lamps(scene,w)
  const orb=new T.PointLight(0xffb15d,0,85,1.5);scene.add(orb)
  const lamp=uniform(new T.Vector3()),watts=uniform(0)
  scene.fog=new T.FogExp2(0xffecd0,.0025)
@@ -44,10 +46,10 @@ export function createLight(scene,w,renderer,shadows,packs){
   const y=dir.y.max(0),toward=dot(dir,sunDir).max(0)
   const clear=mix(horizon,skyColor,smoothstep(0,.51,y).pow(.52))
   const glow=toward.pow(18).mul(.42).add(toward.pow(310).mul(1.46)).add(smoothstep(.9989,.99975,toward).mul(6))
-  const stars=smoothstep(.96,.998,texture(noiseMap,dir.xy.mul(1.12)).b).mul(day.oneMinus()).mul(y)
-  const air=clear.add(disk.mul(glow)).add(stars)
+  const stars=vault(dir,toward)
+  const air=clear.add(disk.mul(glow).mul(night.mul(-.955).add(1))).add(stars)
   const clouds=cloudMarch(packs,dir,t,sunDir,cloudLight,air,fog,steps)
-  return mix(air,clouds,smoothstep(.115,.29,y))
+  return mix(air,clouds,smoothstep(.115,.29,y).mul(night.mul(-.76).add(1).add(fog.mul(.71)).min(1)))
  }
  const skyMat=new T.MeshBasicNodeMaterial({side:T.BackSide,depthWrite:false,fog:false})
  skyMat.colorNode=skyShader(normalize(positionWorld.sub(cameraPosition)))
@@ -116,25 +118,28 @@ export function createLight(scene,w,renderer,shadows,packs){
  w.biome==='jungle'?[0x276786,0xc6eee1,0xffefcc,0xffcf76,0xffe09d,0xa5d8cc,3.49,1.31,.66]:
  [0x176ac4,0xffdda3,0xfff4df,0xffcf7a,0xffdf9c,0xbadfff,3.25,1.63,.44],
  [0x453b88,0xff9562,0xffb582,0xff7b39,0xff9050,0xc6bbed,2.34,1.1,.17],
- [0x101937,0x425580,0x7086af,0x97c9f7,0x91b4ee,0x91a6da,.69,.63,.55]
+ [0x071031,0x59568e,0x7483b7,0x94c4ff,0x8ebdff,0x819fea,.92,.54,.269]
  ].map(s=>s.map((v,i)=>i<6?C(v):v))
  const lights=[skyColor.value,horizon.value,cloudLight.value,disk.value,sun.color,ambient.color]
  let initial=true,elevation=.46
- return {orb,step(dt,time,p,camera,period,weather,power){
+ return {orb,get night(){return night.value},step(dt,time,p,camera,period,weather,power,nature){
   ripples.step(dt)
   const state=states[period],u=initial?1:1-Math.exp(-2.2*dt)
   initial=false;t.value=time;fog.value+=(weather-fog.value)*u
   for(let i=0;i<6;i++)lights[i].lerp(state[i],u)
+  night.value+=((period===2?1:period===1?.11:0)-night.value)*u
+  ribbons.value+=(.067+(nature?.aurora||0)*1.24-ribbons.value)*u
   day.value+=((period===2?.07:period===1?.64:1)-day.value)*u
   ambient.intensity+=(state[7]-ambient.intensity)*u
   sun.intensity+=(state[6]*(1-.6*fog.value)-sun.intensity)*u
   elevation+=(state[8]-elevation)*u
-  const v=sunDir.value;v.set(-.46,elevation,-.87).normalize()
+  const v=sunDir.value;v.set(-.46+.78*night.value,elevation,-.91).normalize()
   sun.target.position.set(Math.round(p.x),w.height(p.x,p.z),Math.round(p.z)-14)
   sun.position.copy(sun.target.position).addScaledVector(v,105)
   sky.position.copy(camera.position)
   scene.fog.color.copy(horizon.value).lerp(skyColor.value,.52);scene.fog.density=.00275-.00154*Math.min(1,Math.max(0,(p.y-w.height(p.x,p.z))/295))+fog.value*.01+(w.biome==='jungle'?.0018:w.biome==='snow'?.001:0)
   orb.position.copy(power);orb.intensity=power.intensity;orb.distance=power.distance;lamp.value.copy(orb.position);watts.value=orb.intensity
+  lightsAtNight.step(time,p,camera,night.value,weather,nature)
   land(p,time);updateWater()
  }}
 }

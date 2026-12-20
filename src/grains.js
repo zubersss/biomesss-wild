@@ -34,7 +34,10 @@ fn surface(p:vec2f)->vec3f{
   let d=fract(c);
   let i=u32(c.x)+${cols}u*u32(c.y);
   let a=heights[i];let b=heights[i+1u];let c0=heights[i+${cols}u];let e=heights[i+${cols+1}u];
-  return vec3f(mix(mix(a,b,d.x),mix(c0,e,d.x),d.y),.5*mix(b-a,e-c0,d.y),.5*mix(c0-a,e-b,d.x));
+  if (d.x+d.y<=1.) {
+    return vec3f(a+d.x*(b-a)+d.y*(c0-a),.5*(b-a),.5*(c0-a));
+  }
+  return vec3f(e+(1.-d.x)*(c0-e)+(1.-d.y)*(b-e),.5*(e-c0),.5*(e-b));
 }
 fn cellAt(p:vec2f)->u32{
   if(any(p<vec2f(1.))||any(p>vec2f(${2*cols-3}.,${2*rows-3}.))){return 0u;}

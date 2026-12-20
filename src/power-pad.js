@@ -1,7 +1,13 @@
 // Adapted from zubersss/biomesss src/ui/touch.js @ 69ff6e8.
-// Reuse the original glyphs, two arcs, pad travel and tap/hold modifiers.
+// Reuse the original glyphs, power arcs, pad travel and tap/hold modifiers.
 // IDs on the right are Wild spells, including those in the full wheel.
+const motif=d=>'<path d="'+d+'" stroke="currentColor" stroke-linejoin="round" fill="none" stroke-width="1.6" stroke-linecap="round"/>'
 const ICONS = {
+  lanterns:motif('M12 18Q4 18 2 10Q8 10 12 18Q16 10 22 10Q20 18 12 18 M8 12Q8 7 12 3Q16 7 16 12M5 21H19'),
+  aurora:motif('M2 16Q6 16 9 11T15 10T22 6 M2 20Q6 20 9 15T15 14T22 10 M4 6H10M7 3V9'),
+  spring:motif('M12 17V6M10 17Q7 4 3 10M14 17Q17 4 21 10 M7 16Q-1 20 12 21Q25 20 17 16M12 3V2'),
+  reef:motif('M12 21L8 9L12 2L16 9Z M9 20L4 16L2 9L8 12 M15 20L20 16L22 9L16 12 M8 9H16'),
+  vine:motif('M3 21C15 20 19 9 12 10C6 10 8 20 15 20Q20 20 21 13 M6 13Q0 10 3 4Q9 5 6 13M12 7Q13 1 20 3Q19 9 12 7Z'),
   sun: '<circle cx="12" cy="12" r="5.2" fill="currentColor"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3M4 4l2.2 2.2m11.6 11.6L20 20M4 20l2.2-2.2M17.8 6.2L20 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
   wind: '<path d="M4 9h11a3 3 0 1 0-3-3M4 14h15a3 3 0 1 1-3 3M4 19h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
   fire: '<path d="M12 2c1 4 5 5.500 5 10.500A5 5 0 0 1 7 13c0-2 1-3 2-4 0 2 1 3 2 3 0-4-1-6 1-10z" fill="currentColor"/>',
@@ -35,6 +41,7 @@ const ICONS = {
 const pages=[
  [['wind','whirl','push'],['fire','fire','fireball','wave','sun'],['water','rain','out'],['gravity','gather','lift','hole','crush'],['ice','ice','frost']],
  [['lightning','bolt','orb','storm'],['mist','mist'],['growth','bloom','grow','heal','giant'],['time','slow','rewind'],['space','door','loop','bore']],
+ ['aurora','lanterns','spring','reef','vine'].map(id=>[id,id]),
  [['iaido','dash'],['oneline','shear'],['crescent','slash'],['ward','guard','keep'],['flying','lance']]
 ]
 const light=['sun','light','day']
@@ -57,8 +64,8 @@ export function powerPad(g,select,catalog){
   select(id);g.note(title(id)+(list.length>1?' · Tap again for '+title(list[(list.indexOf(id)+1)%list.length]):''))
  }
  const arc=pages[0].map((_,i)=>button('sel',()=>choose(pages[page][i])))
- const flip=button('page',()=>{page=1-page;paint()})
- const sword=button('sword',()=>{if(page===2){page=previous;select(pages[page][0][1])}else{previous=page;select('dash')}})
+ const flip=button('page',()=>{page=(page+1)%3;paint()})
+ const sword=button('sword',()=>{if(page===3){page=previous;select(pages[page][0][1])}else{previous=page;select('dash')}})
  const sun=button('sun',()=>choose(light))
  flip.ariaLabel='Next powers';sword.ariaLabel='Toggle sword';sun.ariaLabel='Lantern or change sky'
  sword.innerHTML=glyph('sword');sun.innerHTML=glyph('sun')
@@ -79,24 +86,24 @@ export function powerPad(g,select,catalog){
  }
  addEventListener('resize',layout);layout()
  function paint(){
-  flip.hidden=page===2
-  flip.innerHTML='<span class="tc-dots"><i class="'+(page===0?'on':'')+'"></i><i class="'+(page===1?'on':'')+'"></i></span>'
+  flip.hidden=page===3
+  flip.innerHTML='<span class="tc-dots">'+[0,1,2].map(i=>'<i class="'+(page===i?'on':'')+'"></i>').join('')+'</span>'
   arc.forEach((b,i)=>{
    const row=pages[page][i]
-   b.className='tc-btn tc-sel tc-'+(page===2?'sword':row[0])+(row.slice(1).includes(g.key)?' sel':'')
+   b.className='tc-btn tc-sel tc-'+(page===3?'sword':row[0])+(row.slice(1).includes(g.key)?' sel':'')
    b.innerHTML=glyph(row[0]);b.ariaLabel=row.slice(1).map(title).join(' / ');b.title=b.ariaLabel
    b.setAttribute('aria-pressed',b.classList.contains('sel'))
   })
-  sword.classList.toggle('sel',page===2);sun.classList.toggle('sel',light.slice(1).includes(g.key))
+  sword.classList.toggle('sel',page===3);sun.classList.toggle('sel',light.slice(1).includes(g.key))
  }
  function sync(){
   const bank=pages.findIndex(rows=>rows.some(row=>row.slice(1).includes(g.key)))
   if(bank>=0)page=bank
-  else if(page===2)page=previous
+  else if(page===3)page=previous
   const row=pages.flat().find(row=>row.slice(1).includes(g.key))||light
   const icon=({fireball:'fireball',out:'out',hole:'hole',lift:'fields'})[g.key]||row[0]
   knob.innerHTML=glyph(icon)
-  pad.className='tc-pad tc-'+(bank===2?'sword':row[0])
+  pad.className='tc-pad tc-'+(bank===3?'sword':row[0])
   label.textContent=title(g.key);pad.ariaLabel='Cast '+title(g.key)
   paint()
  }

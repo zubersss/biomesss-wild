@@ -43,8 +43,58 @@ function fieldLight(biome){
   return varying(field);
 }
 
+// The world grid is shared across LODs. Sample eight terrain horizons
+// at 1, 2, 4, 8 and 16 cells. Skip the rays entirely on unchanged tiles.
+const radius=16;
+// Pairs at d and d+2 traverse the compass. Odd pairs are diagonals.
+const axes=[1,1,0,-1,-1,-1,0,1,1,1];
+const rock=[.17,.15,.14],soilBounce=[.24,.115,.05],water=[.04,.13,.18],snowcap=[.51,.57,.63];
+const reflectance={prairie:[.15,.26,.086],jungle:[.067,.19,.084],dunes:[.43,.275,.13],snow:snowcap};
+
+function probe(w,n,rows,x,z,sx,sz,bytes,i){
+  const h=w.heights,k=z*n+x,y=h[k]+.04,vegetation=reflectance[w.biome];
+  let shade=0,r=0,g=0,b=0;
+  for(let d=0;d<8;d++){
+    const u=axes[d],v=axes[d+2],offset=v*n+u;
+    const inv=d&1?Math.SQRT1_2:1;
+    const reach=Math.min(radius,u>0?n-1-x:u<0?x:radius,v>0?rows-1-z:v<0?z:radius);
+    // Compare elevation to the tangent, not horizontal. A continuous
+    // planar slope cannot shadow itself, even where it meets a seam.
+    const tangent=(sx*u+sz*v)*inv;
+    let slope=tangent,step=0;
+    for(let j=1;j<=reach;j*=2){
+      const angle=(h[k+j*offset]-y)*.5*inv/j;
+      if(angle>slope){slope=angle;step=j;}
+    }
+    if(!step)continue;
+    // Cosine-weighted irradiance blocked by an arc is sin²(angle).
+    // Clamp at a right angle on the far wall of a narrow ravine.
+    const delta=slope-tangent;
+    const blocked=slope*tangent<=-1?1:delta*delta/((1+slope*slope)*(1+tangent*tangent));
+    const weight=blocked/(8+.22*step/inv);
+    const q=k+step*offset;
+    const rgb=h[q]<0?water:Math.abs(h[q]-w.base[q])>.38?soilBounce:
+      h[q]>110?snowcap:slope>1.18?rock:vegetation;
+    shade+=weight;r+=weight*rgb[0];g+=weight*rgb[1];b+=weight*rgb[2];
+  }
+  // The RGB channels hold reflected skylight. Alpha is the unobstructed
+  // sky. The sum never exceeds one, so a dark scene stays dark.
+  bytes[i]=Math.round(r*255);bytes[i+1]=Math.round(g*255);bytes[i+2]=Math.round(b*255);
+  bytes[i+3]=Math.round((1-shade)*255);
+}
+
 function surface(T,biome,noise,clock){
   const m=new T.MeshLambertNodeMaterial();
+  // Filter indirect diffuse only. Sun, moon, fire and spell lights
+  // still reach surfaces in deep cuts from their actual directions.
+  class HorizonLight extends T.PhongLightingModel{
+    indirect(builder){
+      super.indirect(builder);
+      const sky=attribute('horizon','vec4');
+      builder.context.reflectedLight.indirectDiffuse.mulAssign(sky.rgb.add(sky.w));
+    }
+  }
+  m.setupLightingModel=()=>new HorizonLight(false);
   // Noise follows metres in world space. Each successive scale warps
   // the next. Automatic mips retire the small ridges during flight.
   const p=positionWorld.xz,y=positionWorld.y,soil=attribute('earth','vec3');
@@ -122,28 +172,57 @@ export function createTerrain(T,scene,world,noiseMap,heights){
     packed[k]=height>>>8;packed[k+1]=height&255
     packed[k+2]=Math.round(grassTint(x*2,z*2)*255);packed[k+3]=255
   }
+  function eachSample(tile,halo,visit){
+    const {x,z,coarse,patch}=tile
+    if(!patch){
+      const count=coarse?ids.length:S*S
+      for(let b=0;b<count;b++)visit(b,coarse?ids[b]:b)
+      return
+    }
+    const left=Math.max(0,patch.left-x-halo),right=Math.min(L,patch.right-x+halo)
+    const top=Math.max(0,patch.top-z-halo),bottom=Math.min(L,patch.bottom-z+halo)
+    for(let j=top;j<=bottom;j++)for(let i=left;i<=right;i++){
+      const id=j*S+i,b=coarse?remap[id]:id
+      if(!coarse||ids[b]===id)visit(b,id)
+    }
+  }
   function fill(tile){
-    const {g,x,z,coarse}=tile,{position,normal,earth}=g.attributes
-    let lo=Infinity,hi=-Infinity
-    for(let b=0;b<position.count;b++){
-      const id=coarse?ids[b]:b,u=x+id%S,v=z+Math.floor(id/S),k=v*N+u
-      const dx=(h[k+(u<N-1?1:0)]-h[k-(u>0?1:0)])*.25
-      const dz=(h[k+(v<rows-1?N:0)]-h[k-(v>0?N:0)])*.25
+    const {g,x,z}=tile,{position,normal,earth}=g.attributes
+    eachSample(tile,1,(b,id)=>{
+      const u=x+id%S,v=z+Math.floor(id/S),k=v*N+u
+      const dx=(h[k+(u<N-1?1:0)]-h[k-(u>0?1:0)]) * (u===0||u===N-1 ? .5 : .25)
+      const dz=(h[k+(v<rows-1?N:0)]-h[k-(v>0?N:0)]) * (v===0||v===rows-1 ? .5 : .25)
       const inv=1/Math.sqrt(dx*dx+dz*dz+1)
       position.setXYZ(b,u*2,h[k],v*2);normal.setXYZ(b,-dx*inv,inv,-dz*inv)
       earth.setXYZ(b,grassTint(u*2,v*2),Math.sqrt(dx*dx+dz*dz),sat(Math.abs(h[k]-world.base[k])*.91))
-      lo=Math.min(lo,h[k]);hi=Math.max(hi,h[k])
-    }
+    })
+    // Recalculate exact bounds even when the edit removes an old summit.
+    let lo=Infinity,hi=-Infinity
+    const xyz=position.array
+    for(let k=1;k<xyz.length;k+=3){lo=Math.min(lo,xyz[k]);hi=Math.max(hi,xyz[k])}
     position.needsUpdate=normal.needsUpdate=earth.needsUpdate=true
     g.boundingSphere.center.set(2*x+64,(lo+hi)*.5,2*z+64)
     g.boundingSphere.radius=Math.sqrt(8192+(hi-lo)**2*.25)
     tile.dirty=false
+  }
+  function relight(tile){
+    const {g,x,z}=tile,{horizon,normal}=g.attributes
+    const data=horizon.array,normals=normal.array
+    eachSample(tile,radius,(b,id)=>{
+      const inv=-1/normals[b*3+1]
+      probe(world,N,rows,x+id%S,z+Math.floor(id/S),normals[b*3]*inv,normals[b*3+2]*inv,data,4*b)
+    })
+    horizon.needsUpdate=true;tile.patch=null
   }
   function acquire(coarse){
     if(pool[coarse].length)return pool[coarse].pop()
     const g=new T.BufferGeometry()
     for(const key of ['position','normal','earth'])
       g.setAttribute(key,new T.BufferAttribute(new Float32Array((coarse?ids.length:S*S)*3),3))
+    const light=new T.BufferAttribute(new Uint8Array(g.attributes.position.count*4),4,true)
+    // Versioned uploads only. DynamicDrawUsage forces WebGPU uploads
+    // every frame, even while the landscape and its light stay still.
+    g.setAttribute('horizon',light)
     g.setIndex(buffers[coarse]);g.boundingSphere=new T.Sphere()
     const mesh=new T.Mesh(g,mat)
     mesh.receiveShadow=true
@@ -160,37 +239,51 @@ export function createTerrain(T,scene,world,noiseMap,heights){
       ox=x;oz=z;origin.value.set(x*2,z*2)
       for(let j=z;j<z+stride;j++)for(let i=x;i<x+stride;i++)encode(i,j)
       heights.needsUpdate=true
-      if(reset)for(const tile of all.values())tile.dirty=true
+      if(reset)for(const tile of all.values()){tile.dirty=true;tile.patch=null}
       rebuild=world.rebuild
     }
     if(version!==world.version){
+      let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity
       function dirty(k){
         const u=k%N,v=Math.floor(k/N)
+        left=Math.min(left,u);top=Math.min(top,v);right=Math.max(right,u);bottom=Math.max(bottom,v)
         if(u>=ox&&u<ox+stride&&v>=oz&&v<oz+stride){encode(u,v);heights.needsUpdate=true}
-        for(let j=Math.max(0,(v-2)>>6);j<=Math.min(deep-1,(v+1)>>6);j++)
-          for(let i=Math.max(0,(u-2)>>6);i<=Math.min(tiles-1,(u+1)>>6);i++){
-            const t=all.get(j*tiles+i);if(t)t.dirty=true
+        if(reset)return
+        // A changed height affects positions/normals one sample away.
+        // A horizon can cross a tile edge up to sixteen samples away.
+        for(let j=Math.max(0,(v-radius-1)>>6);j<=Math.min(deep-1,(v+radius)>>6);j++)
+          for(let i=Math.max(0,(u-radius-1)>>6);i<=Math.min(tiles-1,(u+radius)>>6);i++){
+            const t=all.get(j*tiles+i)
+            if(!t)continue
+            if(u>=t.x-1&&u<=t.x+L+1&&v>=t.z-1&&v<=t.z+L+1)t.dirty=true
+            const box=t.patch??={left:u,top:v,right:u,bottom:v}
+            box.left=Math.min(box.left,u);box.right=Math.max(box.right,u)
+            box.top=Math.min(box.top,v);box.bottom=Math.max(box.bottom,v)
           }
       }
       if(last){for(let k=0;k<h.length;k++)if(h[k]!==last[k]){last[k]=h[k];dirty(k)}}
       else{world.changed.forEach(dirty);world.changed.clear();world.renderedVersion=world.version}
+      // land() consumes changed before the meadow resamples its roots.
+      world.lastTerrainEdit=!reset&&left<=right?{x:left+right,z:top+bottom,r:3+Math.max(right-left,bottom-top),
+        revision:version,version:world.version}:null
       version=world.version
     }
+    const altitude=Math.max(0,p.y-(world.height?.(p.x,p.z)??0))
     const reach=900+Math.max(0,p.y)*1.17
     for(let j=0;j<deep;j++)for(let i=0;i<tiles;i++){
       const k=j*tiles+i,dx=Math.max(0,Math.abs(p.x-128*i-64)-64),dz=Math.max(0,Math.abs(p.z-128*j-64)-64)
       const d2=dx*dx+dz*dz,visible=d2<reach*reach||!!last
       let t=all.get(k)
-      const dist=d2+Math.max(0,p.y-130)**2
+      const dist=d2+Math.max(0,altitude-130)**2
       const lod=dist<(t?.lod===0?92:78)**2?0:dist<(t?.lod===1?237:211)**2?1:2
       const coarse=+(lod===2&&!last)
       if(t&&(!visible||t.coarse!==coarse)){scene.remove(t.mesh);pool[t.coarse].push(t);all.delete(k);t=null}
       if(!visible)continue
       if(!t){
-        t=acquire(coarse);t.x=i*L;t.z=j*L;t.mesh.name='Hills '+i+' '+j;t.dirty=true;t.lod=-1
+        t=acquire(coarse);t.x=i*L;t.z=j*L;t.mesh.name='Hills '+i+' '+j;t.dirty=true;t.patch=null;t.lod=-1
         scene.add(t.mesh);all.set(k,t)
       }
-      if(t.dirty)fill(t)
+      if(t.dirty||t.patch){if(t.dirty)fill(t);relight(t)}
       if(t.lod!==lod){t.g.setDrawRange(coarse?0:ranges[lod][0],ranges[lod][1]);t.lod=lod}
     }
   }

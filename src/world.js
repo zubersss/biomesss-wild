@@ -98,7 +98,16 @@ export class World {
   }
   attach(THREE,scene){this.structures.attach(THREE,scene);}
   dispose(){this.structures.dispose();}
+  // Match the b–d diagonal of terrainIndices, including on crater walls.
   height(x,z){
+    const u=clamp(.5*x,0,LAST),v=clamp(.5*z,0,END)
+    const ix=Math.min(LAST-1,Math.floor(u)),iz=Math.min(END-1,Math.floor(v))
+    const a=u-ix,b=v-iz,k=iz*N+ix,h=this.heights
+    if(a+b<=1)return h[k]+a*(h[k+1]-h[k])+b*(h[k+N]-h[k])
+    return h[k+N+1]+(1-a)*(h[k+N]-h[k+N+1])+(1-b)*(h[k+1]-h[k+N+1])
+  }
+  // Early saves enumerate trees in rejection-sampling order.
+  seedHeight(x,z){
     const u=clamp(.5*x,0,LAST),v=clamp(.5*z,0,END);
     const ix=Math.min(LAST-1,Math.floor(u)),iz=Math.min(END-1,Math.floor(v));
     const a=u-ix,b=v-iz,k=iz*N+ix,h=this.heights;

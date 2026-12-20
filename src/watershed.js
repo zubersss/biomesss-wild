@@ -1,170 +1,353 @@
-// Sparse finite volumes at the same nodes as the editable ground. Heights
-// are metres of water, each node covers 4 m². The lake is an open reservoir
-// at datum. All other transfers pair a debit and credit before integration.
-const LIMIT=6400
+// Water depth in metres on the editable 2 m lattice. A node represents
+// 4 m². Below zero the lake is an open reservoir. Inland exchanges use
+// paired debits and credits, applied simultaneously at the end of a pass.
+const LIMIT=6400, FRONT=LIMIT-128, FILM=.005, HOT=95
+const clamp=(x,lo,hi)=>Math.max(lo,Math.min(hi,x))
 export function watershed(w){
  const n=w.cols,h=w.heights,wet=new Map(),fire=new Map(),offset=[1,-1,n,-n]
+ const px=k=>k%n*2,pz=k=>Math.floor(k/n)*2
  const valid=k=>k>n&&k<h.length-n&&k%n!==0&&k%n!==n-1
- const key=(x,z)=>x<0||z<0||x>w.size||z>w.depth?-1:Math.round(x*.5)+Math.round(z*.5)*n
- let clock=0,revision=0,tick=0
- const cell=k=>{
+ const key=(x,z)=>x>=0&&z>=0&&x<=w.size&&z<=w.depth?Math.round(x*.5)+Math.round(z*.5)*n:-1
+ let clock=0,revision=0,impulses=0,tick=0
+ const gusts=[],touched=new Set()
+ function cell(k,limit=LIMIT){
    let a=wet.get(k)
-   if(!a&&wet.size<LIMIT&&valid(k))wet.set(k,a={depth:0,ice:0})
+   if(!a&&wet.size<limit&&valid(k)){
+     a={depth:0,ice:0,vx:0,vz:0,delta:0,mx:0,mz:0}
+     wet.set(k,a)
+   }
    return a
  }
  function disk(x,z,r,fn){
-   r=Math.min(50,Math.max(2,r))
+   if(!(r>0)||!Number.isFinite(x+z+r))return
+   r=clamp(r,2,50)
    for(let j=Math.max(1,Math.ceil((z-r)/2));j<=Math.min(w.rows-2,(z+r)/2);j++)
     for(let i=Math.max(1,Math.ceil((x-r)/2));i<=Math.min(n-2,(x+r)/2);i++){
-      const q=1-((2*i-x)**2+(2*j-z)**2)/(r*r)
-      if(q>0)fn(j*n+i,q,i*2-x,j*2-z)
+      const dx=i*2-x,dz=j*2-z,q=1-(dx*dx+dz*dz)/(r*r)
+      if(q>0)fn(j*n+i,q,dx,dz)
     }
  }
- function add(k,d){
-   if(h[k]<0)return
-   const a=cell(k)
-   if(a)a.depth+=d
- }
  function rain(x,z,r,d){
-   disk(x,z,r,(k,q)=>{fire.delete(k);add(k,d*q)})
-   revision++
+   if(!(d>0&&Number.isFinite(d)))return
+   let added=0
+   disk(x,z,r,(k,q)=>{
+     fire.delete(k)
+     if(h[k]<0)return
+     const a=cell(k)
+     if(a){a.depth+=d*q;added+=d*q}
+   })
+   if(added)revision++
+   return added*4
  }
  function freeze(x,z,r,seconds=18){
+   if(!(seconds>0&&Number.isFinite(seconds)))return
+   let changed=false
    disk(x,z,r,(k,q)=>{
-     if(h[k]>=0&&!wet.has(k))return
-     const a=cell(k);if(a)a.ice=Math.max(a.ice,seconds*(.45+.55*q))
      fire.delete(k)
+     if(h[k]>=0&&!(wet.get(k)?.depth>FILM))return
+     const a=cell(k)
+     if(!a)return
+     if(!a.ice)changed=true
+     a.ice=Math.max(a.ice,seconds*(.45+.55*q))
+     a.vx=a.vz=0
    })
-   revision++
+   if(changed)revision++
  }
- function heat(x,z,r,power){
-   let steam=0
+ // Ice strength is stored as remaining seconds of cold. Heating spends
+ // that energy first. A gentle thaw never boils water or ignites grass.
+ function thaw(x,z,r,amount=1){
+   if(!(amount>0&&Number.isFinite(amount)))return 0
+   let count=0
    disk(x,z,r,(k,q)=>{
      const a=wet.get(k)
-     if(h[k]<0||a?.depth>.003||a?.ice){
-       if(a){a.ice=Math.max(0,a.ice-40*power*q);a.depth=Math.max(0,a.depth-power*q*.32)}
-       steam++
-     }else if(q>.33&&fire.size<95&&!w.clearAt?.(k%n*2,Math.floor(k/n)*2))fire.set(k,4+q*2)
+     if(!a?.ice)return
+     a.ice=Math.max(0,a.ice-40*amount*q)
+     if(!a.ice&&a.depth===0)wet.delete(k)
+     count++
    })
-   revision++
+   if(count)revision++
+   return count
+ }
+ const combustible=k=>valid(k)&&h[k]>.2&&!wet.has(k)&&!w.clearAt?.(px(k),pz(k))
+ function heat(x,z,r,power){
+   if(!(power>0&&Number.isFinite(power)))return 0
+   let steam=0
+   disk(x,z,r,(k,q)=>{
+     const a=wet.get(k),energy=power*q
+     if(h[k]<0||a?.depth>0||a?.ice){
+       if(a){
+         const boiling=Math.max(0,energy-a.ice/40)
+         a.ice=Math.max(0,a.ice-40*energy)
+         a.depth=Math.max(0,a.depth-boiling*.32)
+         if(!a.ice&&!a.depth)wet.delete(k)
+       }
+       steam++
+     }else if(q>.33&&fire.size<HOT&&combustible(k))fire.set(k,4+q*2)
+   })
+   if(steam)revision++
    return steam
  }
- // Gravity moves a measured parcel. An intake over open lake water can
- // draw from the reservoir. The same quantity poured on land is finite.
+ // Gravity transfers m³. A lake intake can supply any unmet share.
  function take(x,z,r,volume){
-   let total=0
+   if(!(volume>0&&Number.isFinite(volume)))return 0
    const bowl=[]
+   let available=0,reservoir=false
    disk(x,z,r,(k,q)=>{
      const a=wet.get(k)
      if(a?.ice)return
-     const supply=h[k]<0?volume:(a?.depth||0)*4
-     if(supply>0){const amount=supply*q;total+=amount;bowl.push([a,amount])}
+     if(h[k]<0){reservoir=true;return}
+     if(!a?.depth)return
+     const d=a.depth*q*4
+     bowl.push([k,a,d]);available+=d
    })
-   const fraction=Math.min(1,volume/(total||1))
-   for(const [a,d] of bowl)if(a)a.depth=Math.max(0,a.depth-d*fraction*.25)
-   if(total)revision++
-   return total*fraction
+   const fraction=Math.min(1,volume/(available||1))
+   for(const [k,a,d] of bowl){
+     a.depth=Math.max(0,a.depth-d*fraction*.25)
+     if(!a.depth)wet.delete(k)
+   }
+   if(available)revision++
+   return reservoir?volume:available*fraction
  }
  function pour(x,z,r,volume){
+   if(!(volume>0&&Number.isFinite(volume)))return false
    let total=0
    const bowl=[]
+   // Explicit transfers can use the last 128 slots, which are reserved
+   // from flow at the front. Reject a full destination without a debit.
    disk(x,z,r,(k,q)=>{
+     if(wet.get(k)?.ice)return
      if(h[k]<0||cell(k)){bowl.push([k,q]);total+=q}
    })
    if(!total)return false
-   for(const [k,q] of bowl){fire.delete(k);add(k,volume*.25*q/total)}
-   revision++;return true
- }
- function advect(f){
-   const delta=new Map()
-   for(const [k,a] of wet){
-     if(!a.depth||a.ice)continue
-     const dx=(k%n)*2-f.x,dz=2*Math.floor(k/n)-f.z,r=Math.hypot(dx,dz)
-     if(r>=f.radius)continue
-     const u=f.mode==='whirl'?-dz:f.dx,v=f.mode==='whirl'?dx:f.dz
-     const sum=Math.abs(u)+Math.abs(v)
-     if(!sum)continue
-     const push=a.depth*.56*f.strength*(1-r/f.radius)/sum
-     for(const [j,d] of [[k+Math.sign(u),Math.abs(u)*push],[k+n*Math.sign(v),Math.abs(v)*push]]){
-       if(!d||!valid(j)||wet.get(j)?.ice||h[j]-h[k]>f.strength*2.5)continue
-       if(h[j]>=0&&!cell(j))continue
-       delta.set(k,(delta.get(k)||0)-d)
-       if(h[j]>=0)delta.set(j,(delta.get(j)||0)+d)
-     }
+   for(const [k,q] of bowl){
+     fire.delete(k)
+     if(h[k]>=0)wet.get(k).depth+=volume*.25*q/total
    }
-   for(const [k,d] of delta)wet.get(k).depth+=d
+   revision++
+   return true
  }
- function splash(x,z,r,strength){
-   const moves=[]
-   disk(x,z,r,(k,q,dx,dz)=>{
-     const a=wet.get(k)
-     if(!a)return
-     if(strength>.45)a.ice=0
-     if(!a.depth||a.ice)return
-     const d=a.depth*Math.min(.8,strength*q),l=Math.max(1,Math.hypot(dx,dz))
-     const dest=key(x+r*dx/l,z+r*dz/l)
-     if(valid(dest)&&(h[dest]<0||cell(dest))){a.depth-=d;moves.push([dest,d])}
-   })
-   for(const [k,d] of moves)add(k,d)
+
+ // Take a fixed slice of the free surface in the direction of a gust.
+ // An impulse may climb a low lip but cannot jump through a levee or ice.
+ function exchange(a,k,j,d,impulse=false){
+   if(!(d>0)||!valid(j)||wet.get(j)?.ice)return
+   const dest=h[j]>=0?cell(j,FRONT):null
+   if(!dest&&h[j]>=0)return
+   if(impulse){touched.add(k);if(dest)touched.add(j)}
+   const x=j-k===1?d:j-k===-1?-d:0,z=j-k===n?d:j-k===-n?-d:0
+   a.delta-=d;a.mx+=x;a.mz+=z
+   if(dest){dest.delta+=d;dest.mx+=x;dest.mz+=z}
+ }
+ function shove(k,a,u,v,mass,rise){
+   const sum=Math.abs(u)+Math.abs(v)
+   if(!sum||!(mass>0))return
+   const x=k+Math.sign(u),z=k+n*Math.sign(v)
+   if(h[x]-h[k]<=rise)exchange(a,k,x,mass*Math.abs(u)/sum,true)
+   if(h[z]-h[k]<=rise)exchange(a,k,z,mass*Math.abs(v)/sum,true)
+ }
+ // Average incoming and outgoing face speeds. Limit the response
+ // to isolated droplets so floating timber doesn't receive huge impulses.
+ function integrateCell(k,a,dt,gain){
+   const scale=1/(Math.max(.06,a.depth+.5*a.delta)*dt)
+   a.vx+=(clamp(a.mx*scale,-5,5)-a.vx)*gain
+   a.vz+=(clamp(a.mz*scale,-5,5)-a.vz)*gain
+   if(a.delta){
+     a.depth=Math.max(0,a.depth+a.delta)
+     if(a.depth>.003)fire.delete(k)
+   }
+   a.delta=a.mx=a.mz=0
+   if(!a.ice&&!a.depth)wet.delete(k)
+ }
+ function commitImpulse(){
+   // Kicking a puddle must not damp currents in a distant river.
+   if(!touched.size)return
+   for(const k of touched)integrateCell(k,wet.get(k),.1,.45)
+   touched.clear()
    revision++
  }
- function flow(dt){
-   const delta=new Map(),directions=[],active=[...wet]
-   for(const [k,a] of active){
-     if(a.ice>0){a.ice=Math.max(0,a.ice-dt);continue}
-     if(h[k]<0){a.depth=0;continue}
-     if(a.depth<=.00001)continue
+ function breeze(x,z,r,u,v,kind,strength){
+   // A gust can wake floating timber without changing the lake geometry.
+   impulses++
+   if(gusts.length===10)gusts.shift()
+   gusts.push({x,z,r,u,v,kind,strength,life:1})
+ }
+ function advect(f){
+   const whirl=f.mode==='whirl',s=clamp(f.strength,0,1)
+   if(!s)return
+   breeze(f.x,f.z,f.radius,f.dx||0,f.dz||0,whirl?'spin':'push',s)
+   for(const [k,a] of wet){
+     if(!a.depth||a.ice)continue
+     const dx=px(k)-f.x,dz=pz(k)-f.z,r=Math.hypot(dx,dz)
+     if(r>=f.radius)continue
+     shove(k,a,whirl?-dz:f.dx,whirl?dx:f.dz,a.depth*.56*s*(1-r/f.radius),s*2.5)
+   }
+   commitImpulse()
+ }
+ function splash(x,z,r,strength){
+   if(!(r>0&&strength>0&&Number.isFinite(x+z+r+strength)))return
+   breeze(x,z,r,0,0,'splash',strength)
+   let changed=false
+   // The impact breaks local ice first. Weak impacts chip the perimeter.
+   disk(x,z,r,(k,q)=>{
+     const a=wet.get(k)
+     if(!a?.ice)return
+     const impulse=strength*Math.sqrt(q)
+     a.ice=impulse>.45?0:Math.max(0,a.ice-impulse*9)
+     if(!a.ice){
+       changed=true
+       if(!a.depth)wet.delete(k)
+     }
+   })
+   disk(x,z,r,(k,q,dx,dz)=>{
+     const a=wet.get(k)
+     if(!a?.depth||a.ice)return
+     const mass=a.depth*Math.min(.8,strength*q),rise=2.5*strength
+     if(dx||dz)shove(k,a,dx,dz,mass,rise)
+     else for(const off of offset)if(h[k+off]-h[k]<=rise)exchange(a,k,k+off,mass*.25,true)
+   })
+   commitImpulse()
+   if(changed)revision++
+ }
+ const heads=new Float64Array(4)
+ function integrate(dt){
+   for(const [k,a] of wet){
+     if(a.ice){
+       a.ice=Math.max(0,a.ice-dt)
+       if(!a.ice)revision++
+       continue
+     }
+     if(h[k]<0){a.delta=-a.depth;continue}
+     if(!a.depth)continue
      let sum=0
-     directions.length=0
+     for(let i=0;i<4;i++){
+       const j=k+offset[i],b=wet.get(j)
+       const head=valid(j)&&!b?.ice?h[k]+a.depth-Math.max(0,h[j])-(b?.depth||0):0
+       heads[i]=head>.0001?head:0
+       sum+=heads[i]
+     }
+     // Bound outflow by the available volume and the explicit stability
+     // limit. New cells are empty until commit, so order is immaterial.
+     if(!sum)continue
+     const fraction=Math.min(dt*1.65,a.depth*.76/sum)
+     for(let i=0;i<4;i++)if(heads[i])exchange(a,k,k+offset[i],heads[i]*fraction)
+   }
+   let moved=false
+   const gain=1-Math.exp(-dt*6)
+   for(const [k,a] of wet){
+     if(a.delta)moved=true
+     integrateCell(k,a,dt,gain)
+     // The thinnest films soak into soil. Keep an explicit budget
+     // for this sink, separate from exchange with the open lake.
+     if(a.depth>0&&a.depth<.0005&&!a.ice){
+       soaked+=4*a.depth;wet.delete(k)
+     }
+   }
+   if(moved)revision++
+ }
+ let soaked=0
+ function flow(dt){
+   if(!(dt>0&&Number.isFinite(dt)))return
+   while(dt>1e-8&&wet.size){
+     const part=Math.min(.1,dt)
+     integrate(part);dt-=part
+   }
+ }
+
+ function current(x,z,out={}){
+   const k=key(x,z),a=wet.get(k)
+   out.x=out.z=0
+   if(k<0||a?.ice)return out
+   if(h[k]>=0){
+     if(a?.depth>FILM){out.x=a.vx;out.z=a.vz}
+     return out
+   }
+   // The lake has no inland nodes. Surface waves contribute a short
+   // local drift instead of displacing the whole reservoir.
+   for(const b of gusts){
+     const dx=x-b.x,dz=z-b.z,r=Math.hypot(dx,dz)
+     if(r>=b.r)continue
+     const s=(1-r/b.r)*b.life*b.strength*(b.kind==='splash'?4:.68)
+     if(b.kind==='push'){out.x+=b.u*s;out.z+=b.v*s}
+     else if(r>.001){
+       out.x+=(b.kind==='spin'?-dz:dx)*s/r
+       out.z+=(b.kind==='spin'?dx:dz)*s/r
+     }
+   }
+   return out
+ }
+
+ // Charge travels only along cardinal wet edges. A diagonal pair of
+ // puddles or an ice plug cannot short-circuit the flood fill.
+ const conducting=k=>valid(k)&&!wet.get(k)?.ice&&(h[k]<0||wet.get(k)?.depth>FILM)
+ const liquid=(x,z)=>conducting(key(x,z))
+ function conduct(x,z,r,callback){
+   if(!(r>0&&Number.isFinite(r)))return 0
+   const start=key(x,z)
+   if(!conducting(start))return 0
+   const queue=[start],seen=new Set(queue),best=new Array(8),dist=new Float64Array(8)
+   const limit=Math.min(64,r)**2
+   for(let i=0;i<queue.length;i++){
+     const k=queue[i]
      for(const off of offset){
        const j=k+off
-       if(!valid(j)||wet.get(j)?.ice>0)continue
-       const head=h[k]+a.depth-Math.max(0,h[j])-(wet.get(j)?.depth||0)
-       if(head>.0001){directions.push(j,head);sum+=head}
-     }
-     // No flow beyond the wet front or uphill. Bound outflow by the
-     // donor's available water and the four-neighbour stability limit.
-     const fraction=Math.min(dt*1.65,a.depth*.76/(sum||1))
-     for(let i=0;i<directions.length;i+=2){
-       const j=directions[i],vol=directions[i+1]*fraction
-       if(h[j]>=0&&!cell(j))continue
-       delta.set(k,(delta.get(k)||0)-vol)
-       if(h[j]>=0)delta.set(j,(delta.get(j)||0)+vol)
+       if(seen.has(j)||!conducting(j))continue
+       const dx=px(j)-x,dz=pz(j)-z,d=dx*dx+dz*dz
+       if(d>limit)continue
+       seen.add(j);queue.push(j)
+       const sector=Math.round(Math.atan2(dz,dx)*4/Math.PI+8)%8
+       if(d>dist[sector]){dist[sector]=d;best[sector]=j}
      }
    }
-   for(const [k,d] of delta)wet.get(k).depth+=d
-   for(const [k,a] of wet){
-     if(a.depth>.003)fire.delete(k)
-     // A sub-millimetre film soaks into dry soil.
-     if(a.depth<.0005&&!a.ice)wet.delete(k)
+   let count=0
+   for(const k of best)if(k!==undefined){
+     callback?.(px(k),Math.max(0,h[k]+(wet.get(k)?.depth||0)),pz(k))
+     count++
    }
-   if(active.length)revision++
+   return count
+ }
+ function burn(f,emit,scorch){
+   let count=0
+   const born=[]
+   for(const [k,s] of fire){
+     const x=px(k),z=pz(k)
+     if(s<=.1||h[k]<0||wet.get(k)?.depth>.003){fire.delete(k);continue}
+     fire.set(k,s-.1)
+     const dx=x-(f?.x||0),dz=z-(f?.z||0)
+     const driven=(f?.mode==='push'||f?.mode==='whirl')&&Math.hypot(dx,dz)<f.radius&&f.strength>.22
+     const u=driven?(f.mode==='whirl'?-dz:f.dx||0):0,v=driven?(f.mode==='whirl'?dx:f.dz||0):0
+     const norm=Math.hypot(u,v)||1
+     if((k+tick)%5===0&&count++<5)emit?.(x+.62*u/norm,h[k]+.15,z+.62*v/norm,'fire',36,3)
+     if(s>3&&tick%5===0)scorch?.(x,h[k],z,2.3,.36)
+     if(s<3||fire.size+born.length>=HOT||tick%(driven?3:10))continue
+     // Wind favours the downwind neighbour, while a fire in still air
+     // creeps uphill. A finite burn time prevents a feedback chain.
+     let target=-1,score=driven?.25:.16
+     for(let i=0;i<4;i++){
+       const j=k+offset[i],rise=h[j]-h[k]
+       if(fire.has(j)||Math.abs(rise)>1.7||!combustible(j))continue
+       const alignment=[u,-u,v,-v][i]/norm
+       const chance=(driven?alignment:0)+rise*.25+.19*(.5+.5*Math.sin(j*1.7+tick))
+       if(chance>score){score=chance;target=j}
+     }
+     if(target>=0)born.push([target,s-.77])
+   }
+   for(const [k,s] of born)if(!fire.has(k))fire.set(k,s)
  }
  function step(dt,f,emit,scorch){
+   if(!(dt>0&&Number.isFinite(dt)))return
    clock+=dt
-   while(clock>=.1){
+   while(clock+1e-9>=.1){
      clock-=.1;tick++
-     if(f&&Math.abs(f.y-w.height(f.x,f.z))<f.radius+6){
+     for(let i=gusts.length-1;i>=0;i--)if((gusts[i].life-=.11)<=0)gusts.splice(i,1)
+     const field=f&&Math.abs(f.y-Math.max(0,w.height(f.x,f.z)))<f.radius+6?f:null
+     if(field){
        if(f.mode==='push'||f.mode==='whirl')advect(f)
        if(f.mode==='rain')rain(f.x,f.z,f.radius,.084*f.strength)
        if(f.mode==='ice')freeze(f.x,f.z,f.radius)
        if(f.mode==='fire')heat(f.x,f.z,Math.min(9,f.radius*.5),.19)
      }
      flow(.1)
-     let count=0
-     for(const [k,s] of [...fire]){
-       const x=k%n*2,z=Math.floor(k/n)*2
-       if(s<.11||h[k]<0){fire.delete(k);continue}
-       fire.set(k,s-.1)
-       if((k+tick)%5===0&&count++<5)emit?.(x,h[k]+.15,z,'fire',36,3)
-       if(s>3&&tick%5===0){
-         scorch?.(x,h[k],z,2.3,.36)
-         if((k+tick)%13===0&&fire.size<95){
-           const j=k+1
-           if(valid(j)&&h[j]>.2&&!wet.has(j)&&!fire.has(j)&&!w.clearAt?.(x+2,z))fire.set(j,3.9)
-         }
-       }
-     }
+     if(fire.size)burn(field,emit,scorch)
    }
  }
  function level(x,z){
@@ -175,46 +358,79 @@ export function watershed(w){
    if(!a&&!b&&!c&&!d)return 0
    const height=u+v<1?(a?.depth||0)*(1-u-v)+(b?.depth||0)*u+(c?.depth||0)*v:
     (d?.depth||0)*(u+v-1)+(b?.depth||0)*(1-v)+(c?.depth||0)*(1-u)
-   return height>.005?Math.max(0,w.height(x,z)+height):0
+   return height>FILM?Math.max(0,w.height(x,z)+height):0
  }
  const frozen=(x,z)=>!!wet.get(key(x,z))?.ice
  function restore(record){
-   wet.clear();fire.clear();clock=tick=0;revision++
+   wet.clear();fire.clear();touched.clear();gusts.length=0;clock=tick=soaked=0;revision++
    if(!Array.isArray(record))return
    for(const row of record.slice(0,LIMIT)){
      if(!Array.isArray(row))continue
      const [k,d,t]=row
-     if(Number.isInteger(k)&&valid(k)&&d>=0&&t>=0&&Number.isFinite(t+d))wet.set(k,{depth:d,ice:t})
+     if(Number.isInteger(k)&&valid(k)&&d>=0&&t>=0&&Number.isFinite(t+d)&&(d||t)){
+       const a=cell(k);a.depth=d;a.ice=t
+     }
    }
  }
- return {wet,fire,flow,step,rain,freeze,heat,take,pour,splash,level,frozen,restore,
-   save:()=>Array.from(wet,([k,a])=>[k,a.depth,a.ice]),get revision(){return revision}}
+ return {wet,fire,flow,step,rain,freeze,heat,thaw,take,pour,splash,level,current,frozen,liquid,conduct,restore,
+   save:()=>Array.from(wet,([k,a])=>[k,a.depth,a.ice]),
+   get revision(){return revision+impulses},get surfaceRevision(){return revision},get soaked(){return soaked}}
 }
 
-// Share the terrain diagonal. Adjacent tiles read the same wet vertices.
-// Dry banks taper just below the actual surface.
+// Share the terrain diagonal and one vertex per sample, including the
+// dry border. A fully disconnected set needs at most nine per wet node.
 export function runoff(T,scene,w,water){
- const hyd=w.water,film=new T.BufferAttribute(new Float32Array(LIMIT*4*4),1),frost=new T.BufferAttribute(new Float32Array(LIMIT*4*4),1)
- const g=new T.BufferGeometry(),points=new T.BufferAttribute(new Float32Array(LIMIT*4*4*3),3)
- const index=new Uint32Array(LIMIT*4*6)
- for(let i=0;i<index.length/6;i++){const k=i*4;index.set([k,k+2,k+1,k+1,k+2,k+3],i*6)}
- g.setAttribute('film',film);g.setAttribute('frost',frost);g.setAttribute('position',points);g.setIndex(new T.BufferAttribute(index,1))
- const m=new T.Mesh(g,water);m.frustumCulled=false;m.name='Runoff and ice';scene.add(m)
+ const hyd=w.water,g=new T.BufferGeometry(),points=new T.BufferAttribute(new Float32Array(LIMIT*9*3),3)
+ const film=new T.BufferAttribute(new Float32Array(LIMIT*9),1),frost=new T.BufferAttribute(new Float32Array(LIMIT*9),1)
+ const index=new T.BufferAttribute(new Uint16Array(LIMIT*4*6),1)
+ for(const a of [points,film,frost,index])a.setUsage(T.DynamicDrawUsage)
+ g.setAttribute('film',film);g.setAttribute('frost',frost);g.setAttribute('position',points);g.setIndex(index)
+ const m=new T.Mesh(g,water);m.frustumCulled=false;m.visible=false;m.name='Runoff and ice';scene.add(m)
  let rev=-1,land=-1
- const n=w.cols,offsets=[0,1,n,n+1]
+ const n=w.cols,offsets=[0,1,n,n+1],tiles=new Set(),ids=new Map(),surface=new Set()
+ function vertex(k){
+   const id=ids.get(k)
+   if(id!==undefined)return id
+   const i=ids.size
+   ids.set(k,i)
+   return i
+ }
+ function publish(a,count){
+   a.clearUpdateRanges();a.addUpdateRange(0,count*a.itemSize);a.needsUpdate=true
+ }
  return ()=>{
-   if(hyd.revision===rev&&w.version===land)return
-   rev=hyd.revision;land=w.version
-   const tiles=new Set()
-   for(const [k,a] of hyd.wet)if(a.depth>.005||a.ice)for(const d of offsets)tiles.add(k-d)
-   let i=0
-   for(const k of tiles)for(const d of offsets){
-     const j=k+d,a=hyd.wet.get(j),bed=w.heights[j]
+   const version=hyd.surfaceRevision??hyd.revision
+   if(version===rev&&w.version===land)return
+   rev=version;land=w.version
+   // Depth shifts much more often than the shoreline moves. Keep the
+   // topology and GPU index buffer intact when the wet footprint agrees.
+   let live=0,changed=false
+   for(const [k,a] of hyd.wet)if(a.depth>FILM||a.ice){
+     if(!surface.has(k)){changed=true;break}
+     live++
+   }
+   if(changed||live!==surface.size){
+     tiles.clear();ids.clear();surface.clear()
+     for(const [k,a] of hyd.wet)if(a.depth>FILM||a.ice){
+       surface.add(k)
+       for(const d of offsets)tiles.add(k-d)
+     }
+     let i=0
+     for(const k of tiles){
+       const a=vertex(k),b=vertex(k+1),c=vertex(k+n),d=vertex(k+n+1)
+       index.setXYZ(i,a,c,b);index.setXYZ(i+3,b,c,d);i+=6
+     }
+     m.visible=!!i
+     g.setDrawRange(0,i)
+     if(i)publish(index,i)
+   }
+   if(!m.visible)return
+   for(const [k,i] of ids){
+     const a=hyd.wet.get(k),bed=w.heights[k]
      const y=a?.ice?Math.max(0,bed+a.depth)+.075:a?bed+a.depth+.006:Math.max(-.04,bed-.043)
      film.setX(i,a?.ice?1:Math.min(1,a?.depth||0));frost.setX(i,a?.ice?1:0)
-     points.setXYZ(i++,2*(j%n),y,2*Math.floor(j/n))
+     points.setXYZ(i,2*(k%n),y,2*Math.floor(k/n))
    }
-   m.visible=!!i
-   if(i){film.clearUpdateRanges();film.addUpdateRange(0,i);film.needsUpdate=true;frost.clearUpdateRanges();frost.addUpdateRange(0,i);frost.needsUpdate=true;g.setDrawRange(0,i*1.5);points.clearUpdateRanges();points.addUpdateRange(0,i*3);points.needsUpdate=true}
+   publish(film,ids.size);publish(frost,ids.size);publish(points,ids.size)
  }
 }

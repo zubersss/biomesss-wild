@@ -1,0 +1,142 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as T from 'three/webgpu'
+import {watershed,runoff} from '../src/watershed.js'
+
+function tray(cols=25,rows=21){
+ const heights=new Float32Array(cols*rows).fill(10)
+ const id=(x,z)=>Math.round(x/2)+cols*Math.round(z/2)
+ const w={cols,rows,heights,size:2*(cols-1),depth:2*(rows-1),height:(x,z)=>heights[id(x,z)],version:0}
+ const h=w.water=watershed(w)
+ const water=()=>[...h.wet.values()].reduce((s,a)=>s+a.depth*4,0)
+ return {w,h,id,water}
+}
+const near=(a,b)=>assert(Math.abs(a-b)<1e-7,a+' != '+b)
+const gust={mode:'push',x:20,y:10,z:20,radius:12,strength:1,dx:1,dz:0}
+
+test('A forked strike respects an ice plug, a dry channel and corner contact',()=>{
+ const {h,w,id}=tray()
+ for(let x=10;x<=32;x+=2)h.rain(x,20,2,.4)
+ w.heights[id(30,22)]=-2
+ h.rain(22,22,2,.6)
+ h.freeze(20,20,2,8)
+ assert(!h.liquid(20,20))
+ let arc=[]
+ const capture=(x,y,z)=>arc.push([x,y,z])
+ assert.equal(h.conduct(20,20,20,capture),0)
+ assert.equal(h.conduct(10,20,25,capture),1)
+ assert.deepEqual(arc,[[18,10.4,20]])
+ h.thaw(20,20,2)
+ assert(h.liquid(20,20));arc=[]
+ const count=h.conduct(10,20,25,capture)
+ assert(count<=8&&count>0)
+ assert(arc.some(p=>p[0]>=30))
+ h.take(22,20,2,20)
+ arc=[];h.conduct(10,20,25,capture)
+ assert.deepEqual(arc,[[20,10.4,20]])
+})
+test('A lake arc uses the water surface and remains inside the strike radius',()=>{
+ const {h,w}=tray()
+ w.heights.fill(-5)
+ let points=0
+ assert.equal(h.conduct(20,20,10,(x,y,z)=>{
+   points++;assert.equal(y,0);assert(Math.hypot(x-20,z-20)<=10)
+ }),8)
+ assert.equal(points,8)
+ assert.equal(h.wet.size,0)
+})
+test('A thaw conserves the water under the crust, then heat boils off the excess',()=>{
+ const {h,water}=tray()
+ h.rain(20,20,2,1);h.freeze(20,20,2,25)
+ assert(h.thaw(20,20,2,.25))
+ near(water(),4);assert(h.frozen(20,20))
+ assert(!h.pour(20,20,2,10))
+ h.heat(20,20,2,.25)
+ near(water(),4);assert(h.frozen(20,20))
+ h.thaw(20,20,12,1)
+ assert(!h.frozen(20,20));assert.equal(h.fire.size,0)
+ near(water(),4)
+ h.heat(20,20,2,.2)
+ assert(water()<4)
+})
+test('Wind carries embers with its heading and stops at a soaked barrier',()=>{
+ const {h,w,id}=tray()
+ h.heat(20,20,2,1);h.step(.31,gust)
+ assert(h.fire.has(id(22,20)));assert(!h.fire.has(id(18,20)))
+ w.heights[id(24,20)]=-1
+ h.step(.3,gust);assert(!h.fire.has(id(24,20)))
+ h.rain(20,20,6,.23);assert.equal(h.fire.size,0)
+ h.restore([])
+ h.heat(20,20,2,1);h.step(.31,{...gust,dx:-1})
+ assert(h.fire.has(id(18,20)));assert(!h.fire.has(id(22,20)))
+})
+test('Water push creates drift and no transfer through ice or cliffs',()=>{
+ const {h,w,id,water}=tray()
+ h.rain(20,20,2,1);h.rain(22,20,2,1);h.freeze(22,20,2)
+ h.step(.1,gust)
+ near(h.wet.get(id(22,20)).depth,1)
+ const v=h.current(22,20,{x:8,z:-9});assert.deepEqual(v,{x:0,z:0})
+ h.thaw(22,20,2);h.step(.1,gust)
+ assert(h.current(22,20).x>0)
+ near(water()+h.soaked,8)
+ h.restore([]);h.rain(20,20,2,.8);w.heights[id(22,20)]=20
+ h.splash(20,20,8,1)
+ near(water(),3.2);assert(!h.liquid(22,20));assert(h.liquid(20,22))
+ assert(!h.liquid(20,28))
+})
+test('Reservoir drift decays after a gust, frozen surface remains still',()=>{
+ const {w,h}=tray();w.heights.fill(-1)
+ const rev=h.revision
+ h.step(.3,{...gust,y:1});assert(h.current(20,20).x>0)
+ assert(h.revision>rev);assert.equal(h.surfaceRevision,0)
+ h.freeze(20,20,2)
+ assert.equal(h.current(20,20).x,0)
+ h.thaw(20,20,2);h.step(1)
+ near(h.current(20,20).x,0)
+})
+test('Partitioned timesteps agree, evaporation and infiltration are explicit sinks',()=>{
+ const a=tray(),b=tray()
+ for(const {h} of [a,b])h.rain(19,17,4,.15)
+ const start=a.water()
+ a.h.step(1.2)
+ for(let i=0;i<72;i++)b.h.step(1/60)
+ assert.deepEqual(a.h.save(),b.h.save())
+ near(start,a.water()+a.h.soaked)
+ assert(a.h.soaked>0)
+})
+test('A saturated wet front retains mass and refuses an impossible destination',()=>{
+ const {h,w,water}=tray(110,110)
+ const state=[]
+ for(let z=1;z<81;z++)for(let x=1;x<81;x++)state.push([z*w.cols+x,.12,0])
+ h.restore(state)
+ const start=water()
+ assert.equal(h.wet.size,6400)
+ assert(!h.pour(200,200,4,40));h.flow(.1)
+ near(start,water());assert.equal(h.wet.size,6400)
+})
+test('Runoff shares vertices and skips mesh uploads while an ice sheet is stationary',()=>{
+ const {w,h}=tray()
+ const scene=new T.Scene(),m=new T.MeshBasicMaterial()
+ const update=runoff(T,scene,w,m),mesh=scene.children[0],g=mesh.geometry
+ update();assert.equal(mesh.visible,false)
+ h.rain(20,20,2,.5);h.freeze(20,20,2);update()
+ assert.equal(g.drawRange.count,24)
+ assert.equal(new Set(g.index.array.slice(0,24)).size,9)
+ const v=g.attributes.position.version,index=g.index.version
+ h.step(.5);update();assert.equal(g.attributes.position.version,v)
+ h.thaw(20,20,2);update();assert(g.attributes.position.version>v)
+ assert.equal(g.index.version,index)
+ h.restore([]);update();assert.equal(mesh.visible,false)
+ m.dispose();g.dispose()
+})
+
+test('A remote impact cannot accelerate or damp an existing channel current',()=>{
+ const {h}=tray()
+ h.rain(20,20,2,1)
+ h.step(.1,gust)
+ const v=h.current(22,20)
+ assert(v.x>.1)
+ h.rain(36,10,2,1)
+ h.splash(36,10,3,.9)
+ assert.deepEqual(h.current(22,20),v)
+})

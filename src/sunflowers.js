@@ -1,4 +1,4 @@
-import {attribute,texture,cameraPosition,mix,smoothstep,sin,vec2,vec3} from 'three/tsl';
+import {attribute,varying,texture,cameraPosition,mix,smoothstep,sin,vec2,vec3} from 'three/tsl';
 import {mesh,center,count} from './sunflower-model.js';
 
 // Decode the compact Blender mesh once. Linear colours join the same
@@ -47,17 +47,23 @@ export function sunflowers(T,scene,w,time,roots){
   // them. Use reflected light so the flowers darken at night.
   const ray=attribute('rayWeight','float');
   m.colorNode=vec3(1.08,1.1,1.02).add(ray.mul(vec3(.72,.68,.32)));
+  m.emissiveNode=varying(vec3(.38,.16,.046).mul(ray).mul(roots.moon).mul(effect.w).mul(effect.z));
   // Released rays retract into the disk. Seeds, stem and leaves stay
   // attached under wind and come away with a strong gravity pull.
   const p=mix(attribute('position','vec3'),vec3(...center),ray.mul(effect.w.oneMinus()));
   const xz=vec2(p.x.mul(angle.x).add(p.z.mul(angle.y)),p.z.mul(angle.x).sub(p.x.mul(angle.y)));
   const wave=sin(root.x.mul(.26).add(root.z.mul(.146)).sub(time.mul(1.48))
     .add(sin(root.z.mul(.35).add(root.x.mul(.12)).sub(time.mul(.64)))));
-  const lean=effect.xy.mul(255).sub(128).div(126);
+  const offset=root.xz.sub(roots.wave.xy),range=offset.length();
+  const age=time.sub(roots.wave.z).max(0);
+  const pulse=smoothstep(0,2.85,range.sub(age.mul(8.6)).abs()).oneMinus()
+    .mul(smoothstep(0,2.5,age).oneMinus()).mul(roots.wave.w);
+  const lean=effect.xy.mul(255).sub(128).div(126).add(offset.div(range.max(1)).mul(pulse).mul(.38));
   const gust=wave.mul(.15).add(.2);
   const lateral=xz.add(lean.add(vec2(gust,gust.mul(.47))).mul(p.y.mul(p.y)).mul(.38));
-  const height=p.y.mul(lean.dot(lean).mul(.67).oneMinus());
-  const fade=smoothstep(38,65,root.xyz.sub(cameraPosition).length()).oneMinus();
+  const height=p.y.mul(lean.dot(lean).mul(.67).oneMinus().max(.2));
+  const fade=smoothstep(38,65,root.xyz.sub(cameraPosition).length()).oneMinus()
+    .mul(smoothstep(.57,1.62,root.xz.sub(cameraPosition.xz).length()));
   m.positionNode=root.xyz.add(vec3(lateral.x,height,lateral.y).mul(root.w.mul(fade).mul(effect.z)));
   const model=new T.Mesh(g,m);
   model.name='Sunflowers · east and west banks';

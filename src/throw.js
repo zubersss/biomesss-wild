@@ -63,3 +63,51 @@ function intersects(world,strata,x,y,z,r){
  const ceiling=strata.ceiling(x,z)
  return y-r<=Math.max(world.water?.level(x,z)??0,strata.floor(x,z,y))||(y<=ceiling&&y+r>=ceiling)
 }
+
+// Rigid fragments share one contact model regardless of their source.
+// A thin cave roof supports stones from above, and blocks rising debris
+// from below. Never infer a roof crossing only from the final position.
+export function rigidBed(world,p){
+ const floor=world.strata?.floor(p.x,p.z,p.y)??world.height(p.x,p.z)
+ if(!world.water?.frozen?.(p.x,p.z))return floor
+ const ice=world.water.level(p.x,p.z)
+ return p.y>=ice-.15?Math.max(floor,ice):floor
+}
+
+export function moveBody(world,p,dt,reach){
+ const previous=p.y
+ p.onIce=false
+ p.buoyant=0
+ // A wall sweep already consumed part of this interval before rebounding.
+ p.remaining=1
+ if(p.flight>0){
+  p.flight=Math.max(0,p.flight-dt)
+  world.projectile?.(p,dt)
+ }
+ const t=dt*p.remaining
+ p.x+=p.vx*t;p.z+=p.vz*t;p.y+=p.vy*t
+ if(p.held)return
+ // Reflect at finite map edges rather than continuing along clamped terrain.
+ if(p.x<0||p.x>world.size){p.x=clamp(p.x,0,world.size);p.vx*=-.25}
+ if(p.z<0||p.z>world.depth){p.z=clamp(p.z,0,world.depth);p.vz*=-.25}
+ const ceiling=world.strata?.ceiling(p.x,p.z)??Infinity
+ if(previous<=ceiling&&p.y+reach>ceiling){
+  p.y=ceiling-reach;p.vy=Math.min(0,-p.vy*.21);p.flight=0
+ }else if(previous>ceiling&&p.y<=ceiling){
+  // Crossing a thin vault from above must resolve on the upper surface.
+  p.y=world.strata.floor(p.x,p.z,previous)+reach
+ }
+ if(p.y-reach<(world.water?.level(p.x,p.z)??0))
+  world.structures?.submerge(p,previous,dt,reach)
+}
+
+// Roots wind around loose pieces, snubbing spin and momentum. The roots
+// exert a downward force so a caught airborne object returns to the soil.
+export function snare(p,dt,strength){
+ const grip=dt*strength/Math.max(.75,Math.cbrt(p.mass)*.55)
+ const drag=Math.exp(-18*grip)
+ p.vx*=drag;p.vz*=drag;p.spin*=drag*drag
+ if(p.vy>0)p.vy*=drag
+ p.vy-=grip*12
+ if(strength>.18)p.flight=0
+}

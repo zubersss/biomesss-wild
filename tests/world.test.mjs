@@ -16,8 +16,10 @@ test('All four worlds have continuous grids, dry spawn, village clearings and a 
     assert.ok(w.clearAt(514,466)&&w.clearAt(476,455));
     assert.equal(w.clearAt(512,504),false);
     seen.add(w.height(504,110));
-    const corners=w.height(104,112)+w.height(106,112)+w.height(104,114)+w.height(106,114);
-    assert.ok(Math.abs(corners*.25-w.height(105,113))<1e-5);
+    const edge=w.height(106,112)+w.height(104,114)
+    assert.ok(Math.abs(edge*.5-w.height(105,113))<1e-5)
+    assert.ok(Math.abs(edge*.25+w.height(104,112)*.5-w.height(104.5,112.5))<1e-5)
+    assert.ok(Math.abs(edge*.25+w.height(106,114)*.5-w.height(105.5,113.5))<1e-5)
     assert.equal(w.height(5000,5000),w.heights.at(-1));
   }
   assert.equal(seen.size,4);

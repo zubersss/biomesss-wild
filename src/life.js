@@ -1,178 +1,471 @@
-// The herd and flock share a transient habitat, so flight across 15 km²
-// does not need a map-sized list of actors. Villagers keep their own homes.
+// A fixed set of rigs serves the current valley. The flock and herd can
+// change habitat, while residents always retain their individual homes.
 const clamp=(x,lo,hi)=>Math.min(hi,Math.max(lo,x))
 const range=(a,x,z)=>Math.hypot(a.x-x,a.z-z)
+const tau=2*Math.PI
+const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a))
+const ivory=0xffe9ba,coal=0x211b29,boot=0x452537,gold=0xffb13b,teal=0x146764
+const signs=[-1,1]
+
+// Bind poses are built once in metres, facing +Z. Every animal and person
+// shares one skin draw. Luminous beads use a separate unlit instance batch.
+function inhabitants(T,scene,biome){
+ const bones=[],pos=[],index=[],colors=[],joints=[],weights=[],paint=new T.Color()
+ const lights=new T.InstancedMesh(new T.IcosahedronGeometry(1,0),new T.MeshBasicMaterial(),64)
+ lights.name='Valley inhabitants';lights.frustumCulled=false;lights.count=0
+ lights.instanceMatrix.setUsage(T.DynamicDrawUsage)
+ scene.add(lights)
+ function joint(parent,name,x,y,z){
+  const b=new T.Bone()
+  b.name=name;b.slot=bones.length;b.anchor=new T.Vector3(x,y,z)
+  b.position.copy(b.anchor)
+  if(parent){b.position.sub(parent.anchor);parent.add(b)}
+  bones.push(b)
+  return b
+ }
+ function vertex(b,x,y,z,c,blend=0){
+  const i=pos.length/3
+  paint.setHex(c)
+  pos.push(x,y,z);colors.push(paint.r,paint.g,paint.b)
+  joints.push(b.slot,b.parent?.slot||0,0,0);weights.push(1-blend,blend,0,0)
+  return i
+ }
+ // Tapered elliptical cross sections, with optional blending at the joint.
+ function lathe(b,c,n,rows){
+  const base=pos.length/3
+  for(let j=0;j<rows.length;j++){
+   const [x,y,z,rx,rz,tint=c,blend=0]=rows[j]
+   for(let i=0;i<n;i++){
+    const a=i*tau/n,k=vertex(b,x+Math.sin(a)*rx,y,z+Math.cos(a)*rz,tint,blend)
+    const l=i===n-1?k-n+1:k+1
+    if(j)index.push(k-n,l-n,l,l,k,k-n)
+   }
+  }
+  const top=base+n*(rows.length-1)
+  for(let i=1;i<n-1;i++)index.push(base,base+i+1,base+i,top,top+i,top+i+1)
+ }
+ function gem(b,c,x,y,z,r,h,d,n=5){
+  lathe(b,c,n,[[x,y-h,z,r*.32,d*.32],[x,y,z,r,d],[x,y+h,z,r*.44,d*.44]])
+ }
+ // A four-sided ridge between arbitrary endpoints, also used for feathers.
+ function plume(b,c,x,y,z,ex,ey,ez,r,depth=r){
+  const dir=new T.Vector3(ex-x,ey-y,ez-z).normalize()
+  const up=new T.Vector3(0,1,0)
+  if(Math.abs(dir.y)>.98)up.set(0,0,1)
+  const u=up.cross(dir).normalize(),v=dir.clone().cross(u).multiplyScalar(depth)
+  u.multiplyScalar(r)
+  const mid=new T.Vector3(x*.61+ex*.39,y*.61+ey*.39,z*.61+ez*.39)
+  const k=vertex(b,x,y,z,c)
+  vertex(b,ex,ey,ez,c)
+  for(const s of [u,v,u.clone().negate(),v.clone().negate()])vertex(b,mid.x+s.x,mid.y+s.y,mid.z+s.z,c)
+  for(let i=0;i<4;i++){
+   const a=k+2+i,d=k+2+(i+1)%4
+   index.push(k,d,a,k+1,a,d)
+  }
+ }
+ function leg(root,x,y,z,side,end,fur){
+  const human=end===0,l=human?.419:.421
+  const hip=joint(root,human?'thigh':'haunch',x,y,z)
+  const knee=joint(hip,human?'knee':'hock',x,y-l,z)
+  const foot=joint(knee,human?'boot':'hoof',x,y-l*2,z)
+  lathe(hip,fur,6,[[x,y-l-.05,z,.056,.066],[x,y-l*.68,z,.094,.106],[x,y-.03,z,.133,.173]])
+  lathe(knee,boot,6,[[x,y-l*2-.01,z,.046,.047],[x,y-l*1.48,z,.06,.072],
+    [x,y-l*1.2,z,.069,.084,human?gold:fur],[x,y-l+.035,z,.063,.083,fur,.4]])
+  lathe(foot,coal,6,[[x,y-2*l-.064,z+.036,.074,human?.157:.093],[x,y-2*l-.02,z+.025,.081,human?.158:.10],[x,y-2*l+.046,z,.056,.064,boot]])
+  return {hip,knee,foot,x,y,z,l,side,end}
+ }
+ function resident(id){
+  const coat=[0xe55c22,0x216985,0xb62e59,0x268778,0xcd7230][id]
+  const skin=[0x8e4531,0xca8054,0x713723,0xe6a172,0x9f533c][id]
+  const root=joint(null,'resident',0,0,0),chest=joint(root,'spine',0,.89,0)
+  const head=joint(chest,'face',0,1.407,.01),legs=[],arms=[],beads=[]
+  lathe(chest,coat,10,[[0,.6,0,.264,.21,gold,.82],[0,.649,0,.28,.216,coat,.78],
+   [0,.9,0,.194,.166,coat,.41],[0,.935,0,.193,.161,boot],[0,1.03,0,.179,.141,boot],
+   [0,1.243,0,.232,.164,coat],[0,1.338,0,.249,.157,coat],[0,1.403,0,.134,.11,ivory]])
+  gem(chest,gold,0,.969,.163,.054,.05,.029)
+  gem(chest,ivory,0,1.372,0,.234,.074,.196,10)
+  gem(head,skin,0,1.558,.034,.177,.195,.167,10)
+  gem(head,coal,0,1.649,-.018,.197,.145,.177,9)
+  lathe(head,coat,12,[[0,1.693,0,.316,.31,gold],[0,1.728,0,.399,.38,ivory],
+   [0,1.754,0,.237,.234,boot],[0,1.836,0,.193,.196,coat],[0,1.931,0,.049,.054,ivory]])
+  plume(head,coat,-.153,1.76,0,-.313,2.02,-.09,.039,.013)
+  gem(chest,boot,0,1.096,-.213,.218,.246,.12,8)
+  gem(chest,ivory,0,1.277,-.257,.242,.076,.076,8)
+  for(const s of signs){
+   const x=s*.27
+   gem(head,coal,s*.068,1.568,.186,.021,.035,.015)
+   gem(head,skin,s*.17,1.563,.027,.042,.056,.037)
+   plume(chest,gold,0,1.166,.167,.159*s,1.321,.126,.017,.016)
+   const shoulder=joint(chest,'shoulder',x,1.32,0)
+   const elbow=joint(shoulder,'elbow',x,1.035,0)
+   gem(shoulder,coat,x,1.19,0,.114,.2,.123,6)
+   lathe(elbow,coat,6,[[x,.811,0,.087,.09,gold],[x,.854,0,.084,.085,ivory],[x,1.061,0,.08,.083,coat,.35]])
+   gem(elbow,skin,x,.769,0,.059,.078,.067)
+   arms.push({s,shoulder,elbow})
+   legs.push(leg(root,s*.116,.843,0,s,0,teal))
+   if(s===1){
+    const lamp=joint(elbow,'pendant',x,.733,0)
+    plume(lamp,boot,x,.741,0,x,.599,0,.019)
+    for(const y of [.592,.446])gem(lamp,gold,x,y,0,.101,.038,.097)
+    beads.push({b:lamp,r:.088,c:0xffc350,y:-.217})
+   }
+  }
+  return {root,chest,head,legs,arms,beads}
+ }
+ function hart(id){
+  const fur=biome==='snow'?0xba9c98:id%2?0xc66d35:0x9a4028
+  const root=joint(null,'hart',0,0,0),back=joint(root,'back',0,.914,0),legs=[],ears=[],beads=[]
+  const neck=joint(back,'neck',0,1.082,.405),head=joint(neck,'muzzle',0,1.827,.405)
+  const tail=joint(back,'tail',0,1.112,-.675)
+  lathe(back,fur,12,[[0,.712,.07,.155,.5,ivory],[0,.913,0,.33,.825],[0,1.153,0,.339,.803],[0,1.319,-.034,.154,.648]])
+  plume(tail,ivory,0,1.155,-.594,0,.975,-1.022,.113,.117)
+  lathe(neck,fur,8,[[0,.905,.392,.249,.264,ivory,.73],[0,1.194,.405,.227,.206,fur,.35],
+   [0,1.608,.405,.129,.137],[0,1.831,.405,.127,.147]])
+  lathe(head,fur,8,[[0,1.692,.52,.103,.196,ivory],[0,1.823,.476,.189,.259],[0,1.965,.401,.136,.174]])
+  gem(head,coal,0,1.77,.739,.091,.064,.083)
+  for(const s of signs){
+   const ear=joint(head,'ear',s*.11,1.925,.337)
+   ears.push({ear,s})
+   plume(ear,fur,s*.087,1.9,.333,s*.34,2.077,.277,.087,.046)
+   plume(ear,ivory,s*.109,1.931,.367,s*.314,2.039,.309,.045,.027)
+   gem(head,coal,s*.139,1.854,.586,.042,.043,.036)
+   gem(head,ivory,s*.153,1.871,.604,.011,.013,.011,4)
+   if(id%5===0||id%5===2){
+    plume(head,gold,s*.081,1.889,.395,s*.307,2.382,.158,.055)
+    plume(head,ivory,s*.193,2.153,.279,s*.462,2.34,.279,.036)
+    plume(head,ivory,s*.252,2.24,.207,s*.142,2.526,.275,.034)
+    beads.push({b:head,x:s*.142,y:.699,z:-.13,r:.037,c:0x78ffdc})
+   }
+   for(let j=0;j<4;j++)gem(back,ivory,s*(.26+.05*Math.sin(.7*j)),1.109+.068*(j%2),-.448+j*.19,.025,.035,.049,4)
+   for(const end of signs)legs.push(leg(root,.173*s,.886,.467*end,s,end,fur))
+  }
+  return {root,back,neck,head,tail,legs,ears,beads}
+ }
+ function swift(){
+  const root=joint(null,'swift',0,0,0),head=joint(root,'beak',0,.032,.267)
+  const tail=joint(root,'tail',0,0,-.235),wings=[]
+  gem(root,ivory,0,0,0,.132,.133,.411,7)
+  gem(head,teal,0,.055,.32,.136,.143,.146)
+  plume(head,gold,0,.017,.357,0,.008,.577,.063,.051)
+  for(const s of signs){
+   const shoulder=joint(root,'wing',s*.073,0,.063),wrist=joint(shoulder,'wrist',s*.56,0,.012)
+   plume(shoulder,teal,s*.021,0,.076,s*.65,0,.068,.236,.06)
+   plume(shoulder,ivory,s*.028,0,-.072,s*.674,0,-.081,.181,.055)
+   for(let i=0;i<5;i++)plume(wrist,i>2?teal:coal,s*.414,0,.115-i*.05,s*(1.194-.088*i),0,-.107-i*.081,.101,.029)
+   plume(tail,coal,0,0,-.182,s*.193,0,-.763,.098,.037)
+   gem(head,coal,s*.103,.08,.389,.032,.031,.031,4)
+   wings.push({s,shoulder,wrist})
+  }
+  return {root,head,tail,wings,beads:[{b:head,y:.042,z:.168,r:.025,c:0xffba44}]}
+ }
+ const rigs={resident:Array.from({length:5},(_,i)=>resident(i)),hart:Array.from({length:10},(_,i)=>hart(i)),swift:Array.from({length:10},swift)}
+ const g=new T.BufferGeometry()
+ g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.setAttribute('color',new T.Float32BufferAttribute(colors,3))
+ g.setAttribute('skinIndex',new T.Uint16BufferAttribute(joints,4));g.setAttribute('skinWeight',new T.Float32BufferAttribute(weights,4))
+ g.setIndex(index);g.computeVertexNormals()
+ const skin=new T.SkinnedMesh(g,new T.MeshLambertMaterial({vertexColors:true,side:T.DoubleSide}))
+ skin.name='Herd, flock and villagers';skin.frustumCulled=false;skin.castShadow=true;skin.receiveShadow=true
+ for(const b of bones)if(!b.parent)skin.add(b)
+ skin.bind(new T.Skeleton(bones));lights.add(skin)
+ const lamp=new T.Matrix4()
+ let visible=false
+ function begin(){
+  visible=false;lights.count=0
+  for(const b of skin.children)b.position.y=-5000
+ }
+ function illuminate(rig){
+  visible=true
+  for(const {b,x=0,y=0,z=0,r,c} of rig.beads){
+   b.updateWorldMatrix(true,false)
+   lamp.makeScale(r,r,r).setPosition(x,y,z).premultiply(b.matrixWorld)
+   lights.setMatrixAt(lights.count,lamp)
+   lights.setColorAt(lights.count++,paint.setHex(c))
+  }
+ }
+ function end(){
+  lights.visible=visible
+  if(lights.count)lights.instanceMatrix.needsUpdate=lights.instanceColor.needsUpdate=true
+ }
+ return {rigs,begin,illuminate,end}
+}
+
+// Symmetric two-link IK. During stance, move the end effector backwards at
+// travel speed. Swing the foot forward on a lifted arc for the other half.
+function stride(a,w,rig,scale,bob,speed){
+ const step=Math.cos(a.phase),sin=Math.sin(a.turn),cos=Math.cos(a.turn)
+ const amp=Math.min(1,speed*2),run=clamp((speed-1.6)*.41,0,1)
+ const length=.24+.16*run
+ for(const leg of rig.legs){
+  const {hip,knee,foot,x,y,z,l,side,end}=leg
+  const cycle=a.phase+(side*(end||1)>0?0:Math.PI)+(end===-1?.19:0)
+  const lift=Math.max(0,-Math.cos(cycle))*amp
+  const reach=-Math.asin(Math.sin(cycle))*(2/Math.PI)*amp*length
+  const px=a.x+scale*(cos*x+sin*(z+reach)),pz=a.z+scale*(cos*(z+reach)-sin*x)
+  const floor=Math.max(w.height(px,pz),w.water.level(px,pz))
+  const slope=clamp((floor-a.y)/scale,-.12,.25)
+  const vertical=y-.065+bob-slope-(.13+.086*run)*lift-.17*a.air
+  const bend=Math.acos(clamp(Math.hypot(vertical,reach)/(2*l),.2,1))*(end===1?-1:1)
+  hip.rotation.x=Math.atan2(-reach,vertical)-bend
+  knee.rotation.x=2*bend
+  foot.rotation.x=-(hip.rotation.x+knee.rotation.x)+lift*.27
+ }
+ return step*amp
+}
+
+function pose(a,w,t,dt,night){
+ const r=a.rig,speed=Math.hypot(a.vx,a.vz),moving=Math.min(1,speed)
+ const scale=a.kind==='hart'?(a.id%5===4?.71:1.08):1
+ const breathe=Math.sin(2*t+a.id),sway=Math.sin(t*1.43+a.id)
+ const bird=a.kind==='swift',folk=a.kind==='resident'
+ const bob=bird?0:.011*breathe+(.042+.034*Number(!!a.panic))*moving*Math.sin(a.phase)**2
+ r.root.position.set(a.x,a.y+bob*scale,a.z)
+ r.root.scale.setScalar(scale)
+ r.root.rotation.set(0,a.turn,0,'YXZ')
+ // Looking at the player, a light or a sound does not interrupt footwork.
+ const focus=a.curious>0&&!a.panic
+ const watch=focus?clamp(wrap(Math.atan2(a.lookX-a.x,a.lookZ-a.z)-a.turn),-.78,.78):sway*.18
+ a.gaze+=(watch-a.gaze)*(1-Math.exp(-dt*4))
+ if(bird){
+  const glide=a.panic?0:clamp(1+3*Math.sin(.91*t+a.id*.51),0,1)
+  const beat=a.phase
+  r.root.rotation.z=clamp(-a.bank*.64,-.79,.79)
+  r.root.rotation.x=-clamp(a.vy*.058,-.42,.48)
+  r.head.rotation.y=a.gaze
+  r.tail.rotation.x=.11*sway+.16*glide
+  r.tail.rotation.y=a.bank*.38
+  for(const {s,shoulder,wrist} of r.wings){
+   shoulder.rotation.z=s*(.14+.87*Math.sin(beat)*(1-glide))
+   wrist.rotation.z=s*(-.26+.54*Math.sin(beat-.86)*(1-glide))
+   wrist.rotation.y=s*(.17+.23*glide+.08*Math.cos(beat))
+  }
+  return
+ }
+ const step=stride(a,w,r,scale,bob,speed)
+ if(folk){
+  r.chest.rotation.set(.036*breathe+.18*moving+.21*a.air,.14*step,.062*step)
+  r.head.rotation.set(focus?-.24:.081*breathe,a.gaze-.1*step,.08*sway)
+  for(const {s,shoulder,elbow} of r.arms){
+   const wave=s<0&&focus?.86+.2*Math.sin(t*5):0
+   shoulder.rotation.set(-step*s*.57-.13-.67*wave,0,s*(.17+.91*wave+.64*a.air))
+   elbow.rotation.x=-.41-.28*moving-.76*wave
+   if(s>0)r.beads[0].b.rotation.x=-shoulder.rotation.x-elbow.rotation.x-r.chest.rotation.x+.27*step+.04*breathe
+  }
+ }else{
+  const grazing=!focus&&!a.panic&&!a.swimming&&a.air<.02?(1-moving)*(night?.94:clamp(.54+.76*Math.sin(.91*t+a.id*2.3),0,1)):0
+  a.graze+=(grazing-a.graze)*(1-Math.exp(-dt*3.2))
+  r.back.rotation.set(.045*step,.034*step,.035*breathe)
+  r.neck.rotation.set(.39+1.99*a.graze+.04*breathe-.19*Number(!!a.panic),a.gaze*.76,.07*sway)
+  r.head.rotation.set(-r.neck.rotation.x+.25+.64*a.graze+.06*sway,a.gaze*.58,0)
+  r.tail.rotation.set(.46*breathe-.83*Number(!!a.panic),.38*sway,.12*step)
+  for(const {s,ear} of r.ears){
+   ear.rotation.y=s*(.36*Math.sin(t*3+a.id+s)+.41*Number(!!a.panic))
+   ear.rotation.z=s*(.17*breathe+.24*Math.cos(t*8+s)*Math.max(0,sway)**8)
+  }
+ }
+}
+
 export function createLife(T,scene,w){
- const actors=[],box=new T.IcosahedronGeometry(1,0),m=new T.MeshLambertMaterial({flatShading:true})
- const mesh=new T.InstancedMesh(box,m,640),frame=new T.Object3D(),part=new T.Object3D()
- const matrix=new T.Matrix4(),tint=new T.Color()
- mesh.name='Valley inhabitants';mesh.castShadow=true;mesh.receiveShadow=true;mesh.frustumCulled=false;mesh.count=0;scene.add(mesh)
- let cursor=0,hx=-500,hz=-500,seed=1
+ const actors=[],habitats=new Map(),batch=inhabitants(T,scene,w.biome)
+ let hx=-500,hz=-500,seed=1,sector
  const random=()=>((seed=Math.imul(seed,1664525)+1013904223)>>>0)/4294967296
+ const inside=(x,z)=>x>=2&&z>=2&&x<=w.size-2&&z<=w.depth-2
+ const surface=(x,z)=>Math.max(w.height(x,z),w.water.level(x,z))
+ function skyline(x,z){
+  let top=surface(x,z)
+  for(const b of w.structures?.buildings||[]){
+   if(b.top&&(x-b.x)**2+(z-b.z)**2<(b.r+4)**2)top=Math.max(top,b.y+b.top+1.5)
+  }
+  return top
+ }
+ const burning=(x,z)=>w.water.fire?.has(Math.round(x/2)+w.cols*Math.round(z/2))
  function land(x,z){
+  if(!inside(x,z)||w.clearAt(x,z)||burning(x,z))return false
+  if(w.water.frozen?.(x,z))return true
   const y=w.height(x,z)
-  return y>.38&&y>w.water.level(x,z)-.2&&!w.clearAt(x,z)&&
-   Math.abs(y-w.height(x+1,z))<.57&&Math.abs(y-w.height(x,z+1))<.57
+  if(y<.15||w.water.level(x,z)>y+.23)return false
+  return Math.abs(y-w.height(x+1,z))<.59&&Math.abs(y-w.height(x,z+1))<.59&&
+    Math.abs(y-w.height(x-1,z))<.59&&Math.abs(y-w.height(x,z-1))<.59
  }
  function add(kind,x,z,id){
-  const a={kind,x,z,id,homeX:x,homeZ:z,y:w.height(x,z),vx:0,vz:0,vy:0,turn:id*2,phase:id,time:0,panic:0,tx:x,tz:z}
+  const a={kind,x,z,id,homeX:x,homeZ:z,y:surface(x,z),vx:0,vz:0,vy:0,turn:id*2,phase:id,
+   time:0,panic:0,tx:x,tz:z,rig:batch.rigs[kind][id],gaze:0,graze:0,air:0,bank:0,curious:0}
   actors.push(a);return a
  }
  function reset(){
-  actors.length=0;hx=hz=-500
+  actors.length=0;hx=hz=-500;habitats.clear();sector=undefined;batch.begin();batch.end()
   for(const [i,[x,z]] of [[498,479],[507,470],[484,474],[482,456],[512,476]].entries())add('resident',x,z,i)
  }
  reset()
- function populate(p){
-  actors.length=5;hx=p.x;hz=p.z
-  seed=1+Math.floor(hx/50)*107+Math.floor(hz/50)*1471
-  const near=range(p,512,512)<45
+ // Cache individual animals for the last eight habitats in this session.
+ // A round trip preserves positions, headings and neighbours. Paused animals
+ // forget expired stimuli and recheck water and terrain on re-entry.
+ function populate(p,t){
+  if(sector!==undefined){
+   habitats.set(sector,{animals:actors.slice(5),left:t})
+   if(habitats.size>8)habitats.delete(habitats.keys().next().value)
+  }
+  actors.length=5
+  const i=Math.round(p.x/128),j=Math.round(p.z/128)
+  sector=i+1024*j;seed=1+i*107+j*1471
+  hx=clamp(i*128,12,w.size-12);hz=clamp(j*128,12,w.depth-12)
+  const visited=habitats.get(sector)
+  if(visited){
+   habitats.delete(sector)
+   for(const a of visited.animals){
+    actors.push(a)
+    a.time=0
+    if(t-visited.left>1){a.vx=a.vz=a.vy=a.panic=a.curious=0}
+   }
+   return
+  }
+  const near=range(p,512,512)<67
   for(let j=0;j<2;j++){
    let x=near&&j===0?526:hx+random()*110-55,z=near&&j===0?494:hz+random()*110-55
-   for(let k=0;k<30&&!land(x,z);k++){x=hx+random()*138-69;z=hz+random()*138-69}
-   for(let i=0;i<5;i++){
-    const u=clamp(x+7*random()-3,2,w.size-2),v=clamp(z+9*random()-4,2,w.depth-2)
-    if(land(u,v))add('hart',u,v,i)
+   for(let k=0;k<60&&!land(x,z);k++){x=hx+random()*138-69;z=hz+random()*138-69}
+   if(!land(x,z))continue
+   for(let i=0;i<5;i++)for(let trial=0;trial<18;trial++){
+    const u=x+random()*9-4,v=z+random()*9-5
+    if(land(u,v)&&actors.every(a=>range(a,u,v)>1.52)){
+     add('hart',u,v,j*5+i);break
+    }
    }
   }
   for(let i=0;i<10;i++){
    const x=clamp(hx-29+i*3,2,w.size-2),z=clamp(hz-44+Math.sin(i*2.1)*8,2,w.depth-2)
-   add('swift',x,z,i).y=Math.max(w.height(x,z),p.y)+10+random()*7
+   const a=add('swift',x,z,i)
+   a.y+=10+random()*7
   }
  }
  function alarm(a,x,z,power){
-  const d=Math.max(.2,range(a,x,z))
-  a.panic=1.4+power*1.6;a.time=0
-  a.tx=a.x+23*(a.x-x)/d;a.tz=a.z+23*(a.z-z)/d
-  a.vx+=power*5*(a.x-x)/d;a.vz+=power*5*(a.z-z)/d;a.vy+=power*3
+  const d=range(a,x,z),angle=d>.02?Math.atan2(a.x-x,a.z-z):a.turn+2.4
+  const dx=Math.sin(angle),dz=Math.cos(angle)
+  a.panic=1.4+power*1.6;a.time=0;a.curious=0
+  a.tx=clamp(a.x+23*dx,2,w.size-2);a.tz=clamp(a.z+23*dz,2,w.depth-2)
+  a.vx+=power*5*dx;a.vz+=power*5*dz;a.vy+=power*3
  }
- w.disturb=(x,z,r,u)=>{for(const a of actors)if(range(a,x,z)<r)alarm(a,x,z,u)}
- function move(a,dt,t,p,f,night){
-  const bird=a.kind==='swift',folk=a.kind==='resident',asleep=night&&!bird&&a.panic<=0
-  a.time-=dt;a.panic=Math.max(0,a.panic-dt)
-  if(!a.panic){
-   if(range(a,p.x,p.z)<(folk?1.9:7)&&Math.abs(a.y-p.y)<6)alarm(a,p.x,p.z,.43)
-   else if(w.water.fire.size&&w.water.fire.has(Math.round(a.x/2)+Math.round(a.z/2)*w.cols))alarm(a,a.x-2,a.z-1,.85)
-   else if(bird){
-    const v=t*.19+a.id*.051
-    a.tx=hx+Math.sin(v)*48+Math.sin(a.id)*7;a.tz=hz-12-Math.cos(v)*39+a.id
-   }else if(asleep){a.tx=a.homeX;a.tz=a.homeZ}
-   else if(a.time<=0){
+ // Only the animals that initially saw the threat warn their neighbours.
+ // Otherwise a pair can repeatedly re-alarm one another forever.
+ w.disturb=(x,z,r,u=1)=>{
+  for(const a of actors)if(range(a,x,z)<r){
+   alarm(a,x,z,u)
+   if(a.kind!=='resident')for(const b of actors)
+    if(a.kind===b.kind&&!b.panic&&range(b,a.x,a.z)<11)alarm(b,x,z,.24)
+  }
+ }
+ w.attract=(x,z,radius,seconds=8)=>{
+  if(!Number.isFinite(x+z+radius+seconds)||radius<=0)return
+  for(const a of actors){
+   if(range(a,x,z)>radius||a.panic)continue
+   a.curious=seconds;a.lookX=x;a.lookZ=z;a.time=0
+   // Leave a halo for the spell and distribute the audience around it.
+   const angle=Math.atan2(a.x-x,a.z-z)+.21*Math.sin(a.id)
+   const r=Math.min(radius*.51,3.8+(a.id%4)*.73)
+   const u=x+r*Math.sin(angle),v=z+r*Math.cos(angle)
+   const safe=land(u,v)
+   a.tx=safe?u:a.x;a.tz=safe?v:a.z
+  }
+ }
+ function target(a,p,t,night){
+  const bird=a.kind==='swift',folk=a.kind==='resident'
+  if(a.panic)return
+  if(!bird&&w.water.level(a.x,a.z)>w.height(a.x,a.z)+.23&&!w.water.frozen?.(a.x,a.z)){
+   // Flooded feet need a route out, even at night when home is underwater.
+   if(a.time<=0||!a.swimming){
+    a.swimming=true;a.time=1.5;a.curious=0
+    outer:for(const distance of [3,7,14,24])for(let i=0;i<10;i++){
+     const angle=i*.1*tau+a.id, x=a.x+Math.sin(angle)*distance,z=a.z+Math.cos(angle)*distance
+     if(land(x,z)){a.tx=x;a.tz=z;break outer}
+    }
+   }
+   return
+  }
+  a.swimming=false
+  if(burning(a.x,a.z)){alarm(a,a.x-2,a.z,1);return}
+  if(range(a,p.x,p.z)<(folk?1.52:a.curious?2:6)&&Math.abs(a.y-p.y)<4.6){
+   alarm(a,p.x,p.z,.46);return
+  }
+  if(bird){
+   const v=t*(a.curious?.69:.19)+a.id*.18
+   const x=a.curious?a.lookX:hx,z=a.curious?a.lookZ:hz-12
+   a.tx=clamp(x+Math.sin(v)*(a.curious?8:48)+Math.sin(a.id)*3,2,w.size-2)
+   a.tz=clamp(z-Math.cos(v)*(a.curious?8:39)+a.id*.6,2,w.depth-2)
+  }else if(!a.curious){
+   if(night||range(a,a.homeX,a.homeZ)>26){
+    a.tx=a.homeX;a.tz=a.homeZ;a.time=0
+   }else if(a.time<=0){
     a.time=3+random()*7
     const x=a.homeX+random()*22-11,z=a.homeZ+random()*22-11
     if(land(x,z)){a.tx=x;a.tz=z}
    }
   }
-  const d=range(a,a.tx,a.tz),v=Math.min(d*1.8,bird?11:a.panic?folk?4.3:8:folk?1.39:1.04)
-  const gain=(d>.5?v/d:0),drag=1-Math.exp(-dt*(bird?2.3:5))
+ }
+ function move(a,dt,t,p,f,night){
+  const bird=a.kind==='swift',folk=a.kind==='resident'
+  a.time-=dt;a.panic=Math.max(0,a.panic-dt);a.curious=Math.max(0,a.curious-dt)
+  target(a,p,t,night)
+  const d=range(a,a.tx,a.tz),v=Math.min(d*1.8,bird?11:a.panic?folk?4.3:8:a.curious?2.33:folk?1.39:1.04)
+  const gain=d>.42?v/d:0,drag=1-Math.exp(-dt*(bird?2.3:5))
   let vx=(a.tx-a.x)*gain,vz=(a.tz-a.z)*gain
   for(const b of actors)if(b!==a&&a.kind===b.kind){
    const dx=a.x-b.x,dz=a.z-b.z,q=dx*dx+dz*dz
    if(q>0&&q<4){vx+=dx*(4-q);vz+=dz*(4-q)}
-   else if(q<120&&a.panic&&!b.panic&&!folk)alarm(b,b.x-a.vx,b.z-a.vz,.21)
   }
   a.vx+=(vx-a.vx)*drag;a.vz+=(vz-a.vz)*drag
-  const dist=Math.hypot(a.x-f.x,a.y-f.y,a.z-f.z)
-  if(f.mode!=='idle'&&dist<f.radius+3){
+  if(f?.strength>0&&['fire','crush','lift','whirl','throw','push','gather'].includes(f.mode)){
+   const dist=Math.hypot(a.x-f.x,a.y-f.y,a.z-f.z)
    const u=Math.max(0,1-dist/(f.radius+3))*f.strength*dt
-   if(!a.panic)alarm(a,f.x,f.z,.49)
-   if(f.mode==='push'){a.vx+=f.dx*u*71;a.vz+=f.dz*u*71}
-   if(f.mode==='lift'||f.mode==='whirl'){a.vy=Math.min(9,a.vy+u*45)}
-   if(f.mode==='whirl'){a.vx-=(a.z-f.z)*u*4;a.vz+=(a.x-f.x)*u*4}
+   if(u>0){
+    if(!a.panic)alarm(a,f.x,f.z,.49)
+    if(f.mode==='push'){a.vx+=(f.dx||0)*u*71;a.vz+=(f.dz||0)*u*71}
+    if(f.mode==='lift'||f.mode==='whirl')a.vy=Math.min(9,a.vy+u*45)
+    if(f.mode==='whirl'){a.vx-=(a.z-f.z)*u*4;a.vz+=(a.x-f.x)*u*4}
+   }
   }
+  const oldX=a.x,oldZ=a.z
   const x=clamp(a.x+a.vx*dt,2,w.size-2),z=clamp(a.z+a.vz*dt,2,w.depth-2)
-  const bed=w.height(x,z),surface=Math.max(bed,w.water.level(x,z))
-  if(bird||((a.y>surface+.3||land(x,z))&&bed-a.y<.65)){a.x=x;a.z=z}
-  else{a.tx=a.homeX;a.tz=a.homeZ;a.time=0;a.vx=a.vz=0}
-  const floor=Math.max(w.height(a.x,a.z),w.water.level(a.x,a.z))
+  const water=w.water.level(a.x,a.z)
+  const wet=water>w.height(a.x,a.z)+.23&&!w.water.frozen?.(a.x,a.z)
+  const proposed=surface(x,z),stranded=wet||burning(a.x,a.z)||w.clearAt(a.x,a.z)
+  if(bird||((!w.clearAt(x,z)||stranded)&&(land(x,z)||a.y>proposed+.28||stranded)&&proposed-a.y<.64)){
+   a.x=x;a.z=z
+  }else{
+   // Walk around a new obstruction instead of repeatedly driving into it.
+   const side=a.id%2?1:-1
+   a.tx=a.x+side*a.vz*2;a.tz=a.z-side*a.vx*2;a.time=1.8
+   a.vx=a.vz=0
+  }
+  const floor=bird?skyline(a.x,a.z):surface(a.x,a.z)
   if(bird){
-   const alt=floor+(a.panic?23:night?4:12)+2*Math.sin(a.id+t)
+   const ahead=skyline(clamp(a.x+.87*a.vx,2,w.size-2),clamp(a.z+.87*a.vz,2,w.depth-2))
+   const alt=Math.max(floor,ahead)+(a.panic?23:a.curious?5:night?6:12)+1.65*Math.sin(a.id+t)
    a.vy+=((alt-a.y)*3.1-2.4*a.vy)*dt
   }else a.vy-=19.6*dt
   a.y+=a.vy*dt
-  if(a.y<floor){a.y=floor;a.vy=Math.max(0,a.vy)}
+  const minimum=floor+(bird?2:wet?-Math.min(.22,floor-w.height(a.x,a.z)):0)
+  if(a.y<minimum){a.y=minimum;a.vy=Math.max(0,a.vy)}
+  if(wet&&!bird&&a.y<=floor&&t>=(a.splash||0)){w.ripple?.(a.x,a.z,.22,1.1);a.splash=t+.72}
   const speed=Math.hypot(a.vx,a.vz)
-  if(speed>.16){
-   const angle=Math.atan2(a.vx,a.vz)-a.turn
-   a.turn+=Math.atan2(Math.sin(angle),Math.cos(angle))*drag
-  }
-  a.phase+=dt*Math.min(16,3.22*speed)
-  return Math.min(1,speed*.89)
- }
- // Local joints are evaluated into one matrix stream. Y is up, +Z forward.
- function piece(x,y,z,rx,ry,rz,color,pitch=0,roll=0){
-  part.position.set(x,y,z);part.rotation.set(pitch,0,roll);part.scale.set(rx,ry,rz);part.updateMatrix()
-  mesh.setMatrixAt(cursor,matrix.multiplyMatrices(frame.matrix,part.matrix))
-  mesh.setColorAt(cursor++,tint.setHex(color))
- }
- const bone=0xffe4ae,dark=0x322633,black=0x211b28
- function draw(a,t,speed,night){
-  const bird=a.kind==='swift',folk=a.kind==='resident'
-  const step=Math.sin(a.phase),breathe=Math.sin(2*t+a.id)
-  const scale=bird?1:folk?1:a.id===4?.71:1.08
-  frame.position.set(a.x,a.y+.044*speed*step*step,a.z);frame.rotation.set(0,a.turn,0)
-  frame.scale.setScalar(scale);frame.updateMatrix()
-  if(bird){
-   const beat=.82*Math.sin(t*(a.panic?13:7.9)+a.id)
-   piece(0,0,0,.14,.14,.44,bone);piece(0,.037,.33,.127,.128,.15,dark)
-   piece(0,.043,.47,.036,.035,.147,0xff982d)
-   for(const s of [-1,1]){
-    const u=Math.cos(beat)*.74,v=Math.sin(beat)*.74
-    piece(s*u*.5,v*.5,.02,.48,.064,.24,bone,0,s*beat)
-    piece(s*(u+.25),v-.077,-.073,.46,.083,.213,dark,0,s*(beat*.38-.31))
-    piece(.07*s,0,-.4,.12,.049,.26,dark,0,s*.22)
-   }
-  }else if(folk){
-   const coat=[0xff7538,0x367684,0xaa3153,0x43987e,0xc5803f][a.id]
-   piece(0,.84,0,.33,.46,.23,coat);piece(0,1.18,0,.31,.41,.21,coat)
-   piece(0,1.39,0,.32,.094,.246,bone);piece(0,1.59,.025,.216,.253,.2,0x874132)
-   piece(0,1.72,0,.255,.185,.24,dark);piece(0,1.78,0,.437,.068,.42,0xf7ac49)
-   piece(0,1.86,0,.26,.16,.258,bone)
-   for(const s of [-1,1]){
-    const k=s*speed*step
-    piece(.071*s,1.59,.194,.025,.026,.02,black)
-    piece(.27*s,1.2,-.087*k,.105,.233,.118,coat,.41*k)
-    piece(.28*s,1-.026*breathe,.068-.19*k,.078,.173,.091,0xab6247,.34*k-.54)
-    piece(.124*s,.56,.104*k,.106,.285,.119,dark,-.48*k)
-    piece(.124*s,.23,.194*k,.093,.238,.092,0x52362d,.24*k)
-    piece(.124*s,.072,.065+.169*k,.092,.088,.171,black)
-   }
-  }else{
-   const fur=w.biome==='snow'?0xa3848a:a.id%2?0xc46a39:0x974128
-   const graze=a.panic?0:(1-speed)*(night?.98:.5+.5*Math.sin(t*.92+a.id))
-   const lift=1.11+.024*breathe,angle=.32+1.81*graze
-   const y=lift+.69*Math.cos(angle),z=.45+.69*Math.sin(angle)
-   piece(0,1.01,0,.385,.438,.91,fur)
-   piece(0,.91,.08,.318,.29,.832,bone)
-   piece(0,1.19,-.77,.145,.16,.283,bone,-.42)
-   piece(0,(y+lift)/2,(z+.45)/2,.2,.51,.236,fur,angle)
-   piece(0,y,z,.207,.258,.326,fur,graze)
-   piece(0,y-.075-.18*graze,z+.227,.13,.13,.181,dark,graze)
-   for(const s of [-1,1]){
-    piece(s*.154,y+.03,z+.119,.045,.044,.045,black)
-    piece(.194*s,y+.19,z-.062,.103,.229,.07,bone,.2,-s*.93)
-    if(a.id%2===0&&a.id!==4){
-     piece(s*.241,y+.42,z-.07,.043,.343,.05,bone,-.3,-s*.39)
-     piece(s*.4,y+.54,z-.076,.037,.204,.04,bone,.07,-s*.84)
-    }
-    for(const end of [-1,1]){
-     const k=step*s*end*speed,up=Math.max(0,Math.cos(a.phase)*s*end)*speed
-     piece(s*.189,.747,end*.47+.124*k,.124,.364,.17,fur,-k*.55)
-     piece(s*.189,.295+up*.099,end*.47+.228*k-.08*up,.062,.296,.072,dark,.38*up)
-     piece(s*.189,.07+up*.178,end*.47+.22*k-.152*up,.075,.089,.102,black)
-    }
-   }
+  const angle=speed>.15?wrap(Math.atan2(a.vx,a.vz)-a.turn):0
+  a.turn+=angle*drag
+  a.bank+=(angle-a.bank)*drag
+  a.air+=(clamp((a.y-floor)*2.3,0,1)-a.air)*drag
+  if(bird)a.phase+=dt*(a.panic?13:7.9)
+  else{
+   const stride=.24+.16*clamp((speed-1.6)*.41,0,1)
+   a.phase+=Math.PI*Math.hypot(a.x-oldX,a.z-oldZ)/(2*stride*(a.kind==='hart'&&a.id%5===4?.71:1))
   }
  }
  return {actors,reset,step(dt,t,p,f,period){
-  if(range(p,hx,hz)>140)populate(p)
-  cursor=0
+  if(range(p,hx,hz)>140)populate(p,t)
+  batch.begin()
   for(const a of actors){
    if(range(a,p.x,p.z)>185)continue
-   const speed=move(a,dt,t,p,f,period===2)
-   if(Math.abs(a.y-p.y)<160)draw(a,t,speed,period===2)
+   move(a,dt,t,p,f,period===2)
+   if(Math.abs(a.y-p.y)<160){
+    pose(a,w,t,dt,period===2)
+    batch.illuminate(a.rig)
+   }
   }
-  mesh.count=cursor;mesh.visible=cursor>0
-  if(cursor)mesh.instanceMatrix.needsUpdate=mesh.instanceColor.needsUpdate=true
+  batch.end()
  }}
 }

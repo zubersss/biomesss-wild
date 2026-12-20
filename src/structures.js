@@ -1,3 +1,5 @@
+import {moveBody,rigidBed,snare} from './throw.js';
+
 // One static instance buffer per primitive, shared by the entire village.
 // A stone or timber keeps its instance when its support fails.
 export const town=[
@@ -21,6 +23,7 @@ const TAU=2*Math.PI,clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const wood=0x63412e,oak=0x966443,dark=0x392a28,glaze=0x27414c;
 const stone=[0xa29b90,0xbbb2a2,0xada898,0xb2a58e,0xa49b8d];
 const timber=new Set([wood,oak,dark,0x674638])
+const damaging=new Set(['gather','whirl','push','crush','lift','fire'])
 const FIXED=0,BONDED=1,FREE=2,REST=3;
 // Sweeps are only needed when a fast projectile is near a standing house.
 // Limit the work per contact solve even if a whole tower was gathered.
@@ -71,6 +74,7 @@ function boxHit(p,x,y,z,u,v,w,limit,pad){
 }
 function part(b,level,x,y,z,w,h,d,color,load=0,ry=0,rx=0,rz=0,shape=box){
   const p={shape,level,load,color,w,h,d,
+    mass:clamp(w*h*d*(timber.has(color)?.56:2.3),.085,26),
     x:b.x+x*b.c+z*b.s,y:b.y+y,z:b.z+z*b.c-x*b.s,
     id:b.owner.counts[shape]++,state:FIXED,health:1,vx:0,vy:0,vz:0,spin:0,rest:0,bed:0,
     radius:clamp(Math.cbrt(w*h*d)*.43,.15,.72),dirty:true,held:0,flight:0};
@@ -91,6 +95,7 @@ function house(b,i){
   const roof=snowy?0xcbd9e0:[0x34606b,0xce522a,0xb63929,0x28727b][i%4];
   const face=d*.5,peak=h+2.34;
   b.h=peak+.95;b.r=Math.hypot(w,d)*.5;
+  b.halfX=w*.5+.22;b.halfZ=face+.26;
   // Stone footing, framed plaster bays and load-bearing corner posts.
   for(const s of [-1,1]){
     part(b,0,0,.2,s*face,w+.28,.72,.43,stone[i%5],2);
@@ -303,12 +308,13 @@ export class Structures {
   constructor(world){
     this.world=world;
     this.head=new Int32Array(128*128);
+    this.flow={x:0,z:0};
     this.reset();
   }
   reset(){
     this.parts=[];this.counts=[0,0,0];this.buildings=[];this.moving=0;this.summon=null;
-    this.bedVersion=this.world.version;
-    this.splash=this.splashDelay=0;
+    this.bedVersion=this.world.version;this.wetVersion=this.world.water?.revision;
+    this.splash=this.splashDelay=this.driftDelay=0;
     this.contactStrength=0;
     this.captured=this.flying=this.strikes=this.arc=this.cursor=this.sweeps=0;
     for(let i=0;i<town.length;i++){
@@ -404,6 +410,19 @@ export class Structures {
     for(let i=0;i<this.buildings.length;i++){
       const b=this.buildings[i];if(!b.top||p.y>b.y+b.top||p.y<b.y-2)continue;
       const x=p.x-b.x,z=p.z-b.z,rr=b.r+r;
+      if(b.kind==='house'){
+        // Resolve the player's circle against the rotated wall footprint.
+        // A circumscribed circle used to block the street outside a door.
+        let u=b.c*x-b.s*z,v=b.s*x+b.c*z;
+        const du=u-clamp(u,-b.halfX,b.halfX),dv=v-clamp(v,-b.halfZ,b.halfZ);
+        const d=Math.hypot(du,dv);
+        if(d>=r)continue;
+        if(d){u+=du*(r/d-1);v+=dv*(r/d-1);}
+        else if(b.halfX-Math.abs(u)<b.halfZ-Math.abs(v))u=(u<0?-1:1)*(b.halfX+r);
+        else v=(v<0?-1:1)*(b.halfZ+r);
+        p.x=b.x+b.c*u+b.s*v;p.z=b.z-b.s*u+b.c*v;touched=true;
+        continue;
+      }
       if(x*x+z*z>=rr*rr)continue;
       const d=Math.hypot(x,z);
       p.x=b.x+(d?x/d:1)*rr;p.z=b.z+(d?z/d:0)*rr;touched=true;
@@ -532,14 +551,24 @@ export class Structures {
     const d=Math.sqrt(x*x+y*y+z*z);
     if(d>=r)return false;
     const v=(1-d/r)*f.strength,mode=f.mode;
-    if(mode==='rain'||mode==='idle')return false;
-    if(mode==='ice'){
-      if(p.state===FREE){p.vx*=.94;p.vz*=.94;p.spin*=.9;}
+    if(mode==='vine'){
+      if(p.state===FREE)snare(p,dt,v);
       return false;
     }
+    if(mode==='ice'){
+      if(p.state===FREE){
+        const drag=Math.exp(-3.7*dt*v);
+        p.vx*=drag;p.vz*=drag;p.spin*=drag*drag;
+      }
+      return false;
+    }
+    // Decorative or unknown fields must not abrade a fixed structure.
+    if(!damaging.has(mode))return false;
     let lost=false;
     if(p.state===FIXED){
-      const power=mode==='crush'?6:mode==='fire'?2.4:mode==='whirl'?1.7:1.24;
+      if(mode==='fire'&&p.y<(this.world.water?.level(p.x,p.z)??0))return false;
+      const heat=timber.has(p.color)?3.1:.28;
+      const power=mode==='crush'?6:mode==='fire'?heat:mode==='whirl'?1.7:1.24;
       p.health-=v*power*dt;
       if(p.health>0)return false;
       this._kick(b,p,0,.5,0);lost=true;
@@ -557,7 +586,7 @@ export class Structures {
     }else if(mode==='lift')p.vy+=k*55;
     else if(mode==='crush')p.vy-=k*82;
     else{
-      const impulse=k*(mode==='throw'?192:mode==='push'?85:5);
+      const impulse=k*85/Math.cbrt(Math.max(.37,p.mass));
       p.vx+=impulse*(f.dx||0);p.vy+=impulse*(f.dy||0);p.vz+=impulse*(f.dz||0);
     }
     return lost;
@@ -612,6 +641,7 @@ export class Structures {
     const speed=Math.hypot(p.vx,p.vy,p.vz);
     const energy=clamp(speed*speed*p.radius*.0011,.23,1.6);
     p.x+=best*u;p.y+=best*v;p.z+=best*w;
+    p.remaining=1-best;
     wall.cool=.102;this.hits++;this.strikes++;
     this.contactStrength=Math.max(this.contactStrength,Math.min(1,energy));
     // Transfer the impulse once, then allow nearby supports to fail as
@@ -632,21 +662,24 @@ export class Structures {
   }
   // Both debris pools report water entry here. Merge simultaneous entries
   // before emitting the strongest wave at the start of the next frame.
-  submerge(p,oldY,dt){
-    const level=this.world.water?.level(p.x,p.z)??0
+  submerge(p,oldY,dt,reach=0){
+    const water=this.world.water,level=water?.level(p.x,p.z)??0;
     if(this.world.height(p.x,p.z)>=level)return;
-    if(this.world.water?.frozen(p.x,p.z)&&oldY>=level-.15){
-      if(p.vy<-9)this.world.water.splash(p.x,p.z,3+p.radius,1)
-      else {p.y=level;p.vy=Math.max(0,-p.vy*.18);return}
+    if(water?.frozen?.(p.x,p.z)&&oldY>=level-.15){
+      const weight=clamp(Math.cbrt(p.mass??1),.6,2.4);
+      if(-p.vy*weight>9)water.splash(p.x,p.z,3+p.radius,1);
+      else{
+        p.onIce=true;p.flight=0;p.y=level+reach;
+        if(p.vy<0)p.vy*=-.12;
+        p.support=true;
+        return;
+      }
     }
-    // Buoyancy follows displaced volume. Timber rides the waterline,
-    // while fragments of masonry lose speed but continue to sink.
-    if(timber.has(p.color)){
-      const draft=Math.min(1,(level-p.y)/Math.max(.08,p.radius))
-      p.vy+=dt*32*draft
-      p.vx+=dt*.39
-    }
-    const entry=oldY>=level;
+    const floating=timber.has(p.color);
+    // Ice is tested at the lower face. Water entry uses the centre once
+    // so that a rotating broad slab cannot repeatedly generate splashes.
+    if(!floating&&p.y>=level)return;
+    const entry=oldY>=level&&p.y<level;
     if(entry&&p.vy<-3&&this.splashDelay<=1e-6){
       const strength=Math.min(1,-p.vy*(.028+.03*p.radius));
       if(strength>this.splash){
@@ -656,8 +689,24 @@ export class Structures {
         this.splashRadius=Math.min(5,1+p.radius*1.4+strength);
       }
     }
-    const drag=(entry ? .55 : 1)/(1+dt*3.8);
-    p.vx*=drag;p.vy*=drag;p.vz*=drag;p.spin*=drag;
+    const height=Math.max(.08,reach||p.radius);
+    const draft=clamp((level-p.y+height)/(2*height),0,1);
+    const flow=this.flow;
+    flow.x=flow.z=0;
+    water?.current?.(p.x,p.z,flow);
+    const drag=(entry?.55:1)*Math.exp(-dt*(floating?5.8:3.8));
+    const couple=floating?1:.13;
+    p.vx=p.vx*drag+flow.x*couple*(1-drag);
+    p.vz=p.vz*drag+flow.z*couple*(1-drag);
+    p.vy*=drag;p.spin*=drag;
+    // Gravity is applied before the next movement. Add buoyancy after
+    // drag so the two forces balance at 58% immersion at any frame rate.
+    if(floating){
+      p.vy+=dt*26*draft;
+      p.buoyant=1;
+    }
+    // Floating timber can go dormant when the current and bobbing cease.
+    if(floating&&Math.abs(draft-15/26)<.10&&Math.abs(oldY-p.y)<.12*dt&&Math.hypot(flow.x,flow.z)<.09)p.support=true;
   }
   _recount(){
     this.moving=this.captured=this.flying=0;
@@ -679,7 +728,12 @@ export class Structures {
         const sq=dx*dx+dy*dy+dz*dz;if(sq>=r*r||sq<1e-7)continue;
         const d=Math.sqrt(sq),nx=dx/d,ny=dy/d,nz=dz/d;
         const dv=nx*(p.vx-a.vx)+ny*(p.vy-a.vy)+nz*(p.vz-a.vz);
-        const k=p.state===REST?0:a.state===REST?1:.5;
+        const share=a.mass/(a.mass+p.mass);
+        // A moving block can dislodge a sleeping neighbour. Small impulses
+        // do not keep a settled pile jittering indefinitely.
+        if(p.state===REST&&-dv*share>1.5){p.state=FREE;p.rest=0;p.dirty=true;}
+        if(a.state===REST&&-dv*(1-share)>1.5){a.state=FREE;a.rest=0;a.dirty=true;}
+        const k=p.state===REST?0:a.state===REST?1:share;
         const push=.7*(r-d),bounce=Math.max(0,-1.13*dv);
         p.x+=nx*push*k;p.y+=ny*push*k;p.z+=nz*push*k;
         a.x-=nx*push*(1-k);a.y-=ny*push*(1-k);a.z-=nz*push*(1-k);
@@ -713,14 +767,8 @@ export class Structures {
       if(p.state===FREE){
         if(p.held)this._carry(p,f,dt);
         if(!p.held)p.vy-=dt*(p.flight>0?5:15);
-        if(p.flight>0){
-          p.flight=Math.max(0,p.flight-dt);
-          this.projectile(p,dt);
-        }
-        const oldY=p.y;
-        p.x+=dt*p.vx;p.y+=dt*p.vy;p.z+=dt*p.vz;
-        if(!p.held&&p.y<(this.world.water?.level(p.x,p.z)??0))this.submerge(p,oldY,dt);
         p.angle+=dt*p.spin;rotate(p);p.dirty=true;p.support=false;
+        moveBody(this.world,p,dt,bottom(p));
       }
       if((p.state===FREE&&!p.held&&!p.flight)||p.state===REST)this._contact(p,j);
     }
@@ -731,15 +779,20 @@ export class Structures {
       if(p.state===BONDED)this.moving++;
       if(p.state!==FREE)continue;
       if(p.held){this.captured++;this.moving++;continue;}
-      const bed=this.world.height(p.x,p.z),floor=bed+bottom(p);
+      const bed=rigidBed(this.world,p),floor=bed+bottom(p);
       if(p.y<=floor){
         p.y=floor;p.support=true;p.flight=0;
         if(p.vy<0)p.vy*=-.21;
       }
       if(p.flight>0)this.flying++;
       if(p.support){
-        p.vx*=.73;p.vz*=.73;p.spin*=.68;
-        if(Math.abs(p.vy)<.84&&Math.abs(p.vx)+Math.abs(p.vz)<1.4)p.rest+=dt;
+        // A block squeezed between two neighbours dissipates a small
+        // downward slip instead of chattering against both indefinitely.
+        if(p.vy<0)p.vy*=Math.exp(-dt*14);
+        const grip=Math.exp(-dt*(p.onIce?.72:18.9));
+        p.vx*=grip;p.vz*=grip;p.spin*=Math.exp(-dt*(p.onIce?1.6:23));
+        if(Math.abs(p.vy)<.84&&Math.abs(p.vx)+Math.abs(p.vz)<(p.onIce?.18:1.4))p.rest+=dt;
+        else p.rest=0;
       }else if(p.vy<-.85)p.rest=0;
       if(p.rest>.14){
         p.state=REST;p.bed=bed;p.vx=p.vy=p.vz=p.spin=0;
@@ -755,11 +808,26 @@ export class Structures {
     }
     // Check each stone's actual resting place, even far from its original
     // building. Comparing the old bed preserves piles on unchanged ground.
-    if(this.bedVersion!==this.world.version){
-      this.bedVersion=this.world.version;
+    const water=this.world.water;
+    const changed=this.bedVersion!==this.world.version||this.wetVersion!==water?.revision;
+    // Wind over the open lake changes the surface current without any
+    // change to water volume. Sample dormant flotsam at 10 Hz as well.
+    this.driftDelay-=dt;
+    if(changed||(water?.current&&this.driftDelay<=0)){
+      this.driftDelay=.1;
+      this.bedVersion=this.world.version;this.wetVersion=water?.revision;
       for(let i=0;i<this.parts.length;i++){
         const p=this.parts[i];
-        if(p.state===REST&&Math.abs(this.world.height(p.x,p.z)-p.bed)>.01){
+        if(p.state!==REST||(!changed&&!p.buoyant))continue;
+        const afloat=timber.has(p.color)&&water&&!water.frozen?.(p.x,p.z);
+        const level=afloat?water.level(p.x,p.z):0;
+        const draft=afloat?(level-p.y)/Math.max(.08,bottom(p)):0;
+        let displaced=afloat&&(draft>.32||(p.buoyant&&draft<-.04));
+        if(afloat&&p.buoyant&&water.current){
+          water.current(p.x,p.z,this.flow);
+          displaced||=Math.hypot(this.flow.x,this.flow.z)>.14;
+        }
+        if(displaced||(changed&&Math.abs(rigidBed(this.world,p)-p.bed)>.01)){
           p.state=FREE;p.rest=0;this.moving++;
         }
       }
@@ -768,16 +836,26 @@ export class Structures {
       const b=this.buildings[i];b.cool=Math.max(0,b.cool-dt);
     }
     for(const mill of this.buildings)if(mill.top&&mill.blades.length){
+      const free=mill.hub?.21:.36;
+      const hub=mill.y+(mill.hub??8.69);
       const wind=field&&(field.mode==='push'||field.mode==='whirl')?
-        Math.max(0,1-Math.hypot(field.x-mill.x,field.z-mill.z)/(field.radius+6))*field.strength:0
-      const free=mill.hub?.21:.36,target=free+wind*4.3
-      mill.omega=target+((mill.omega??free)-target)*Math.exp(-dt*1.3)
-      mill.turn+=dt*mill.omega;
+        Math.max(0,1-Math.hypot(field.x-mill.x,(field.y??hub)-hub,field.z-mill.z)/(field.radius+6))*field.strength:0;
+      // Air through the rotor, rather than across its edge, drives it.
+      // Reverse wind can stop or reverse the wheel. Missing sails reduce torque.
+      const drive=field?.mode==='push'?-mill.s*(field.dx||0)-mill.c*(field.dz||0):1;
+      let fixed=0;
+      for(const blade of mill.blades)if(blade.state===FIXED)fixed++;
+      const target=(free+wind*drive*4.3)*fixed/mill.blades.length;
+      const rate=mill.hub?.95:1.35,delta=(mill.omega??free)-target,decay=Math.exp(-dt*rate);
+      mill.omega=target+delta*decay;
+      mill.turn+=dt*target+delta*(1-decay)/rate;
       for(let i=0;i<mill.blades.length;i++){
         const p=mill.blades[i];if(p.state===FIXED)rotor(mill,p);
       }
     }
-    const f=field?.mode&&field.mode!=='idle'&&field.strength>0&&field.radius>0?field:null;
+    const active=field&&(damaging.has(field.mode)||field.mode==='vine'||field.mode==='ice'||
+      field.mode==='throw'||field.mode==='drift');
+    const f=active&&field.strength>0&&field.radius>0?field:null;
     if(dt>0&&(this.moving||f)){
       const n=dt>1/60?2:1;
       for(let i=0;i<n;i++)this._tick(Math.min(1/30,dt/n),f);
@@ -805,7 +883,7 @@ export class Structures {
     for(const [index,record] of data.changed){
       const p=this.parts[legacy&&index>=this.villageCount?index+shift:index];if(!p||!record)continue;
       for(const key of properties)if(Number.isFinite(record[key]))p[key]=record[key];
-      if(p.state===REST)p.bed=this.world.height(p.x,p.z);
+      if(p.state===REST)p.bed=rigidBed(this.world,p);
     }
     this.arc=data.arc||0;this.cursor=data.cursor||0;this.strikes=data.strikes||0;
     this._recount();
@@ -822,4 +900,4 @@ export class Structures {
   }
 }
 const properties=['state','health','x','y','z','qx','qy','qz','qw','vx','vy','vz','spin',
-  'angle','ax','ay','az','aw','ux','uz','rx','ry','rz','rest','held','flight'];
+  'buoyant','angle','ax','ay','az','aw','ux','uz','rx','ry','rz','rest','held','flight'];

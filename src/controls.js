@@ -3,9 +3,9 @@ export const schools=[
  ['Gravity','#d0b4ff','M5 16a11 11 0 1 0 22 0 11 11 0 1 0-22 0 M10 16a6 6 0 1 0 12 0 6 6 0 1 0-12 0 M2 22 30 10','Gather debris. Slide off the seal to throw it.',['gather','Gather'],['hole','Black hole'],['lift','Lift'],['crush','Crush']],
  ['Wind','#adf2dc','M3 13H20a4 4 0 1 0-4-4 M3 18h22a4 4 0 1 0-4-4 M7 23h10a3 3 0 1 1-3 3','Bend the meadow or send a moving vortex.',['whirl','Whirl'],['push','Gust'],['mist','Mist'],['storm','Storm']],
  ['Ember','#ffb986','M16 2C18 10 9 12 9 17L6 12Q-1 28 16 30Q33 28 25 11L22 15Q23 7 16 2ZM16 18Q8 26 16 29Q23 26 16 18Z','Drop a star or send fire over the ground.',['sun','Sunfall'],['fireball','Fireball'],['fire','Flame'],['wave','Firebreak']],
- ['Tide','#a3deff','M16 2Q-6 28 16 29Q38 28 16 2ZM10 20Q11 24 15 24','Water puts out fire. Ice turns droplets to hail.',['rain','Water'],['ice','Ice'],['out','Quench'],['frost','Frost nova']],
- ['Light','#ffe7a4','M16 2v5M16 25v5M2 16h5M25 16h5M6 6l4 4M22 22l4 4M26 6l-4 4M10 22l-4 4M10 16a6 6 0 1 0 12 0 6 6 0 1 0-12 0','Hold for a warm lantern. Call lightning from above.',['light','Lantern'],['day','Sunshift'],['bolt','Skystrike'],['orb','Ball lightning']],
- ['Life','#cae999','M5 29Q8 18 22 10M10 23Q1 5 29 4Q26 30 10 23ZM15 17l8-1M14 18l-1-6','Replant bare earth or rebuild what fell.',['bloom','Bloom'],['grow','Overgrowth'],['giant','Giant trees'],['heal','Revive']],
+ ['Tide','#a3deff','M16 2Q-6 28 16 29Q38 28 16 2ZM10 20Q11 24 15 24','Feed a stream or raise stepping stones in the shallows.',['rain','Water'],['ice','Ice'],['out','Quench'],['frost','Frost nova'],['spring','Wellspring'],['reef','Prism reef']],
+ ['Light','#ffe7a4','M16 2v5M16 25v5M2 16h5M25 16h5M6 6l4 4M22 22l4 4M26 6l-4 4M10 22l-4 4M10 16a6 6 0 1 0 12 0 6 6 0 1 0-12 0','Float lilies, charge a lake or ride an aurora updraft.',['light','Lantern'],['day','Sunshift'],['bolt','Skystrike'],['orb','Ball lightning'],['lanterns','Moon lilies'],['aurora','Aurora']],
+ ['Life','#cae999','M5 29Q8 18 22 10M10 23Q1 5 29 4Q26 30 10 23ZM15 17l8-1M14 18l-1-6','Replant bare earth or catch flying rubble in vines.',['bloom','Bloom'],['grow','Overgrowth'],['giant','Giant trees'],['heal','Revive'],['vine','Briar net']],
  ['Space','#9dd9f2','M13 16a5 12 0 1 0-10 0 5 12 0 1 0 10 0 M29 16a5 12 0 1 0-10 0 5 12 0 1 0 10 0M9 16h14','Link two rifts, bend time or bore into a hillside.',['door','Rift'],['loop','Freefall'],['slow','Slow time'],['rewind','Rewind'],['bore','Bore']],
  ['Blade','#ffe0b6','M3 29 12 20 M5 16l11 11 M9 20 23 4l6-1-1 7-15 13','Sever a tower. Time a guard to return a shot.',['shear','Sever'],['dash','Iaido dash'],['guard','Riposte'],['keep','Raise Keep'],['lance','Star Lance'],['slash','Side slash']]
 ]
@@ -17,7 +17,7 @@ export function controls(g){
  const keys=new Set(),motion={x:0,z:0,up:false},cursor=new Map()
  const make=(root,label,fn)=>{const b=document.createElement('button');b.textContent=label;b.onclick=fn;root.appendChild(b);return b}
  const pad=powerPad(g,select,catalog)
- function clear(){cursor.clear();keys.clear();motion.x=motion.z=0;motion.up=false;$('stick').firstChild.style.transform='';pad.clear();g.cancel()}
+ function clear(){cursor.clear();keys.clear();motion.x=motion.z=0;motion.up=false;$('stick').firstChild.style.transform='';$('stick').style.cssText='';pad.clear();if(g.casting)g.cancel()}
  function toggle(panel){
   clear();const on=panel.hidden
   journal.hidden=sheet.hidden=true
@@ -106,8 +106,8 @@ export function controls(g){
   if(g.paused)return
   if(e.code==='Space'){e.preventDefault();g.jump()}
   if(e.code==='KeyF')fly()
-  if(e.code==='KeyR')g.cast(g.key,Infinity)
-  if(/^Digit[1-8]$/.test(e.code))select(schools[Number(e.key)-1][4][0])
+  if(!g.casting&&e.code==='KeyR')g.cast(g.key,Infinity)
+  if(!g.casting&&/^Digit[1-8]$/.test(e.code))select(schools[Number(e.code.slice(-1))-1][4][0])
  })
  addEventListener('keyup',e=>{keys.delete(e.code);if(e.code==='KeyR')g.release(e.shiftKey)})
  select(g.key)

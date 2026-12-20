@@ -1,3 +1,4 @@
+import {attribute,uniform} from 'three/tsl';
 // A single rig is resident only after the player summons it. All carved
 // faces, feathers and fins share one skin. The spell and its target use
 // two additional unlit meshes that only draw during an attack.
@@ -10,7 +11,7 @@ const designs={
 };
 
 function carve(T,biome,design){
-  const joints=[],vertices=[],colors=[],skin=[],weight=[],indices=[],color=new T.Color();
+  const joints=[],glow=[],vertices=[],colors=[],skin=[],weight=[],indices=[],color=new T.Color();
   function bone(parent,x,y,z,kind,side=0,order=0){
     const b=new T.Bone();b.name=kind;b.side=side;b.order=order;b.idInSkin=joints.length;
     b.anchor=new T.Vector3(x,y,z);b.position.copy(b.anchor);
@@ -20,7 +21,11 @@ function carve(T,biome,design){
   const root=bone(null,0,0,0,'body');
   function vertex(b,x,y,z,ink){
     color.setHex(design.ink[ink]);colors.push(color.r,color.g,color.b);
-    vertices.push(x,y,z);skin.push(b.idInSkin,0,0,0);weight.push(1,0,0,0);
+    // Blend the quill root into its parent. The outer vane flexes
+    // independently while the part attached to the wing stays sewn on.
+    const mix=b.name==='primary'?Math.min(1,b.anchor.distanceTo({x,y,z})*.62):1;
+    vertices.push(x,y,z);skin.push(b.idInSkin,b.parent?.idInSkin||0,0,0);weight.push(mix,1-mix,0,0);
+    glow.push(ink===5?1:ink===4?.36:ink===3?.09:0);
     return vertices.length/3-1;
   }
   function tri(a,b,c){indices.push(a,b,c);}
@@ -82,6 +87,7 @@ function carve(T,biome,design){
     blade(head,0,1.38,1.39,0,.59,2.21,.17,4);
     for(let i=-2;i<=2;i++)blade(head,i*.13,1.56,.63,i*.36,3.04-.3*Math.abs(i),.1,.22,i%2?2:3);
     for(const s of [-1,1]){
+      eye(head,.305*s,1.13,1.526,.139);
       blade(head,.12*s,1.29,1.53,.68*s,1.51,1.16,.13,4);
       blade(head,.05*s,1.49,1.41,1.32*s,2.03,.39,.26,0);
       for(let i=0;i<4;i++)blade(root,s*(.78-i*.06),.84-i*.32,.54,
@@ -98,14 +104,17 @@ function carve(T,biome,design){
       for(let i=0;i<10;i++){
         const a=i*.179-.59,reach=3.76+i*.12;
         const x=(3.31+reach*Math.cos(a))*s,y=1.29+reach*Math.sin(a);
-        blade(pinion,3.1*s,1.42,-.28,x,y,-.71-i*.07,.65,i%2?1:2,-s*.51);
-        blade(pinion,3.18*s,1.56,.01,x,y,-.62-i*.07,.29,i%3?3:4,-s*.74);
+        const feather=bone(pinion,3.1*s,1.42,-.28,'primary',s,i);
+        blade(feather,3.1*s,1.42,-.28,x,y,-.71-i*.07,.65,i%2?1:2,-s*.51);
+        blade(feather,3.18*s,1.56,.01,x,y,-.62-i*.07,.29,i%3?3:4,-s*.74);
+        blade(feather,x*.86+s*.51,y*.86+.21,-.51-i*.07,x+s*.21,y+.019,-.62-i*.07,.12,5);
       }
       gem(pinion,3.36*s,1.43,.25,.63,.5,.36,3);
       for(let i=0;i<3;i++){
         const x=s*(.54+i*.23);
-        blade(root,x,-1,-.03,x+.18*s,-1.86,-.08,.19,3);
-        blade(root,x+.16*s,-1.72,-.08,x+.23*s,-2.18,.47,.12,4);
+        const ankle=bone(root,x,-1,-.03,'talon',s,i);
+        blade(ankle,x,-1,-.03,x+.18*s,-1.86,-.08,.19,3);
+        blade(ankle,x+.16*s,-1.72,-.08,x+.23*s,-2.18,.47,.12,4);
       }
     }
     for(let i=-2;i<=2;i++){
@@ -138,14 +147,33 @@ function carve(T,biome,design){
         blade(head,s*.89,h,.62,s*(2.69-j*.144),h+.33-j*.19,.37,.39,j%2?3:2);
       }
     }
+    const jaw=bone(head,0,.36,1.11,'jaw');
+    gem(jaw,0,.079,1.48,.98,.31,.85,2,9);
+    for(const s of [-1,1]){
+      const hood=bone(head,s*1.03,1.04,.47,'hood',s);
+      for(let i=0;i<6;i++){
+        const y=1.77-i*.37;
+        blade(hood,s*1.18,y,.43,s*(3.52-i*.16),y+.8-i*.4,-.24,.49,i%2?0:2);
+        blade(hood,s*1.26,y,.53,s*(3.48-i*.16),y+.8-i*.4,-.17,.112,3);
+      }
+      let chain=jaw;
+      for(let j=0;j<5;j++){
+        const x=s*(.59+.37*j),y=.14-.17*j-.043*j*j,z=1.97-.18*j;
+        chain=bone(chain,x,y,z,'whisker',s,j);
+        blade(chain,x,y,z,x+.37*s,y-.213-.086*j,z-.18,.095,3);
+        if(j===4)gem(chain,x+.37*s,y-.56,z-.18,.17,.37,.194,5,6);
+      }
+    }
     let parent=root;
     for(let i=0;i<10;i++){
       const x=Math.sin(i*.6)*(.4+i*.087),y=-i*.64,z=-i*.37,r=1-i*.071;
       parent=bone(parent,x,y,z,'coil',1,i);
       gem(parent,x,y,z,r,.64,r*.77,i%2?1:0,7);
       blade(parent,x,y+.46,z+.76*r,x,y-.52,z+.73*r,.55*r,3);
-      for(const s of [-1,1])
+      for(const s of [-1,1]){
         blade(parent,x+s*.36*r,y+.11,z,x+s*r*1.78,y-.84,z-.54,.26*r,2);
+        blade(parent,x+s*.44*r,y+.19,z+r*.65,x+s*r*1.36,y-.63,z-.14,.095*r,5);
+      }
     }
   }else if(biome==='snow'){
     // A broad glacial manta with knife-edged wings and a spine of ice.
@@ -162,8 +190,12 @@ function carve(T,biome,design){
       blade(wing,s*1.07,.26,.08,s*8.35,1.22,-1.31,1.34,1);
       for(let i=0;i<10;i++){
         const x=1.74+.597*i,y=.52+i*.062;
-        blade(wing,s*x,y,.15,s*(x+.83),y-2.74+.207*i,-1.92,.53,i%2?2:3);
-        blade(wing,s*(x-.15),y-.2,.37,s*(x+1),y+.23,.21,.21,i%2?3:4);
+        const bladeJoint=bone(wing,s*x,y,.15,'primary',s,i);
+        blade(bladeJoint,s*x,y,.15,s*(x+.83),y-2.74+.207*i,-1.92,.53,i%2?2:3);
+        blade(bladeJoint,s*(x-.15),y-.2,.37,s*(x+1),y+.23,.21,.21,i%2?3:4);
+        const spike=bone(bladeJoint,s*(x+.6),y-1.59+.115*i,-.94,'icicle',s,i);
+        blade(spike,s*(x+.59),y-1.34+.113*i,-.87,s*(x+1.31),y-3.1+.23*i,-2.53,.246,3);
+        blade(spike,s*(x+.66),y-1.39+.116*i,-.75,s*(x+1.29),y-3.07+.23*i,-2.37,.081,5);
       }
       const horn=bone(root,s*.87,.21,1.48,'pinion',s);
       blade(horn,s*.74,.16,1.41,s*2.94,.8,2.74,.34,4);
@@ -172,7 +204,11 @@ function carve(T,biome,design){
       blade(horn,s*.61,.47,1.99,s*1.56,.91,1.64,.118,5);
       const fin=bone(root,s*.58,-.33,-.53,'ribbon',s);
       blade(fin,s*.57,-.44,-.43,s*1.2,-1.93,-6.92,.52,2);
-      blade(fin,s*.9,-1.63,-6.12,s*2.68,-1.41,-8.09,.6,4);
+      const fluke=bone(fin,.96*s,-1.65,-6.22,'fluke',s);
+      blade(fluke,s*.9,-1.63,-6.12,s*2.68,-1.41,-8.09,.6,4);
+      for(let j=0;j<4;j++){
+        blade(fluke,s*.94,-1.63,-6.12,s*(2+j*.73),-1.4+j*.42,-7.98-j*.13,.28,2+j%2);
+      }
     }
   }else{
     // An orchid moth. Painted eyespots ride the same articulated panels
@@ -182,8 +218,13 @@ function carve(T,biome,design){
     for(let i=0;i<5;i++)eye(root,0,.33-.48*i,.7-.03*i,.28-.033*i,i%2?3:5);
     for(const s of [-1,1]){
       eye(root,.51*s,1.26,1.13,.27);
-      blade(root,s*.5,1.66,.37,s*1.81,3.62,.41,.14,3,-s*.8);
-      gem(root,s*1.78,3.56,.41,.22,.3,.24,4);
+      const feeler=bone(root,s*.5,1.66,.37,'feeler',s);
+      blade(feeler,s*.5,1.66,.37,s*1.81,3.62,.41,.14,3,-s*.8);
+      gem(feeler,s*1.78,3.56,.41,.22,.3,.24,4);
+      for(let i=0;i<7;i++){
+        const x=.61+.164*i,y=1.87+i*.235;
+        blade(feeler,s*x,y,.4,s*(x+.84),y+.38,.47,.092,i%2?4:3);
+      }
       for(let j=0;j<2;j++){
         const wing=bone(root,.63*s,.51-j*1.04,0,j?'low':'moth',s);
         const cy=j?-1.76:2.28,sign=j?-1:1;
@@ -203,6 +244,10 @@ function carve(T,biome,design){
       for(let i=0;i<3;i++){
         const tail=bone(root,s*(.56+i*.63),-.71,-.78,'ribbon',s,i);
         blade(tail,s*(.56+i*.61),-.75,-.72,s*(.88+i*.94),-5.11+i*.32,-1.6,.28,3-i%2);
+        const x=s*(.87+i*.94),y=-4.99+i*.32;
+        const brush=bone(tail,x,y,-1.54,'tassel',s,i);
+        for(let j=-1;j<=1;j++)blade(brush,x,y,-1.54,x+j*.57,y-1.77+.28*Math.abs(j),-1.88,.22,j?3:5);
+        ring(brush,x,y-.74,-1.58,.31,.045,4,10);
       }
     }
   }
@@ -226,23 +271,37 @@ function carve(T,biome,design){
   geometry.setAttribute('skinIndex',new T.Uint16BufferAttribute(skin,4));
   geometry.setAttribute('skinWeight',new T.Float32BufferAttribute(weight,4));
   geometry.setIndex(indices);geometry.computeVertexNormals();
-  const material=new T.MeshStandardMaterial({vertexColors:true,roughness:.56,
-    metalness:.16,emissive:design.color,emissiveIntensity:.07,side:T.DoubleSide});
+  geometry.setAttribute('radiance',new T.Float32BufferAttribute(glow,1));
+  const material=new T.MeshStandardNodeMaterial({vertexColors:true,roughness:.45,
+    metalness:.14,side:T.DoubleSide});
+  const pulse=uniform(0),flicker=uniform(0),tint=uniform(new T.Color(design.color));
+  material.emissiveNode=tint.mul(attribute('radiance','float').mul(pulse).add(flicker));
   const mesh=new T.SkinnedMesh(geometry,material);
   mesh.name=design.name;mesh.castShadow=true;mesh.receiveShadow=true;
   mesh.add(root);mesh.bind(new T.Skeleton(joints));
   mesh.boundingSphere=new T.Sphere(new T.Vector3(),12);
-  function pose(time,charge,recoil,flash){
-    const beat=Math.sin(time*(biome==='snow'?1.72:3.27));
-    material.emissiveIntensity=.057+.17*charge+.43*flash;
-    root.rotation.set(.106+.078*beat+.17*recoil,.045*Math.sin(time*1.2),.047*Math.sin(time*1.5));
+  function pose(time,charge,recoil,flash,bank=0){
+    const cycle=time*(biome==='snow'?1.72:biome==='jungle'?4.42:3.27);
+    const beat=Math.sin(cycle);
+    pulse.value=.66+.19*Math.cos(time*2)+2.7*charge+.78*recoil;
+    flicker.value=.029+.11*charge+.38*flash;
+    root.rotation.set(.106+.078*beat+.17*recoil+.18*flash,.045*Math.sin(time*1.2),.047*Math.sin(time*1.5)+bank);
     for(let i=1;i<joints.length;i++){
       const b=joints[i],s=b.side,k=b.order;
       switch(b.name){
         case 'head':b.rotation.set(-.14*charge+.36*recoil+.066*beat,(1-charge)*.18*Math.sin(time*1.65),-.18*recoil);break;
         case 'plume':b.rotation.set(.08*Math.sin(time*3.4-k),s*.12*beat,s*(.15*Math.sin(time*3-k)+.26*charge-.25*recoil));break;
-        case 'wing':b.rotation.z=s*(.24*beat+.27*charge-.35*recoil);break;
-        case 'pinion':b.rotation.z=s*(.23*Math.sin(time*3.27-.93)+.18*charge);break;
+        case 'wing':b.rotation.set(.13*Math.sin(cycle+.8),s*(.077*beat+.26*charge),s*(.31*beat+.27*charge-.35*recoil));break;
+        case 'primary':b.rotation.set(.21*Math.sin(cycle-.42-k*.21),s*.12*Math.sin(cycle*.78-.17*k),s*(.08*Math.sin(cycle-.28*k)+.049*(k-4)*charge));break;
+        case 'talon':b.rotation.x=-.42+.14*Math.cos(cycle+k*.34)+.64*recoil;break;
+        case 'jaw':b.rotation.x=.12+.34*charge+.14*recoil+.058*beat;break;
+        case 'hood':b.rotation.y=s*(.36+.22*beat-.56*charge);break;
+        case 'whisker':b.rotation.z=s*(.22*Math.sin(time*2.5-.74*k)+charge*.16);break;
+        case 'icicle':b.rotation.x=.33*Math.sin(cycle-k*.38)+.4*charge;break;
+        case 'fluke':b.rotation.x=.38*Math.cos(cycle-.43);b.rotation.z=s*.27*beat;break;
+        case 'feeler':b.rotation.z=s*(.21*Math.sin(time*2.1)+.26*charge);break;
+        case 'tassel':b.rotation.set(.35*Math.sin(time*2.44-k*.38),s*.33*beat,.27*Math.cos(time*2.33+.42*k));break;
+        case 'pinion':b.rotation.z=s*(.23*Math.sin(cycle-.93)+.18*charge);break;
         case 'ribbon':b.rotation.z=.19*Math.sin(time*2.1+.46*k);b.rotation.x=.15*beat;break;
         case 'wheel':b.rotation.z=time*.34+.22*charge;break;
         case 'coil':b.rotation.z=.18*Math.sin(time*2.2-k*.68);b.rotation.x=.12*Math.cos(time*1.8-k*.53);break;
@@ -278,7 +337,7 @@ export function createGuardian(T,scene,world){
   const projectile=new T.Vector3(),anchor=new T.Vector3();
   const tint=new T.Color(design.color);
   let model=null,seal,orb,active=false,hp=0,state='idle',clock=0,age=0,flash=0;
-  let heading=0,turn=0,power=0,radius=0,flight=0;
+  let heading=0,turn=0,power=0,radius=0,flight=0,lean=0;
   function load(){
     if(model)return;
     model=carve(T,biome,design);seal=warning(T);
@@ -299,10 +358,15 @@ export function createGuardian(T,scene,world){
     if(model)model.mesh.visible=seal.visible=orb.visible=false;
   }
   function summon(p){
-    load();hp=100;active=true;state='approach';age=clock=flash=turn=0;
+    load();hp=100;active=true;state='approach';age=clock=flash=turn=lean=power=0;
     // Turn inwards only when a spawn is too close to the edge of the map.
-    const x=Math.max(12,Math.min((world.size||1024)-12,p.x+Math.sin(p.yaw)*26));
-    const z=Math.max(12,Math.min((world.depth||1024)-12,p.z-Math.cos(p.yaw)*26));
+    const width=world.size||1024,depth=world.depth||1024;
+    let x=Math.max(12,Math.min(width-12,p.x+Math.sin(p.yaw)*26));
+    let z=Math.max(12,Math.min(depth-12,p.z-Math.cos(p.yaw)*26));
+    if(Math.hypot(x-p.x,z-p.z)<17){
+      const inward=Math.atan2(width*.5-p.x,depth*.5-p.z);
+      x=p.x+26*Math.sin(inward);z=p.z+26*Math.cos(inward);
+    }
     heading=Math.atan2(x-p.x,p.z-z);
     anchor.set(x,0,z);
     position.set(x,Math.max(world.height(x,z)+7,p.y+6.3),z);
@@ -337,8 +401,11 @@ export function createGuardian(T,scene,world){
       }
       position.x+=(anchor.x+drift*Math.cos(heading)-position.x)*follow;
       position.z+=(anchor.z+drift*Math.sin(heading)-position.z)*follow;
-      const h=Math.max(world.height(position.x,position.z)+7,p.y+6.3);
-      position.y+=(h+.79*Math.sin(age*1.76)-position.y)*follow;
+      position.x=Math.max(10,Math.min((world.size||1024)-10,position.x));
+      position.z=Math.max(10,Math.min((world.depth||1024)-10,position.z));
+      const floor=world.height(position.x,position.z);
+      const h=Math.max(floor+7,p.y+6.3);
+      position.y=Math.max(floor+5.6,position.y+(h+.79*Math.sin(age*1.76)-position.y)*follow);
     }
     if(state==='approach'&&clock>=1.55){
       state='warning';clock=0;
@@ -365,7 +432,9 @@ export function createGuardian(T,scene,world){
       }
     }else if(state==='shot'){
       const u=Math.min(1,clock/flight);
-      recoil=1-u;
+      // Ease out of the warning pose before folding into recoil.
+      charge=Math.max(0,1-u*6);
+      recoil=Math.min(1,u*6)*(1-u);
       projectile.lerpVectors(origin,target,u);
       // The projectile follows its visible path all the way into the
       // marked zone. Parry range uses this same position.
@@ -404,8 +473,15 @@ export function createGuardian(T,scene,world){
     if(!active)return;
     const m=model.mesh;
     m.position.copy(position);
-    if(moving)m.rotation.y=Math.atan2(p.x-position.x,p.z-position.z);
-    model.pose(time,charge,recoil,flash);
+    let bank=0;
+    if(moving){
+      const delta=Math.atan2(p.x-position.x,p.z-position.z)-m.rotation.y;
+      const arc=Math.atan2(Math.sin(delta),Math.cos(delta));
+      m.rotation.y+=arc*(1-Math.exp(-dt*8));
+      bank=Math.max(-.33,Math.min(.33,arc*.48+.08*Math.cos(age*.84)));
+    }
+    lean+=(bank-lean)*(1-Math.exp(-dt*6));
+    model.pose(age,charge,recoil,flash,lean);
   }
   function dispose(){
     hide();

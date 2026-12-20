@@ -1,3 +1,5 @@
+import {moveBody,rigidBed,snare} from './throw.js';
+
 // The fine ejecta are particles. This single instanced batch carries the
 // larger pieces that keep their mass, collide, and can be picked up again.
 const LIMIT=192,CELL=6;
@@ -65,7 +67,7 @@ export function createFracture(T,scene,w){
   });
   const head=new Int16Array(64*64),next=new Int16Array(LIMIT);
   let count=0,moving=0,captured=0,serial=0,clock=0,dirty=false,dustTime=0;
-  let impact=0,contact=null,bedVersion=w.version;
+  let impact=0,contact=null,bedVersion=w.version,wetVersion=w.water?.revision;
   function write(p,i,color=false){
     transform.position.set(p.x,p.y,p.z);
     transform.scale.set(p.rx,p.ry,p.rz);
@@ -159,7 +161,14 @@ export function createFracture(T,scene,w){
     if(d>f.radius&&!p.held)return;
     const pull=1/(.71+.29*Math.cbrt(p.mass));
     const k=dt*f.strength*pull*Math.max(0,1-d/f.radius);
-    if(f.mode==='ice'){p.spin*=.83;p.vx*=.91;p.vz*=.91;return;}
+    if(f.mode==='vine'){
+      if(!p.asleep)snare(p,dt,f.strength*Math.max(0,1-d/f.radius));
+      return;
+    }
+    if(f.mode==='ice'){
+      const drag=Math.exp(-5.65*k);
+      p.spin*=drag*drag;p.vx*=drag;p.vz*=drag;return;
+    }
     if(f.mode==='gather'){
       const a=1-Math.exp(-21*pull*dt),speed=Math.min(12*pull,55/Math.max(1,d));
       const r=clamp(f.radius*.09,.65,2.6);
@@ -207,6 +216,13 @@ export function createFracture(T,scene,w){
     }
     next[i]=head[cell];head[cell]=i;
   }
+  function supportRadius(p){
+    // The support radius changes when a broad slab rolls onto its edge.
+    const a=2*(p.qx*p.qy+p.qz*p.qw)*p.rx,b=1-2*(p.qx*p.qx+p.qz*p.qz);
+    const c=2*(p.qy*p.qz-p.qx*p.qw)*p.rz;
+    const side=Math.sqrt(a*a+c*c);
+    return Math.max(Math.abs(b)*p.ry*.91+side*.48,side*.83+Math.abs(b)*p.ry*.59);
+  }
   function tick(dt,f){
     clock+=dt;
     const sin=Math.sin(clock*1.28),cos=Math.cos(clock*1.28);
@@ -217,17 +233,11 @@ export function createFracture(T,scene,w){
       if(f||p.held)fieldForce(p,f,dt,sin,cos);
       if(!p.asleep){
         if(!p.held)p.vy-=dt*(p.flight>0?5.5:15);
-        if(p.flight>0){
-          p.flight=Math.max(0,p.flight-dt);
-          w.projectile?.(p,dt);
-        }
-        const oldY=p.y;
-        p.x+=dt*p.vx;p.y+=dt*p.vy;p.z+=dt*p.vz;
-        if(!p.held&&p.y<(w.water?.level(p.x,p.z)??0))w.structures?.submerge(p,oldY,dt);
         q.set(p.qx,p.qy,p.qz,p.qw);
         rotation.setFromAxisAngle(axis.set(p.ax,p.ay,p.az),p.spin*dt);
         q.premultiply(rotation).normalize();
         p.qx=q.x;p.qy=q.y;p.qz=q.z;p.qw=q.w;
+        moveBody(w,p,dt,supportRadius(p));
       }
       if(!p.held&&!p.flight)pair(p,i);
     }
@@ -235,26 +245,25 @@ export function createFracture(T,scene,w){
     for(let i=0;i<count;i++){
       const p=parts[i];if(p.asleep)continue;
       if(p.held){captured++;moving++;write(p,i);continue;}
-      // The support radius changes when a broad slab rolls onto its edge.
-      const a=2*(p.qx*p.qy+p.qz*p.qw)*p.rx,b=1-2*(p.qx*p.qx+p.qz*p.qz);
-      const c=2*(p.qy*p.qz-p.qx*p.qw)*p.rz;
-      const side=Math.sqrt(a*a+c*c);
-      const reach=Math.max(Math.abs(b)*p.ry*.91+side*.48,side*.83+Math.abs(b)*p.ry*.59);
-      const bed=w.height(p.x,p.z),floor=bed+reach;
+      const bed=rigidBed(w,p),floor=bed+supportRadius(p);
       if(p.y<=floor){
         const force=clamp(-p.vy*.07*Math.cbrt(p.mass),0,1);
-        if(bed>=0&&force>impact){impact=force;contact=p;}
+        if(!p.onIce&&bed>=(w.water?.level(p.x,p.z)??0)&&force>impact){impact=force;contact=p;}
         p.y=floor;p.support=true;p.flight=0;
         if(p.vy<0)p.vy*=-.19;
         // Ground slope biases the recoil, giving larger pieces a short
         // downhill roll before friction stops them.
-        const k=.066*Math.min(10,p.vy+.53)*dt*10;
-        p.vx+=k*(w.height(p.x-1,p.z)-w.height(p.x+1,p.z));
-        p.vz+=k*(w.height(p.x,p.z-1)-w.height(p.x,p.z+1));
+        if(!p.onIce){
+          const k=.066*Math.min(10,p.vy+.53)*dt*10;
+          p.vx+=k*(w.height(p.x-1,p.z)-w.height(p.x+1,p.z));
+          p.vz+=k*(w.height(p.x,p.z-1)-w.height(p.x,p.z+1));
+        }
       }
       if(p.support){
-        p.vx*=.78;p.vz*=.78;p.spin*=.71;
-        if(Math.abs(p.vy)<.91&&Math.abs(p.vx)+Math.abs(p.vz)<1.57)p.rest+=dt;
+        const grip=Math.exp(-dt*(p.onIce?.72:14.91));
+        p.vx*=grip;p.vz*=grip;p.spin*=Math.exp(-dt*(p.onIce?1.6:20.55));
+        if(Math.abs(p.vy)<.91&&Math.abs(p.vx)+Math.abs(p.vz)<(p.onIce?.18:1.57))p.rest+=dt;
+        else p.rest=0;
       }else if(p.vy<-1)p.rest=0;
       if(p.rest>.16){p.asleep=1;p.bed=bed;p.vx=p.vy=p.vz=p.spin=0;}
       else moving++;
@@ -264,11 +273,11 @@ export function createFracture(T,scene,w){
   function step(dt,field){
     if(!count||dt<=0)return;
     // Editing a different part of the map must not disturb settled piles.
-    if(bedVersion!==w.version){
-      bedVersion=w.version;
+    if(bedVersion!==w.version||wetVersion!==w.water?.revision){
+      bedVersion=w.version;wetVersion=w.water?.revision;
       for(let i=0;i<count;i++){
         const p=parts[i];
-        if(p.asleep&&Math.abs(w.height(p.x,p.z)-p.bed)>.01){
+        if(p.asleep&&Math.abs(rigidBed(w,p)-p.bed)>.01){
           p.asleep=p.rest=0;moving++;
         }
       }
@@ -298,7 +307,7 @@ export function createFracture(T,scene,w){
         const p=parts[count];
         for(let j=0;j<keys.length;j++)p[keys[j]]=row[j];
         if(!p.asleep)moving++;
-        else p.bed=w.height(p.x,p.z);
+        else p.bed=rigidBed(w,p);
         if(p.held)captured++;
         write(p,count++,true);
       }

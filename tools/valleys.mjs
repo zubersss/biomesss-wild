@@ -103,7 +103,7 @@ try{
   }
   return used.size
  })
- assert.equal(spells,35)
+ assert.equal(spells,40)
  await show('spells')
  console.log(spells,'spells,',errors.length,'errors')
  assert.deepEqual(errors,[])
