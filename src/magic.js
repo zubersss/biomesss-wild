@@ -1,14 +1,31 @@
 import * as T from 'three/webgpu'
+import {createSpaceTime} from './space-time.js'
+import {gravityFields,gravityLevel,movingFronts,localPatch} from './field-powers.js'
 import {catalog} from './controls.js'
 import {packedRadius,sweepThrow} from './throw.js'
 import {traverse,clearGate} from './rift.js'
 const rate=x=>Math.max(0,Math.min(1,x))
 const ground=(world,q)=>world.height(q.x,q.z)
 const surface=(w,q)=>Math.max(ground(w,q),w.water.level(q.x,q.z))
-const actions={gather:'gather',hole:'gather',whirl:'whirl',lift:'lift',crush:'crush',push:'push',fire:'fire',rain:'rain',ice:'ice',frost:'ice',storm:'rain',out:'rain'}
+const actions={gather:'gather',hole:'gather',whirl:'whirl',lift:'lift',crush:'crush',push:'push',fire:'fire',rain:'rain',ice:'ice',storm:'rain'}
 const waits={sun:.78,fireball:.48,wave:.85}
 export function magic(g){
  const {p,world:w,meadow:m,field:f,grains,visuals:fx,guardian:boss,aim}=g
+ const clock=g.spaceTime=w.spaceTime=createSpaceTime(g)
+ const gravity=w.gravity=gravityFields(),fronts=movingFronts(g)
+ const wind=new T.Vector3(),strike=new T.Vector3()
+ let steer=null,wide=0,blade=0,whole=false,vacuum=0,windLife=0,windMode=''
+ const gale={},sink={},storms=[],mist={}
+ const focus={x:0,z:0,r:0},squall={x:0,z:0,r:0,life:0},cold={x:0,z:0,r:0,life:0}
+ function setArea(area,q,r,life){
+  area.x=q.x;area.z=q.z;area.r=r;area.life=life
+ }
+ function focusField(area,limit){
+  // The real centre still drives the airborne grains over the full disk.
+  f.centreX=area.x;f.centreZ=area.z;f.reach=area.r
+  localPatch(f,area,p,limit)
+  f.y=surface(w,f)+.5
+ }
  let carried=0,intakeX=0,intakeZ=0
  function spill(x=intakeX,z=intakeZ){
   if(!carried)return
@@ -17,11 +34,20 @@ export function magic(g){
   w.ripple?.(x,z,.48,radius);carried=0
  }
  let held='',age=0,releaseAt=0,send=false,travel=0,duration=0,flight=0,delay=0,undo=null
- let latch=false,a=null,b=null,loop=false,reentry=0,storm=0,cloud=0,flash=0,torch=0,hot=0,arc=0,chain=0
+ let latch=false,a=null,b=null,loop=false,reentry=0,storm=0,cloud=0,torch=0,hot=0,arc=0,chain=0
  const shower=g.shower={x:0,z:0,radius:0,strength:0}
  const ball=new T.Vector3(),arcDir=new T.Vector3(),lastArc=new T.Vector3()
  const source=new T.Vector3(),target=new T.Vector3(),burn=new T.Vector3(),dir=new T.Vector3()
  const scheduled=[]
+ let pendingTap=null
+ g.cancelTap=()=>{pendingTap=null}
+ function finishTap(){
+  const t=pendingTap
+  if(!t)return
+  pendingTap=null
+  if(t.id==='bolt')launch('bolt',t.q,t.u,t.r)
+  else impact('crush',t.q,t.r,t.u)
+ }
  const last=new T.Vector3().copy(p)
  let rippleDelay=0,ballRadius=0,loaded=false
  const hits=g.impacts={conduction:0,ground:0,wall:0,water:0,guardian:0,roof:0}
@@ -34,6 +60,22 @@ export function magic(g){
  lamp.add(flare);flare.scale.set(13,13,1);g.scene.add(lamp)
  const power=g.power={x:0,y:0,z:0,intensity:0,distance:0}
  function backup(){if(!g.bench)undo={land:w.save(true),period:g.period,nature:g.nature.save(),plants:m.save(),rocks:g.rocks.save(),strata:g.strata.save()}}
+ function undoMagic(){
+  if(!undo){g.note('Cast a spell first');return}
+  grains.clear?.();w.restore(undo.land);m.restore(undo.plants);g.nature.restore(undo.nature)
+  g.period=undo.period;g.rocks.restore(undo.rocks);g.strata.restore(undo.strata)
+  undo=null;fronts.clear();gravity.reset();scheduled.length=storms.length=0
+  pendingTap=null;hot=storm=vacuum=windLife=cloud=squall.life=cold.life=arc=0;g.note('Last change undone')
+ }
+ g.undoMagic=undoMagic
+ g.steer=v=>{steer=v}
+ function orient(gesture){
+  g.camera.getWorldDirection(dir)
+  if(gesture?.send){
+   const s=Math.sin(gesture.angle),c=Math.cos(gesture.angle),x=dir.x,z=dir.z
+   dir.x=c*x-s*z;dir.z=s*x+c*z
+  }
+ }
  function debris(q,r){
   const type=w.biome==='snow'?'snow':w.biome==='dunes'?'sand':'dust'
   grains.emit(q.x,q.y+.2,q.z,type,Math.round(550*r),11+r)
@@ -89,21 +131,28 @@ export function magic(g){
  }
  function launch(id,q,u,r){
   const color=catalog.get(id).color
-  if(id==='sun')source.set(q.x+10,q.y+55,q.z-10)
+  g.hero.palm(source)
   fx.burst(id,source,q,r,color)
   if(waits[id])scheduled.push({id,q:q.clone(),r,u,t:waits[id]})
   else impact(id,q,r,u)
  }
  function cast(id,seconds=Infinity,throwIt=false,variant=id){
-  if(!catalog.has(id))return
+  if(!catalog.has(id)||!catalog.has(variant))return
+  // The input pad cancels a matching double before starting its alternate
+  // cast. A different power must see the first impact in its undo snapshot.
+  finishTap()
+  if(held)cancel()
+  steer=null;wide=g.rangeKey===id?g.wideRadius||0:0;whole=g.rangeKey===id&&g.whole
+  if(whole&&wide)wide=Math.hypot(w.size,w.depth)+160
+  blade=g.rangeKey===id?g.swordReach:0
   spill(f.x,f.z)
   g.key=id;held=variant;g.activeSpell=held;g.charge=age=0;releaseAt=seconds;send=throwIt;travel=delay=0;f.mode='idle'
   f.impact='';loaded=false
-  if(!['slow','rewind','light','day','door','loop','mist','guard'].includes(id))backup()
+  if(!['slow','rewind','space','light','day','localday','localnight','clear','door','loop','mist','guard'].includes(id))backup()
   target.copy(aim)
   g.casting=true
  }
- function cancel(){spill();held='';g.activeSpell='';g.casting=false;travel=0;f.mode='idle';f.strength=0;f.impact=''}
+ function cancel(){clock.cancel();steer=null;spill();held='';g.activeSpell='';g.casting=false;travel=0;f.mode='idle';f.strength=0;f.impact=''}
  function aimField(id,r){
   if(id==='hole'){
    target.copy(aim);target.y+=.7
@@ -117,35 +166,53 @@ export function magic(g){
  }
  function release(flick=false,gesture){
   if(!held)return
-  const id=flick&&catalog.has(gesture?.id)?gesture.id:held,u=.37+.63*rate(age/1.55),r=g.radius,q=target.copy(aim),c=catalog.get(id).color
-  held='';g.activeSpell='';g.casting=false
-  source.set(p.x,p.y+1.25,p.z)
-  g.camera.getWorldDirection(dir)
-  if(flick&&gesture&&['gather','whirl','push','grow','fireball'].includes(id)){
-   const s=Math.sin(gesture.angle),c=Math.cos(gesture.angle),x=dir.x,z=dir.z
-   dir.x=c*x-s*z;dir.z=s*x+c*z
-   if(id==='grow'||id==='fireball'){
-    const d=source.distanceTo(q)
-    q.copy(source).addScaledVector(dir,d)
-    q.x=Math.max(1,Math.min(w.size-1,q.x));q.z=Math.max(1,Math.min(w.depth-1,q.z))
-    q.y=Math.max(w.height(q.x,q.z),w.water.level(q.x,q.z))
-   }
-  }
-  f.dx=dir.x;f.dy=dir.y;f.dz=dir.z
-  f.mode='idle';f.radius=r
-  if(g.nature.cast(id,q,r,u,g)){
-   fx.burst('heal',source,q,Math.min(6,r*.3),c)
+  const tap=age<.24&&!flick,early=flick&&gesture?.early
+  let id=held
+  const pull=id==='gather'&&early&&Math.abs(Math.cos(gesture.angle))<.66
+  if(id==='gather'&&early&&!pull)id=Math.cos(gesture.angle)>0?'lift':'crush'
+  else if(id==='gather'&&tap)id='crush'
+  else if(id==='whirl'&&(early||tap))id='push'
+  else if(id==='fire'&&flick&&!early)id='fireball'
+  else if(id==='bloom'&&flick&&!early)id='grow'
+  else if(id==='storm'&&tap)id='bolt'
+  const u=.37+.63*(flick?(gesture?.strength??1):rate(age/2.2)),r=g.radius,q=target.copy(aim),c=catalog.get(id).color
+  held='';g.activeSpell='';g.casting=false;steer=null
+  g.hero.palm(source)
+  orient(gesture)
+  if(g.deferTap&&!flick&&(id==='bolt'||id==='crush')){
+   pendingTap={id,q:q.clone(),u,r:id==='bolt'?Math.min(16,r*.55):r*.55,at:performance.now()+350}
    return
   }
-  // On a short touch, release may arrive before the first simulation tick.
+  if(flick&&(id==='grow'||id==='fireball')){
+   const d=Math.min(110,source.distanceTo(q))
+   q.copy(source).addScaledVector(dir,d)
+   q.x=Math.max(1,Math.min(w.size-1,q.x));q.z=Math.max(1,Math.min(w.depth-1,q.z))
+   q.y=surface(w,q)
+  }
+  f.dx=dir.x;f.dy=dir.y;f.dz=dir.z
+  f.mode='idle';f.radius=r;f.reach=0
+  if(id==='slow'||id==='rewind'||id==='space'){
+   clock.release(id,age,gesture,source,q,dir);return
+  }
+  if(id==='fields'){
+   const level=gravity.lay(q,r,gesture)
+   g.note(['Weightless','Light gravity','Heavy gravity','Crushing gravity'][level]+' · 30 s')
+   fx.burst('rift',source,q,Math.min(7,r*.3),c)
+   if(level===3)impact('crush',q,r*.46,.85)
+   f.mode=level<2?'lift':'crush';f.strength=.35
+   f.x=q.x;f.y=q.y;f.z=q.z;travel=duration=.25;flight=0;return
+  }
   if(!age&&(id==='hole'||id==='gather'||id==='whirl'))aimField(id,r)
   if(id==='hole'){
-   target.set(f.x,ground(w,f),f.z)
-   impact(id,target,Math.min(13,r*.52),u)
-   f.mode='crush';f.strength=1;travel=duration=.65;flight=0
-   fx.burst('rift',source,target,r*.3,c);return
+   spill(f.x,f.z)
+   vacuum=g.key==='gather'?9:14
+   Object.assign(sink,{x:f.x,y:f.y,z:f.z})
+   fx.burst('rift',source,sink,4,c);return
   }
   if(id==='gather'){
+   // A sideways pull draws material into the point under the reticle.
+   // Releasing it lets the pieces coast without launching a gust.
+   if(pull){f.x=q.x;f.y=q.y;f.z=q.z;flick=false}
    if(!age){g.note('Hold Gather to collect material');return}
    ballRadius=packedRadius(r,f.strength)
    loaded=loaded||g.rocks.captured>0||w.structures.captured>0
@@ -155,25 +222,39 @@ export function magic(g){
    f.strength=1
    return
   }
-  if(id==='whirl'){
-   f.mode='whirl';travel=duration=1.6+Math.min(12,age*1.8);flight=flick?11:1.2;return
+  if(id==='whirl'||id==='push'){
+   windMode=id;windLife=id==='push'?1.7:3+Math.min(22,age*2.4)
+   wind.copy(dir);wind.y=0;wind.normalize()
+   const at=id==='push'?p:wide&&age?focus:f
+   Object.assign(gale,{x:at.x,y:f.y+1,z:at.z,r:wide||r,u,v:id==='push'?25:flick?10+12*u:1.2,life:windLife})
+   return
   }
   if(id==='light'){
-   torch=45;lamp.position.copy(q);lamp.position.y+=2.6
-   if(!age){power.intensity=12;power.distance=9}
-   return
+   torch=18+20*g.charge;lamp.position.copy(q);lamp.position.y+=1.8
+   power.intensity=12+260*g.charge*g.charge;power.distance=r*(1+11*g.charge*g.charge)
+   power.vx=flick?dir.x*55*u:0;power.vz=flick?dir.z*55*u:0
+   fx.burst('heal',source,lamp.position,1.5,c);return
+  }
+  if(id==='localday'||id==='localnight'||id==='clear'){
+   power.zone=id==='clear'?null:{x:q.x,z:q.z,radius:r,period:id==='localday'?0:2}
+   fx.burst('rift',source,q,r*.18,c);return
   }
   if(id==='day'){g.period=(g.period+1)%3;return}
   if(id==='guard'){g.guard=1.5;fx.burst('guard',source,source,2,c);return}
-  if(id==='mist'){cloud=9;fx.burst('mist',source,q,r,c);return}
-  if(id==='storm'){storm=9+age;shower.radius=r;flash=0;return}
-  if(id==='slow'){g.slow=g.slow>0?0:8;return}
-  if(id==='rewind'){
-   if(undo){grains.clear?.();w.restore(undo.land);m.restore(undo.plants);g.nature.restore(undo.nature);g.period=undo.period;g.rocks.restore(undo.rocks);g.strata.restore(undo.strata);undo=null;scheduled.length=0;hot=storm=0;fx.burst('heal',q,q,r,c);g.note('Last change undone')}
-   else g.note('Cast a spell first')
+  if(id==='mist'){
+   cloud=tap?4:11+8*u
+   Object.assign(mist,{x:q.x,z:q.z,r:wide||r})
+   if(flick)fronts.add('mist',q,dir,r,2*r,u)
+   fx.burst('mist',source,q,r,c);return
+  }
+  if(id==='storm'){
+   if(flick){fronts.add('storm',q,dir,Math.max(12,r),Math.min(120,30+age*21),u);return}
+   if(storms.length===3)storms.shift()
+   const life=45+75*rate(age/5)
+   storms.push({x:q.x,z:q.z,r:wide||r,life,span:life,flash:0})
    return
   }
-  if(id==='keep'){w.raise(q.x,q.z);fx.burst('heal',q,q,8,c);return}
+  if(id==='keep'){w.raise(q.x,q.z);fx.burst('heal',source,q,8,c);return}
   if(id==='loop'||id==='door'){
    latch=false;const pos=q.clone();pos.y=surface(w,pos)+(id==='door'?2.35:.24)
    pos.facing=p.yaw
@@ -184,71 +265,148 @@ export function magic(g){
   }
   if(['heal','grow','giant','bloom'].includes(id)){
    if(id==='heal'){w.repair(q.x,q.z,r);g.strata.blast(q.x,q.y,q.z,r,true);p.health=100}
-   m.bloom(q.x,q.z,r,id==='giant')
-   if(id==='grow')for(let k=1;k<=4;k++)m.bloom(q.x+dir.x*r*k*.57,q.z+dir.z*r*k*.57,r*.6)
+   if(wide)m.wideBloom(q.x,q.z,whole?Math.hypot(w.size,w.depth):wide,id)
+   else m.bloom(q.x,q.z,r,id==='giant')
+   if(id==='grow')fronts.add(id,q,dir,r*.6,68,u)
    fx.burst('heal',source,q,r,c);grains.emit(q.x,q.y+.5,q.z,'petal',2200,7);return
   }
-  if(id==='bore'){
-   g.rocks.blast(q.x,q.y,q.z,r*.46,1)
-   g.strata.bore(q,dir,r);m.damage(q.x,q.y,q.z,r*.44,1)
-   w.dust(q.x,q.y,q.z,1);debris(q,r*.66);fx.burst('lance',source,q,r*.4,c);return
+  if(id==='split'){
+   const reach=whole?Math.hypot(w.size,w.depth):blade||600
+   fronts.add('split',p,dir,r,reach,u,g.cutDepth||30)
+   fx.burst('shear',source,q,18,c);return
   }
   if(['shear','dash','slash'].includes(id)){
-   const size=Math.min(r*.56,16)
+   const size=id==='slash'?blade||25:Math.min(r*.56,16)
+   if(id==='dash'){
+    const length=blade||40
+    q.copy(source).addScaledVector(dir,length)
+    q.x=Math.max(1,Math.min(w.size-1,q.x));q.z=Math.max(1,Math.min(w.depth-1,q.z))
+    for(let d=2;d<length;d+=3){
+     const x=p.x+dir.x*d,z=p.z+dir.z*d
+     if(x<1||z<1||x>=w.size-1||z>=w.depth-1)break
+     const y=Math.max(w.height(x,z)+1.2,source.y+dir.y*d)
+     w.slice(x,y,z,3.3,dir.z,-dir.x);m.damage(x,y,z,3,1,'cut',dir.x,dir.z)
+    }
+    p.x=q.x;p.z=q.z;p.y=Math.max(p.flying?q.y:0,w.height(p.x,p.z),w.water.level(p.x,p.z))
+    w.pushOut(p);q.set(p.x,p.y+1,p.z)
+   }
+   if(id==='slash')q.set(p.x,p.y+1.1,p.z)
    fx.burst('shear',source,q,size,c)
    const cut=w.slice(q.x,q.y,q.z,size,dir.z,-dir.x)
-   if(!cut){g.rocks.blast(q.x,q.y,q.z,size*.52,.48);g.strata.blast(q.x,q.y,q.z,size*.52);w.damage(q.x,q.y,q.z,size*.52,.48)}
-   m.damage(q.x,q.y,q.z,size,1,'cut',dir.x,dir.z);debris(q,size);boss.hit(q.x,q.y,q.z,size,28)
-   if(id==='dash'){p.x=Math.max(1,Math.min(w.size-1,p.x+dir.x*9));p.z=Math.max(1,Math.min(w.depth-1,p.z+dir.z*9));p.y=Math.max(p.y,w.height(p.x,p.z))}
+   if(!cut&&id==='shear'){g.rocks.blast(q.x,q.y,q.z,size*.52,.48);g.strata.blast(q.x,q.y,q.z,size*.52);w.damage(q.x,q.y,q.z,size*.52,.48)}
+   m.damage(q.x,q.y,q.z,size,1,'cut',dir.x,dir.z);debris(q,Math.min(25,size));boss.hit(q.x,q.y,q.z,size,28)
    return
   }
   if(id==='sun'||id==='fireball'||id==='wave'){launch(id,q,u,r*u*(id==='sun'?.93:.58));return}
   if(id==='bolt'){launch('bolt',q,u,Math.min(16,r*.55));return}
   if(id==='orb'){
-   arc=3.5;chain=0;ball.copy(source);arcDir.copy(dir);return
+   arc=14;chain=0;ball.copy(source);arcDir.copy(dir);return
   }
-  if(id==='lance'){if(age<.15)launch(id,q,.34,2.6);return}
+  if(id==='lance'){if(!age)launch(id,q,.34,2.6);return}
+  if(flick&&['rain','ice','fire'].includes(id)){
+   const reach=id==='ice'?Math.max(8,wide||r):id==='rain'&&wide?wide:Math.min(138,2*r)
+   fronts.add(id,q,dir,id==='ice'?r:Math.min(13,r*.5),reach,u)
+   fx.burst(id==='ice'?'ice':id==='rain'?'splash':'wave',source,q,r,c);return
+  }
   if(id==='crush'){impact(id,q,r*.55,u);return}
   if(id==='fire'&&Math.abs(q.y-surface(w,q))<=r&&ground(w,q)>=w.water.level(q.x,q.z)){burn.copy(q);hot=6}
   if(id==='out'||id==='rain'){if(hot&&burn.distanceTo(q)<r){fx.burst('mist',burn,burn,6,'#ffffe9');hot=0}}
-  if(id==='frost'){
-   q.set(p.x,p.y+.5,p.z);f.radius=Math.min(50,r*1.5)
-   boss.hit(q.x,q.y,q.z,f.radius,12);grains.emit(q.x,q.y,q.z,'ice',2800,15)
+  if(id==='ice'){
+   w.water.freeze(q.x,q.z,r)
+   if(wide)setArea(cold,q,wide,14+12*u)
   }
-  if(id==='frost'||id==='ice')w.water.freeze(q.x,q.z,f.radius)
-  if(id==='out'||id==='rain')w.water.rain(q.x,q.z,f.radius,.12)
-  if(id==='frost'||id==='ice'||id==='out'||id==='rain'){
-   if(ground(w,q)<0&&q.y<2)w.ripple?.(q.x,q.z,u,f.radius)
-   fx.burst(id==='ice'||id==='frost'?'ice':'splash',source,q,f.radius,c)
+  if(id==='out')quench(q,r)
+  if(id==='rain'){
+   if(wide)setArea(squall,q,wide,6+18*u)
+   else w.water.rain(q.x,q.z,r,.12)
+  }
+  if(id==='ice'||id==='out'||id==='rain'){
+   if(ground(w,q)<0&&q.y<2)w.ripple?.(q.x,q.z,u,r)
+   fx.burst(id==='ice'?'ice':id==='out'?'mist':'splash',source,q,r,c)
   }
   if(actions[id]){
    Object.assign(f,{x:q.x,y:q.y,z:q.z,mode:actions[id],strength:u});travel=duration=.42+u*.51;flight=0
   }
  }
+ function quench(q,r){
+  const rr=r*r
+  for(const k of w.water.fire.keys()){
+   if((k%w.cols*2-q.x)**2+(Math.floor(k/w.cols)*2-q.z)**2<rr)w.water.fire.delete(k)
+  }
+  if(burn.distanceTo(q)<r)hot=0
+ }
+ g.strike=(x,z,r,u)=>{
+  strike.set(x,0,z);strike.y=surface(w,strike)
+  g.hero.palm(source)
+  fx.burst('bolt',source,strike,6,'#cbe3ff')
+  w.flash?.(x,strike.y,z)
+  discharge(strike,Math.min(13,r))
+  boss.hit(x,strike.y,z,10,10+5*u)
+ }
  function step(dt){
+  if(pendingTap&&performance.now()>=pendingTap.at)finishTap()
   const r=g.radius
-  f.impact='';f.downpour=false;rippleDelay-=dt
+  gravity.step(dt);clock.step(dt);fronts.step(dt)
+  if(vacuum>0){
+   vacuum-=dt
+   if(vacuum<=0)impact('hole',sink,22,2.45)
+  }
+  if(windLife>0){
+   windLife-=dt
+   gale.x+=wind.x*gale.v*dt;gale.z+=wind.z*gale.v*dt
+   gale.y=surface(w,gale)+.55
+  }
+  f.impact='';f.downpour=false;f.reach=0;rippleDelay-=dt
   g.guard=Math.max(0,g.guard-dt);g.slow=Math.max(0,g.slow-dt)
   if(held){
    age+=dt
-   const u=rate(age/1.35)
-   g.charge=rate(age/1.55)
-   g.camera.getWorldDirection(dir)
+   const u=rate(age/2.2)
+   g.charge=u
+   orient(steer)
    let mode=actions[held]||'idle'
+   // The first touch in a double must not rip grass out, extract
+   // material or change the weather while the gesture is undecided.
+   const choosing=age<.24&&!steer?.send&&(held==='gather'||held==='storm')
+   if(choosing)mode='idle'
+   if(r<5.2&&age>=2.2&&!steer?.send){
+    if(held==='gather'){spill();held=g.activeSpell='hole'}
+    if(held==='bloom')held=g.activeSpell='giant'
+   }
    aimField(held,r)
+   if(held==='slow'||held==='rewind'||held==='space')clock.hold(held,age,steer,g.hero.palm(source),aim,dir)
+   if(held==='out')quench(aim,r)
+   if(held==='fields')mode=gravityLevel(steer)<2?'lift':'crush'
+   if(steer?.send&&steer.early){
+    if(held==='whirl')mode='push'
+    if(held==='gather'){
+     if(Math.abs(Math.cos(steer.angle))<.66){f.x=aim.x;f.y=aim.y;f.z=aim.z}
+     else mode=Math.cos(steer.angle)>0?'lift':'crush'
+    }
+   }
    if(held==='hole'){
     if((delay-=dt)<=0){delay=.16;fx.burst('rift',target,target,Math.min(4,r*.18),'#aa78ff')}
    }
-   if(held==='gather'&&f.y-Math.max(w.water.level(f.x,f.z),ground(w,f))<=r){
+   if(held==='gather'&&mode==='gather'&&f.y-Math.max(w.water.level(f.x,f.z),ground(w,f))<=r){
     loaded=true
     if(!carried){intakeX=f.x;intakeZ=f.z}
     const room=Math.max(0,Math.min(180,r*r*.22)-carried)
     if(room)carried+=w.water.take(f.x,f.z,Math.max(3,r*.55),Math.min(room,dt*r*1.83))
    }
    f.mode=mode;f.dx=dir.x;f.dy=dir.y;f.dz=dir.z;f.radius=r;f.strength=.48+.52*u
-   if(held==='light'){torch=45;lamp.position.copy(aim);lamp.position.y+=2.6;power.intensity=12+260*u*u;power.distance=9+112*u}
-   if(held==='storm'){storm=6;shower.radius=r;f.downpour=true}
-   if(held==='lance'&&(delay-=dt)<=0){source.set(p.x,p.y+1.4,p.z);launch('lance',aim,.3,2.6);delay=.42}
+   if(held==='gather'&&mode==='gather')f.radius=r*(1+.85*rate(age/4.7))
+   if(held==='hole'){f.radius=32+118*u;f.reach=32+288*u;f.centreX=f.x;f.centreZ=f.z}
+   if(wide&&(held==='whirl'||held==='push'||held==='rain'||held==='ice')){
+    setArea(focus,f,wide,0)
+    focusField(focus,held==='whirl'||held==='push'?125:50)
+    if(held==='rain')f.downpour=true
+   }
+   if(steer?.send&&steer.early)f.strength=.12+.88*steer.strength
+   if(held==='light'){
+    torch=45;lamp.position.copy(aim);lamp.position.y+=2.6
+    power.vx=power.vz=0;power.intensity=12+260*u*u;power.distance=r*(1+11*u*u)
+   }
+   if(held==='storm'){shower.radius=r;f.downpour=true}
+   if(held==='lance'&&(delay-=dt)<=0){launch('lance',aim,.3,2.6);delay=.42}
    if(age>=releaseAt)release(send)
   }else if(travel>0){
    const dist=Math.min(travel,dt)*flight
@@ -283,21 +441,47 @@ export function magic(g){
     grains.emit(target.x,target.y+.2,target.z,'ice',240,6)
    }
   }
-  if(storm>0){
-   storm-=dt;flash-=dt
-   if(storm>0&&f.mode==='idle'){
-    f.mode='rain';f.downpour=true;f.x=p.x;f.y=p.y+2;f.z=p.z
-    f.radius=shower.radius;f.strength=.9*rate(storm*.22)
+  if(f.mode==='idle'&&vacuum>0){
+   f.x=sink.x;f.y=sink.y;f.z=sink.z;f.mode='gather';f.radius=103+43*rate(vacuum/6);f.strength=1
+   f.reach=320;f.centreX=f.x;f.centreZ=f.z
+  }else if(f.mode==='idle'&&windLife>0){
+   f.x=gale.x;f.y=gale.y;f.z=gale.z;f.mode=windMode;f.radius=Math.min(125,gale.r)
+   if(gale.r>125)focusField(gale,125)
+   f.strength=gale.u*rate(windLife*2/gale.life);f.dx=wind.x;f.dy=0;f.dz=wind.z
+  }
+  storm=0
+  if(cold.life>0){
+   cold.life-=dt
+   if(f.mode==='idle'&&localPatch(f,cold,p,50)){
+    f.mode='ice';f.strength=rate(cold.life*.3);f.y=surface(w,f)
    }
-   // Preserve the storm footprint while another power owns the field.
-   shower.x=f.downpour?f.x:p.x;shower.z=f.downpour?f.z:p.z
-   if(storm>0&&flash<0){
-    flash=.64+Math.random()*.73
-    const x=p.x+Math.sin(g.time*4)*shower.radius,z=p.z-Math.cos(g.time*3)*shower.radius
-    target.set(x,0,z);target.y=surface(w,target);discharge(target,10);source.set(x,target.y+85,z);fx.burst('bolt',source,target,6,'#cbe3ff')
-    w.flash?.(target.x,target.y,target.z)
-    boss.hit(x,target.y,z,10,10)
+  }
+  if(squall.life>0)squall.life-=dt
+  if(held==='rain'&&wide)setArea(squall,aim,wide,1)
+  if(squall.life>0&&localPatch(shower,squall,p,50))storm=rate(squall.life)*(.36+.64*Math.pow(50/squall.r,.36))
+  for(let i=storms.length-1;i>=0;i--){
+   const s=storms[i],tick=dt*clock.pace(s.x,w.height(s.x,s.z),s.z)
+   s.life-=tick
+   if(s.life<=0){storms.splice(i,1);continue}
+   s.x+=.6*tick;s.z+=.33*tick
+   const fade=rate(s.life/(.4*s.span)),distance=Math.hypot(p.x-s.x,p.z-s.z)
+   const weight=fade*rate(1.45-distance/Math.max(180,s.r*1.3))
+   if(weight>storm){
+    storm=weight;localPatch(shower,s,p,50)
    }
+   if((s.flash-=tick)<=0){
+    s.flash=1.05+Math.random()*1.6
+    const arc=g.time*3,span=.61*Math.min(120,s.r)
+    g.strike(s.x+Math.sin(arc)*span,s.z+Math.cos(arc)*span,9,fade)
+   }
+  }
+  if(held==='storm'&&(age>=.24||steer?.send)){
+   storm=Math.max(storm,.32+.68*rate(age/5))
+   setArea(focus,aim,wide||r,0);localPatch(shower,focus,p,50)
+  }
+  if(storm>0&&f.mode==='idle'){
+   f.mode='rain';f.downpour=true;f.x=shower.x;f.z=shower.z;f.y=surface(w,f)+2
+   f.radius=shower.radius;f.strength=.9*storm
   }
   if(hot>0){
    hot-=dt
@@ -314,8 +498,12 @@ export function magic(g){
   }
   g.nature.step(dt,g.time,p,f,g.period,g)
   if(cloud>0)cloud-=dt
-  g.rain=shower.strength=rate(storm*.22)
-  g.weather=Math.max(g.rain,rate(cloud*.4))
+  g.rain=shower.strength=storm
+  if(cloud>0){
+   mist.x+=dt*1.1;mist.z+=dt*.45
+   if(f.mode==='fire'||f.mode==='ice')cloud-=dt*3
+  }
+  g.weather=Math.max(g.rain,cloud>0?rate(cloud*.4)*rate(1.5-Math.hypot(p.x-mist.x,p.z-mist.z)/(mist.r+28)):0)
   reentry-=dt
   if(latch&&clearGate(p,a)&&clearGate(p,b))latch=false
   if(a&&b&&!latch&&reentry<=0){
@@ -333,11 +521,18 @@ export function magic(g){
   last.copy(p)
   torch-=dt;lamp.visible=torch>0
   if(lamp.visible){
+   if(held!=='light'){
+    const drag=Math.exp(-1.35*dt)
+    lamp.position.x+=power.vx*(1-drag)/1.35;lamp.position.z+=power.vz*(1-drag)/1.35
+    power.vx*=drag;power.vz*=drag
+    const floor=surface(w,lamp.position)
+    lamp.position.y=Math.max(floor+.86,lamp.position.y+(floor+1.85-lamp.position.y)*(1-Math.exp(-dt*6)))
+   }
    power.x=lamp.position.x;power.y=lamp.position.y;power.z=lamp.position.z
    lamp.scale.setScalar(.12+.28*Math.sqrt(power.intensity/272))
   }else{
    power.intensity=hot>0?24:0;power.x=burn.x;power.y=burn.y;power.z=burn.z;power.distance=14
   }
  }
- Object.assign(g,{cast,release,cancel,updateMagic:step,resetMagic(){latch=false;reentry=0;g.nature.restore(null);carried=0;cancel();a=b=undo=null;fx.portals(null,null,false);arc=storm=hot=cloud=torch=0;scheduled.length=0}})
+ Object.assign(g,{cast,release,cancel,updateMagic:step,resetMagic(){pendingTap=null;clock.reset();gravity.reset();fronts.clear();storms.length=0;power.zone=null;vacuum=windLife=cold.life=squall.life=0;latch=false;reentry=0;g.nature.restore(null);carried=0;cancel();a=b=undo=null;fx.portals(null,null,false);arc=storm=hot=cloud=torch=0;scheduled.length=0}})
 }

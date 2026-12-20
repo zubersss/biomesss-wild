@@ -291,6 +291,7 @@ export function createLife(T,scene,w){
  const shoal=createShoal(w,batch)
  let hx=-500,hz=-500,seed=1,sector,splashAt=0
  const refuges=[{},{}]
+ const proposal={x:0,z:0}
  const strikes=Array.from({length:8},()=>({until:0}))
  let rainFor=0,storm=false,clock=0,nextStrike=0,lastDanger=0
  const random=()=>((seed=Math.imul(seed,1664525)+1013904223)>>>0)/4294967296
@@ -316,7 +317,7 @@ export function createLife(T,scene,w){
   const a={kind,x,z,id,homeX:x,homeZ:z,y:surface(x,z),vx:0,vz:0,vy:0,turn:id*2,phase:id,
    time:0,panic:0,tx:x,tz:z,rig:batch.rigs[kind][id],gaze:0,graze:0,air:0,bank:0,curious:0,glide:0,
    roost:false,fold:0,rest:0,impulse:0,following:false,sheltering:false,windbreak:false,depart:0,
-   soundX:0,soundZ:0,arrival:0,signal:0,attention:0}
+   soundX:0,soundZ:0,arrival:0,signal:0,attention:0,clockOffset:0}
   actors.push(a);return a
  }
  function reset(){
@@ -583,7 +584,7 @@ export function createLife(T,scene,w){
      return
     }
    }
-   if(!folk&&storm&&seekHerdCover(a,p,t))return
+   if(!folk&&storm&&seekHerdCover(a,p,clock))return
    if(a.sheltering){a.sheltering=false;a.time=0}
    if(night||range(a,a.homeX,a.homeZ)>26){
     a.tx=a.homeX;a.tz=a.homeZ;a.time=0
@@ -639,7 +640,9 @@ export function createLife(T,scene,w){
    }
   }
   const oldX=a.x,oldZ=a.z
-  const x=clamp(a.x+a.vx*dt,2,w.size-2),z=clamp(a.z+a.vz*dt,2,w.depth-2)
+  proposal.x=a.x+a.vx*dt;proposal.z=a.z+a.vz*dt
+  if(w.spaceTime?.lane?.on)w.spaceTime.motion(a,dt,proposal)
+  const x=clamp(proposal.x,2,w.size-2),z=clamp(proposal.z,2,w.depth-2)
   const water=w.water.level(a.x,a.z)
   const wet=water>w.height(a.x,a.z)+.23&&!w.water.frozen?.(a.x,a.z)
   const proposed=surface(x,z),stranded=wet||burning(a.x,a.z)||w.clearAt(a.x,a.z)
@@ -678,7 +681,7 @@ export function createLife(T,scene,w){
   if(wet&&a.y<=floor+(bird?1.28:0)&&t>=(a.splash||0)){
    // Flooding may catch an entire herd at once. Stagger their wakes
    // while still letting every low pass startle the school beneath it.
-   if(t>=splashAt){w.ripple?.(a.x,a.z,bird?.034:.22,bird?.62:1.1);splashAt=t+.28}
+   if(clock>=splashAt){w.ripple?.(a.x,a.z,bird?.034:.22,bird?.62:1.1);splashAt=clock+.28}
    if(bird)shoal.disturb(a.x,a.z,4.5,.15)
    a.splash=t+(bird?1.6:.72)
   }
@@ -711,9 +714,15 @@ export function createLife(T,scene,w){
   batch.begin()
   for(const a of actors){
    if(range(a,p.x,p.z)>185)continue
-   move(a,dt,t,p,f,period===2)
+   // Preserve each gait's phase on either side of a time field. Bound
+   // accelerated simulation steps and still upload only one pose.
+   const elapsed=w.spaceTime?dt*w.spaceTime.pace(a.x,a.y,a.z):dt
+   a.clockOffset+=elapsed-dt
+   const local=t+a.clockOffset
+   const count=elapsed>dt?Math.min(8,Math.ceil(elapsed*16)):1
+   for(let j=count-1;j>=0;j--)move(a,elapsed/count,local-j*(elapsed/count),p,f,period===2)
    if(Math.abs(a.y-p.y)<160){
-    pose(a,w,t,dt,period===2)
+    pose(a,w,local,elapsed,period===2)
     batch.illuminate(a.rig)
    }
   }

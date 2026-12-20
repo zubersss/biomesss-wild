@@ -151,7 +151,7 @@ test('Incremental shading, normals and elevations match a full refresh at edges 
   const g=groundFixture((x,z)=>7+.75*Math.sin(.24*x+z*.59));
   for(const alt of [10,450]){
     g.move(alt);
-    for(const [x,z,h] of [[0,73,24],[63,65,22],[64,65,43],[107,66,18],[122,114,35],[256,256,14]]){
+    for(const [x,z,h] of [[0,73,24],[63,65,22],[64,65,43],[107,66,18],[122,114,35],[256,256,14],[31,228,19],[35,236,15],[236,253,16]]){
       const k=z*g.world.cols+x;
       g.world.heights[k]=h+alt*.015;g.world.changed.add(k);
     }

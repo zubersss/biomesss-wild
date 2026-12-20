@@ -406,14 +406,17 @@ export function createFracture(T,scene,w){
     for(let i=0;i<count;i++){
       const p=parts[i];
       p.support=false;
-      if(f||p.held)fieldForce(p,f,dt,sin,cos);
+      const h=w.spaceTime&&w.spaceTime.zone.scale!==1?Math.min(.04,dt*w.spaceTime.pace(p.x,p.y,p.z)):dt;
+      const gravity=w.gravity?.sites.length?w.gravity.weight(p.x,p.z):1;
+      if(gravity<0)p.asleep=p.rest=0;
+      if(f||p.held)fieldForce(p,f,h,sin,cos);
       if(!p.asleep){
-        if(!p.held)p.vy-=dt*(p.flight>0?5.5:15);
+        if(!p.held)p.vy-=h*gravity*(p.flight>0?5.5:15);
         q.set(p.qx,p.qy,p.qz,p.qw);
-        rotation.setFromAxisAngle(axis.set(p.ax,p.ay,p.az),p.spin*dt);
+        rotation.setFromAxisAngle(axis.set(p.ax,p.ay,p.az),p.spin*h);
         q.premultiply(rotation).normalize();
         p.qx=q.x;p.qy=q.y;p.qz=q.z;p.qw=q.w;
-        moveBody(w,p,dt,supportRadius(p));
+        moveBody(w,p,h,supportRadius(p));
       }
       if(!p.held&&!p.flight)pair(p,i);
     }

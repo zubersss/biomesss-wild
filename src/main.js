@@ -74,7 +74,7 @@ async function start(){
  const light=createLight(scene,world,renderer,params.get('shadow')!=='0',await packs,{
   phone,mirror:params.get('mirror')!=='0',atmosphere:params.get('air')!=='0',
   caustics:params.get('caustics')!=='0',waterlight:params.get('waterlight')!=='0',
-  cloudlight:params.get('cloudlight')!=='0',
+  cloudlight:params.get('cloudlight')!=='0',airlight:params.get('airlight')!=='0',
   cloudshade:params.get('cloudshade')!=='0',leaflight:params.get('leaflight')!=='0'
  })
  // Reserve the practice keep's footprint when planting the village.
@@ -92,7 +92,7 @@ async function start(){
  world.debrisParticles=grains.emit
  const field={mode:'idle',x:0,y:0,z:0,dx:0,dy:0,dz:-1,radius:20,strength:0}
  const nature=createNature(T,scene,world,meadow)
- const g={nature,world,scene,camera,renderer,p,aim,grains,visuals,guardian,life,meadow,field,rocks,strata,light,frame:0,radius:20,bench,preview,note,
+ const g={nature,world,scene,camera,renderer,p,aim,grains,visuals,guardian,life,meadow,field,rocks,strata,light,hero,frame:0,radius:20,bench,preview,note,
   key:'gather',guard:0,weather:0,rain:0,wetness:afterRain?1:0,shake:0,period:0,time:0,slow:0,paused:false,
   info:()=>[renderer.backend.isWebGPUBackend?'WebGPU':'WebGL2',grains.stats.capacity.toLocaleString()+' slots',g.fps+' fps',renderer.domElement.width+' × '+renderer.domElement.height].join('   ·   '),
   save(){
@@ -141,6 +141,7 @@ async function start(){
   else p.vy-=(19.6-13*nature.lift(p))*dt
   p.x=clamp(p.x+dt*p.vx,1,world.size-1);p.z=clamp(p.z+dt*p.vz,1,world.depth-1)
   p.y=Math.min(620,p.y+p.vy*dt)
+  g.spaceTime.motion(p,dt)
   world.pushOut(p)
   const ceiling=strata.ceiling(p.x,p.z)
   if(p.y<=ceiling&&p.y+1.92>ceiling){p.y=ceiling-1.92;p.vy=Math.min(p.vy,0)}
@@ -163,8 +164,9 @@ async function start(){
   const steps=Math.max(2,Math.ceil(peak*dt/.66))
   for(let i=0;i<steps;i++)move(dt/steps)
   project()
-  const sim=dt*(g.slow>0?.24:1)
+  const sim=dt
   g.time+=sim;g.shake*=Math.exp(-dt*7)
+  hero.step(dt,g.time,p,g.casting,catalog.get(g.activeSpell||g.key).color,g.activeSpell||g.key,world,strata,field,g.weather)
   g.updateMagic(sim)
   g.wetness=biome==='snow'?0:rainFilm(g.wetness,g.rain,light.night,sim)
   g.sound.step()
@@ -173,16 +175,17 @@ async function start(){
   rocks.step(sim,field)
   timberShade?.step(camera.position)
   dust(sim,camera,field,g.time,g.weather)
-  guardian.step(sim,g.time,p,g.guard>0,visuals.burst)
+  const targetBoss=guardian.position
+  const bossTime=guardian.active?sim*g.spaceTime.pace(targetBoss.x,targetBoss.y,targetBoss.z):sim
+  guardian.step(bossTime,g.time,p,g.guard>0,visuals.burst)
   if(p.health<=0){g.journey(512,512);g.guard=1.5;note('You fell · back in the meadow')}
   life.step(sim,g.time,p,field,g.period,g.rain)
-  hero.step(dt,g.time,p,g.casting,catalog.get(g.key).color,g.activeSpell||g.key,world,strata,field,g.weather)
   light.step(dt,g.time,p,camera,g.period,g.weather,g.power,g.nature,prime,g.wetness,field)
   meadow.night(light.night)
   meadow.step(sim,g.time,p,field,camera)
   petals.step(sim,g.time,p,field)
   grains.step(sim,g.time,p,field,g.weather)
-  visuals.step(sim,g.time,p,field,g.casting?g.key:'')
+  visuals.step(sim,g.time,p,field,g.casting?g.activeSpell||g.key:'')
   renderer.info.reset()
   light.reflection?.capture(camera)
   renderer.render(scene,camera)

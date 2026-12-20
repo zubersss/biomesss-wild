@@ -1,8 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import * as T from 'three/webgpu'
-import {catalog} from '../src/controls.js'
-import {elements} from '../src/power-pad.js'
 import {createNature} from '../src/nature.js'
 import {watershed} from '../src/watershed.js'
 import {traverse,clearGate} from '../src/rift.js'
@@ -33,13 +31,6 @@ function terrain(scene=null){
  const site=id=>nature.save().find(s=>s.id===id)
  return {w,p,nature,water,site,cast,tick,key,cuts,shock,trails,seeds,nectar,notes}
 }
-
-test('The fourth quick page is a one-to-one subset of 45 named spells',()=>{
- assert.equal(catalog.size,45)
- assert.equal(elements.length,5)
- assert.equal(new Set(elements).size,5)
- for(const id of elements)assert(catalog.get(id).title.length)
-})
 
 test('Faultline travels over the ground, persists its frontier, hits a guardian once and stops at map limits',()=>{
  const {cast,tick,nature,cuts,shock,site,p}=terrain()

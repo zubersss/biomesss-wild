@@ -1083,12 +1083,16 @@ export class Structures {
     this.head.fill(-1);
     for(let i=0;i<this.parts.length;i++){
       const j=(this.cursor+i)%this.parts.length,p=this.parts[j];
+      const gravity=this.world.gravity?.sites.length?this.world.gravity.weight(p.x,p.z):1;
+      if(p.state===REST&&gravity<0){p.state=FREE;p.rest=0;}
       if(p.state===REST)p.support=false;
       if(p.state===FREE){
-        if(p.held)this._carry(p,f,dt);
-        if(!p.held)p.vy-=dt*(p.flight>0?5:15);
-        p.angle+=dt*p.spin;rotate(p);p.dirty=true;p.support=false;
-        moveBody(this.world,p,dt,bottom(p));
+        const clock=this.world.spaceTime;
+        const h=clock&&clock.zone.scale!==1?Math.min(.04,dt*clock.pace(p.x,p.y,p.z)):dt;
+        if(p.held)this._carry(p,f,h);
+        if(!p.held)p.vy-=h*gravity*(p.flight>0?5:15);
+        p.angle+=h*p.spin;rotate(p);p.dirty=true;p.support=false;
+        moveBody(this.world,p,h,bottom(p));
       }
       if((p.state===FREE&&!p.held&&!p.flight)||p.state===REST)this._contact(p,j);
     }

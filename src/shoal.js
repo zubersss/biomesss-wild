@@ -50,9 +50,10 @@ export function createShoal(w,batch){
  const groups=[{x:0,z:0,valid:false},{x:0,z:0,valid:false}]
  const fish=batch.rigs.trout.map((rig,i)=>({
   rig,i,group:groups[i%2],scale:.73+.57*((i*17)%13)/13,
-  x:0,y:0,z:0,vx:0,vz:0,vy:0,angle:0,beat:i,panic:0,curious:0,active:false,leaping:false
+  x:0,y:0,z:0,vx:0,vz:0,vy:0,angle:0,beat:i,panic:0,curious:0,active:false,leaping:false,clockOffset:0
  }))
  const stream={x:0,z:0}
+ const proposal={x:0,z:0}
  const deep=(x,z)=>x>2&&z>2&&x<w.size-2&&z<w.depth-2&&w.height(x,z)<-.69
  let lastX=-999,lastZ=-999,rev=-1,wake=0
  function reset(){
@@ -84,7 +85,7 @@ export function createShoal(w,batch){
     a.x=group.x+1.43*sin(angle);a.z=group.z+1.43*cos(angle)
     if(!deep(a.x,a.z)){a.x=group.x;a.z=group.z}
     a.y=w.water.level(a.x,a.z)-.37;a.vx=a.vy=a.vz=a.panic=a.curious=a.pull=0
-    a.angle=angle;a.leaping=false;a.cooldown=.68+a.i*1.14
+    a.angle=angle;a.leaping=false;a.cooldown=.68+a.i*1.14;a.clockOffset=0
    }
   }
  }
@@ -108,7 +109,7 @@ export function createShoal(w,batch){
    a.curious=seconds;a.lookX=x;a.lookZ=z
   }
  }
- function swim(a,dt,t,p,f){
+ function swim(a,dt,t,p,f,display){
   if(!deep(a.x,a.z)){a.active=false;a.group.valid=false;lastX=-999;return}
   let ice=w.water.frozen?.(a.x,a.z)
   a.panic=max(0,a.panic-dt);a.curious=max(0,a.curious-dt);a.cooldown-=dt
@@ -154,7 +155,9 @@ export function createShoal(w,batch){
   }
   const gain=1-exp(-dt*(mode==='whirl'?6.2:a.leaping?.54:3.5))
   a.vx+=gain*(vx-a.vx);a.vz+=gain*(vz-a.vz)
-  const x=a.x+a.vx*dt,z=a.z+a.vz*dt
+  proposal.x=a.x+a.vx*dt;proposal.z=a.z+a.vz*dt
+  if(w.spaceTime?.lane?.on)w.spaceTime.motion(a,dt,proposal)
+  const {x,z}=proposal
   if(deep(x,z)){
    a.x=x;a.z=z
    ice=w.water.frozen?.(x,z)
@@ -183,7 +186,7 @@ export function createShoal(w,batch){
    a.y+=(surface-depth-a.y)*(1-exp(-dt*4.7))
   }
   a.beat+=dt*(4.2+v*3.6)
-  if(a.y<surface-.4||near>64*64)return
+  if(!display||a.y<surface-.4||near>64*64)return
   const {root,spine,tail,fins}=a.rig
   root.position.set(a.x,a.y,a.z);root.scale.setScalar(a.scale)
   root.rotation.set(-clamp(a.vy*.32,-1,1)+.06*sin(a.beat*.4),a.angle,-clamp(turnRate*.34,-.5,.5),'YXZ')
@@ -197,6 +200,12 @@ export function createShoal(w,batch){
   if(p.y-w.height(p.x,p.z)>95)return
   wake=max(0,wake-dt)
   if(Math.abs(p.x-lastX)+Math.abs(p.z-lastZ)>22||rev!==w.version)seed(p)
-  for(const a of fish)if(a.active)swim(a,dt,t,p,f)
+  for(const a of fish)if(a.active){
+   const elapsed=w.spaceTime?dt*w.spaceTime.pace(a.x,a.y,a.z):dt
+   a.clockOffset+=elapsed-dt
+   const count=elapsed>dt?min(8,Math.ceil(elapsed*16)):1
+   for(let j=count-1;j>=0&&a.active;j--)
+    swim(a,elapsed/count,t+a.clockOffset-j*(elapsed/count),p,f,j===0)
+  }
  }}
 }

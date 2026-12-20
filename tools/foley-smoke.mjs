@@ -92,7 +92,7 @@ async function check(gl){
   const toggle=async label=>journal.getByRole('button',{name:'Sound '+label,exact:true}).tap()
   const checkMute=({peak})=>assert.ok(peak<1e-6,'Residual signal '+peak)
   assert.equal((await stats()).graphCount,0,'Audio initialized before a gesture')
-  await page.keyboard.press('2')
+  await page.keyboard.press('1')
   await page.waitForFunction(()=>foleyProbe.stats().state==='running')
   const ambient=await sample()
   assert.ok(ambient.rms>1e-5,'No ambient output')

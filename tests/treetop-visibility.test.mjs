@@ -35,6 +35,62 @@ function fixture(size=1024){
 }
 
 const key=m=>m.elements[12]+','+m.elements[14]
+
+test('A repack keeps untouched slots clean, while a moving hinge uploads its new pose',t=>{
+ const {grove,scene,look,step,records,far}=fixture()
+ t.after(()=>grove.dispose())
+ function frame(x){
+  // Move the camera far enough to trigger a new pack. Keep the full
+  // forest inside the frustum so no slots change just from the turn.
+  const frustum=look(0,-.8,x)
+  for(const plane of frustum.planes)plane.constant=1e6
+  step()
+ }
+ const skyline=scene.getObjectByName('Groves · skyline')
+ const versions=()=>[far,skyline].flatMap(m=>[m.instanceMatrix.version,
+  m.instanceColor.version,m.geometry.attributes.coating.version])
+ frame(0)
+ const trees=records(),before=versions()
+ frame(7)
+ assert.deepEqual(versions(),before)
+ assert.deepEqual(records(),trees)
+ const [x,y,z]=trees[0].elements.slice(12,15)
+ grove.damage(x,y,z,.25,1,'cut',1,0)
+ frame(0)
+ assert.ok(far.instanceMatrix.version>before[0])
+ assert.notDeepEqual(records()[0],trees[0])
+})
+
+test('Aerial bin bounds track local edits and recover after skipped terrain revisions',t=>{
+ const {world,grove,scene,p,step,records}=fixture(3072)
+ t.after(()=>grove.dispose())
+ scene.userData.treeCull=false
+ step()
+ const original=records(),tree=original[0]
+ const [x,,z]=tree.elements.slice(12,15)
+ const match=()=>records().find(m=>key(m)===key(tree))
+ let probes=0,height=-2
+ world.height=(u,v)=>{
+  probes++
+  return Math.abs(u-x)<.1&&Math.abs(v-z)<.1?height:5
+ }
+ function edit(u,v){
+  const revision=world.version++
+  world.lastTerrainEdit={x:u,z:v,r:3,revision,version:world.version}
+  step()
+ }
+ edit(x,z)
+ assert.equal(match(),undefined)
+ assert.ok(probes<original.length/4)
+ p.x=p.z=2600
+ height=5
+ edit(x,z)
+ edit(2600,2600)
+ p.x=514;p.z=498
+ step()
+ assert.deepEqual(records(),original)
+})
+
 test('The outer canopy reaches across valleys, tapers, and survives the 620 m climb',t=>{
  const {scene,p,grove,look,step}=fixture(3072)
  t.after(()=>grove.dispose())

@@ -11,7 +11,8 @@ const dark=[0x86532e,0x859ab0,0x344520,0x233c20,0x8f3425,0x3389a3,0x6494af,0xed4
 const colors=[0xdeb373,0xeff6ff,0x93913e,0x738038,0xdc934a,0xe5ffff,0xc6ecfa,0xffc349,0x987969,0xb78b50,0xcb9056];
 const modes=['idle','whirl','gather','lift','push','crush','throw','drift','fire','rain','ice','impact','splash','vine'];
 const batch=16, extra=16+8*batch, air=extra+4, travel=air+4, profiles=travel+4;
-const waterProfiles=profiles+4*materials.length,lake=waterProfiles+hydro.length,patch=lake+4+10*8,size=patch+4;
+const waterProfiles=profiles+4*materials.length,lake=waterProfiles+hydro.length,patch=lake+4+10*8;
+const zones=patch+4,size=zones+20;
 // Drag per second, downward acceleration, restitution and wind coupling.
 // Gravity acts on all solid particles. Drag creates different terminal
 // velocities. Heat provides buoyancy for fire and suspended ash.
@@ -29,7 +30,8 @@ struct Source { origin:vec4f, shape:vec4f }
 struct Frame {
   center:vec4f, heading:vec4f, tick:vec4f, span:vec4f, sources:array<Source,16>, bed:vec4f,
   air:vec4f, travel:vec4f, profiles:array<vec4f,${materials.length}>,
-  hydro:array<vec4f,${materials.length}>,lake:vec4f,surge:array<vec4f,20>,clearance:vec4f
+  hydro:array<vec4f,${materials.length}>,lake:vec4f,surge:array<vec4f,20>,clearance:vec4f,
+  clockCenter:vec4f,localTime:vec4f,gravity:array<vec4f,3>
 }
 @group(0) @binding(0) var<uniform> f:Frame;
 @group(0) @binding(1) var<storage,read_write> places:array<vec4f>;
@@ -68,7 +70,7 @@ fn clipSpeed(v:vec3f,limit:f32)->vec3f{
 fn simulate(@builtin(global_invocation_id) id:vec3u){
   let i=id.x;
   if(i>=u32(f.span.w)){return;}
-  let dt=f.tick.x;
+  var dt=f.tick.x;
   let t=f.tick.y;
   let mode=u32(f.tick.z);
   let strength=f.heading.w;
@@ -133,6 +135,16 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
   }
   var kind=u32(v.w);
   let tint=fract(v.w);
+  if(f.clockCenter.w>0.){
+    let zone=distance(p.xyz,f.clockCenter.xyz)/f.clockCenter.w;
+    dt=min(.085,dt*mix(f.localTime.x,1.,smoothstep(.5,1.,zone)));
+  }
+  var gravity=1.;
+  for(var j=0u;j<u32(f.localTime.y);j++){
+    let g=f.gravity[j];
+    let offset=(p.xz-g.xy)*g.z;
+    gravity+=g.w*clamp(3.*(1.-dot(offset,offset)),0.,1.);
+  }
   let delta=center-p.xyz;
   let dist2=dot(delta,delta);
   let held=p.w<0.;
@@ -169,7 +181,7 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     breeze+=flow*(1.+.56*gust);
   }
   let drag=select(grain.x*(.82+.38*tint),4.1,fine);
-  let weight=select(grain.y,1.75+gust*1.4,fine);
+  let weight=select(grain.y,1.75+gust*1.4,fine)*clamp(gravity,-.1,5.);
   speed=(speed+dt*(drag*breeze-vec3f(0,weight,0)))/(1.+dt*drag);
   if((mode==9u||mode==10u)&&flame&&dist2<radius*radius){life=min(life,.15);}
   if(mode==2u&&(dist2<radius*radius*1.4||held)){
@@ -505,7 +517,7 @@ function cpuBank(world,position,velocity){
   const random=Math.random;
   function step(f,n){
     clearance(f,n);
-    const dt=f[8],t=f[9],mode=f[10],r=f[3],power=f[7];
+    const frame=f[8],t=f[9],mode=f[10],r=f[3],power=f[7];
     let source=16;
     for(let j=0;j<f[13];j++){
       while(j>=f[source+3])source+=8;
@@ -534,6 +546,7 @@ function cpuBank(world,position,velocity){
     }
     for(let i=0;i<n*4;i+=4){
       if(!p[i+3])continue;
+      const dt=f[zones+3]>0?Math.min(.085,frame*world.spaceTime.pace(p[i],p[i+1],p[i+2])):frame;
       const x=f[0]-p[i],y=f[1]-p[i+1],z=f[2]-p[i+2],dist=x*x+y*y+z*z;
       let kind=Math.floor(v[i+3]);
       const seed=v[i+3]-kind,held=p[i+3]<0;
@@ -560,7 +573,8 @@ function cpuBank(world,position,velocity){
         bz+=boost*(1.7*eddy-.82*flutter+1.95*(seed-.5));
       }
       const k0=4*kind,wind=aero[k0+3];
-      const drag=fine?4.1:aero[k0]*(.82+.38*seed),weight=fine?1.75+1.4*f[air+3]:aero[k0+1];
+      const gravity=f[zones+5]?world.gravity.weight(p[i],p[i+2]):1;
+      const drag=fine?4.1:aero[k0]*(.82+.38*seed),weight=(fine?1.75+1.4*f[air+3]:aero[k0+1])*gravity;
       const resistance=1/(1+dt*drag);
       v[i]=(v[i]+dt*drag*bx)*resistance;
       v[i+1]=(v[i+1]+dt*(drag*by-weight))*resistance;
@@ -891,9 +905,23 @@ export async function createGrains(THREE,renderer,scene,world,capacity=131072){
     const reciprocal=(m===6||m===7)&&(f[10]===2||f[10]===m)&&dt>0&&
       dx*dx+dy*dy+dz*dz<=limit*limit ? 1/dt:0;
     f[travel]=dx*reciprocal;f[travel+1]=dy*reciprocal;f[travel+2]=dz*reciprocal;
-    f[0]=x;f[1]=y;f[2]=z;f[3]=r;
+    // Only the local patch emits visible grains. Existing airborne grains
+    // anywhere in a wide wind or cold snap still feel the original field.
+    const reach=field?.reach;
+    f[0]=reach?field.centreX:x;f[1]=y;f[2]=reach?field.centreZ:z;f[3]=reach||r;
     f[4]=field?.dx||0;f[5]=field?.dy||0;f[6]=field?.dz||0;f[7]=strength;
     f[8]=dt;f[9]=time;f[10]=m;f[11]=serial++%1048576;
+    const zone=world.spaceTime?.zone,sites=world.gravity?.sites;
+    f[zones+3]=0;
+    if(zone&&zone.scale!==1&&zone.radius>0){
+      f[zones]=zone.x;f[zones+1]=zone.y;f[zones+2]=zone.z;
+      f[zones+3]=zone.radius;f[zones+4]=zone.scale;
+    }
+    f[zones+5]=sites?.length||0;
+    for(let i=0;i<f[zones+5];i++){
+      const s=sites[i],j=zones+8+4*i;
+      f[j]=s.x;f[j+1]=s.z;f[j+2]=1/s.r;f[j+3]=s.delta;
+    }
     f[12]=start;f[13]=total;f[14]=queued;f[15]=active;
     delay-=dt;
     const collect=watch>0&&!reading&&delay<=0;

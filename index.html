@@ -10,14 +10,17 @@
 <button id="boost" class="tc-btn tc-boost" aria-label="Extra Fast Flight" aria-keyshortcuts="B" aria-pressed="false" title="Extra Fast Flight (B)"></button>
 <button id="jump" class="tc-btn tc-jump" aria-label="Jump or rise"></button>
 </div>
-<label id="range" class="tc-size"><output>20 m</output><input aria-label="Reach in metres" type="range" min="4" max="50" value="20"></label>
+<label id="range" class="tc-size"><output>20 m</output><input aria-label="Reach" type="range" min="0" max="100" step=".001" value="20"></label>
+<label id="depth" hidden class="tc-size"><output>30 m</output><input aria-label="Cut depth in metres" type="range" min="1" max="100" value="30"></label>
 <div id="sheet" hidden role="dialog" aria-label="Spell wheel"><div id="wheel"></div><div id="choices"></div></div>
 <div id="journal" hidden><section><button id="close" aria-label="Close">×</button><div class="eyebrow">BIOMESSS &nbsp; / &nbsp; WILD</div><h1>The field journal</h1>
 <nav id="places"></nav><nav id="journeys" aria-label="Travel within this biome"></nav><p>Drag left to move, right to look. Tap the wing to fly. Tap the double chevron for Extra Fast Flight. Tap it again for normal speed, or tap the wing to land. Hold the arrow to rise. Aim down and move to descend.</p>
-<p>Tap a power on the arc. The dots switch pages. Hold the large pad to cast, slide to aim a throw, or release gently to drop what you gathered. Drag the right slider to change reach.</p>
-<p>Slide Flame for a fireball, Bloom for a trail or Slow time toward you to rewind. At 4 m Gather opens a black hole and Bloom raises giants. Double-tap the pad for alternate powers. Spells lists every move.</p>
-<p>Keyboard &nbsp; WASD · F flight · B Extra Fast Flight · Space rise · E spells · Hold R to cast · Shift to throw</p>
-<p>Fourth quick page or Shift + 1–5 &nbsp; Faultline · Slipstream · Sun vent · Glow swarm · Rain bridge</p>
+<p>Choose a power on the arc. Tap the dots for the other five or the sword for three blade techniques. Tap Spells for the nine spells and a guide to every power. The right slider sets reach. Heaven Splitter adds a second slider for depth.</p>
+<p>Tap the pad for a quick cast. Slide immediately to steer. With Wind, Fire, Gather or Bloom, hold still for half a second before sliding to send a tornado, fireball, throw or overgrowth. Release Gather in the center to let it drift.</p>
+<p>Double tap and hold Fire to put flames out, Gather for a gravity field, Storm for ball lightning or Bloom to revive. Hold Gather or Bloom at 4 m for a black hole or giant trees. Drag the sword pad to aim. Rest your finger on the sword button to cancel a cut.</p>
+<p>Tap the sun to cycle through Orb, Day, Night and Clear. Double tap the Orb pad to change time of day across the valley.</p>
+<p>Keyboard &nbsp; WASD move · F flight · B Extra Fast Flight · Space rise · Q or E spells · 1–5 choose · P next page · G sword · L light · [ ] reach · , . cut depth</p>
+<p>Hold R to cast. Use arrows to steer and 6–9 to change strength. Hold Shift on release to send straight ahead.</p>
 <nav><button id="day">Change sky</button><button id="expand">Full screen</button><button id="save">Save valley</button><button id="reset">Restore valley</button></nav>
 <nav><button id="trial">Phone test</button><button id="stress">1M stress test</button></nav><p id="info"></p></section></div></div>
 <div id="load"><i>✧</i><h1>Wild Nightfall</h1><p>Opening the valley…</p></div>

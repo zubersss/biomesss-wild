@@ -12,6 +12,15 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 ## Integrated
 
+### Biomesss powers and the living prairie, Dec 20
+
+- [Practice casting](https://zubersss.github.io/biomesss-wild/nightfall/?demo=1) with two elemental pages, sword, sun and nine-spell book. The 39 selections include alternate modes. The controls and timing come from Biomesss at `63970cd`. Casts use the traveller's animated glove. Wild-only spells are absent from both the selector and cast dispatch. Saved natural objects such as lilies in the practice garden still work.
+- On a keyboard use 1–5 to select, P for the next page, G for sword, L for Light, R to cast and arrows to steer. A stroke before 450 ms steers immediately. Hold first, then slide to send a charged spell. A second tap within 350 ms activates the alternate action on Gravity, Storm, Bloom, Light or Fire. Keep Gravity or Bloom still at the minimum size for 2.2 seconds for a black hole or giant trees.
+- A sideways early Gravity stroke pulls into the reticle. Gravity fields last 30 seconds. Tap Storm for Skystrike, hold for weather and double tap for ball lightning. Tap Space to blink, hold to fold a path or pull down to stretch it. Time changes the pace of objects in its zone. Rewind restores the last recorded world edit. It does not replay the entire simulation.
+- Wide Bloom and Revive spread in 32 m tiles, with saveable progress. Large winds influence existing grains over their full disk. Ground interaction for wide weather resolves near the visitor, with a 50 m water brush and a 125 m wind brush. The water simulation retains its 6,400-cell limit. A whole-map climate does not simulate every puddle at once.
+- The prairie has 40% more blades nearby and 31% more in the middle distance with the same grass draw count. The aerial field uses wind-dependent cover. [Fly at 300 m](https://zubersss.github.io/biomesss-wild/nightfall/?demo=1&alt=300) to check distant trees, smoother terrain normals and the extended ridgelines. [Compare the sky](https://zubersss.github.io/biomesss-wild/nightfall/?outlook=1&alt=590&sky=1) with `airlight=0` to disable projected shade and the aerial light fit.
+- Build the sky table offline with `node tools/sky-veil.mjs`. Use `--check` to compare against denser reference integration. The near cloud bank uses 16 samples per vertex while flying through it. High-altitude terrain smooths the normal on coarse interior vertices. The 2 m shared edge and fan samples keep the same lighting after an edit.
+
 ### Fast Flight, cloud interaction and the distant valley
 
 - Tap the double chevrons above the wing or press **B** to start Fast Flight. Tap again to cruise. The wing or **F** lands. The joystick and rise button still steer and ascend. Velocity builds smoothly toward 120 m/s forward or 84 m/s up. The collision probes subdivide the motion. The new hood, sleeves and back folds use one 5,312-triangle skin with 71 joints.
@@ -65,7 +74,7 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 [Sever the keep](https://zubersss.github.io/biomesss-wild/nightfall/?breach=1) starts an unsaved Prairie scene. Tap once to break the tower supports. The roof next door is outside the cut radius. The falling section must physically reach it to do damage. After the impact, the regular controls return for experimenting with the rubble. Reload to repeat.
 
-- Bore can cross a foundation while the roof of a passage is intact. Ground edits check the bearing points, damaged walls admit the player and a moving section can strike a second building. A burst of impacts produces one directed splash per brief interval. Large terrain edits share a compact dependency mask for the normals, diffuse horizon and directional ridge samples.
+- Existing tunnels can cross a foundation while the roof of a passage is intact. Ground edits check the bearing points, damaged walls admit the player and a moving section can strike a second building. A burst of impacts produces one directed splash per brief interval. Large terrain edits share a compact dependency mask for the normals, diffuse horizon and directional ridge samples.
 - The village still uses three instanced draws. The block batch has one packed 512 × 256 surface atlas with mips. Try `craft=0` to isolate material detail. Keep updates merge pending attribute ranges so the rotating mill cannot discard a newly summoned tower before the renderer consumes it.
 - Deer regroup, swifts rest at dusk and fish scatter around splashes. The sound graph starts on input, with three ambient noise layers and eight effect slots. The tests check audible signal levels and the pause and mute controls. Benchmarks keep sound disabled.
 - The water columns use 0.15, 1 and 4 metre depths selected from a 76-case A100 sweep. The four ripple slots integrate group velocity and dispersion as the water depth changes. The shader warms up with one degenerate triangle behind the loading curtain. The dust pool fades with the simulated mass remaining at five ages, from the four-seed 384³ study. Lightning, flying debris, impacts and currents share their physical locations with the sound system. These are reduced models for the phone.
@@ -84,7 +93,7 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 ### Earlier Nightfall work
 
-Water reflects nearby objects at the selected water level. The sky, heightfield trace and ripples still work without the auxiliary view. Terrain edits update the ridge angles, diffuse horizon, water height data and grain collision buffer. Calibrated atmosphere and water tables are in `src/skylight.js`, with the reproducer in `tools/nightfall-sky.py`. The 45 spells include five on the fourth page. Trees, buildings, falling timber, wildlife, fish, swifts and ice interact with the new effects.
+Water reflects nearby objects at the selected water level. The sky, heightfield trace and ripples still work without the auxiliary view. Terrain edits update the ridge angles, diffuse horizon, water height data and grain collision buffer. Calibrated atmosphere and water tables are in `src/skylight.js`, with the reproducer in `tools/nightfall-sky.py`. Trees, buildings, falling timber, wildlife, fish, swifts and ice interact with elemental effects.
 
 ## Verify
 
@@ -117,6 +126,10 @@ node tools/refraction-smoke.mjs gl waterlight
 node tools/refraction-smoke.mjs gpu waterlight
 python tools/caustic-reference.py --quick
 node tools/grains-smoke.mjs
+node tools/powers-smoke.mjs
+node tools/powers-smoke.mjs gl
+node tools/storm-smoke.mjs
+node tools/storm-smoke.mjs gl
 node tools/route.mjs
 node tools/route.mjs million
 node tools/collapse-smoke.mjs gpu

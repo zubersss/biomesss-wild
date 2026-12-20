@@ -2,7 +2,7 @@
 
 [Visit the Moon Garden](https://zubersss.github.io/biomesss-wild/nightfall/?garden=1) · [Compare dusk](https://zubersss.github.io/biomesss-wild/nightfall/?garden=1&sky=1)
 
-Start among the floating lilies. Try a gust across the bridge, freeze the water at its source, then melt it with a Sun vent. The garden is a practice scene with saving disabled.
+Start among the floating lilies. Try a gust across the bridge, freeze the water at its source, then melt it with Fire. The garden is a practice scene with saving disabled.
 
 [Play Nightfall](https://zubersss.github.io/biomesss-wild/nightfall/) · [Try one million grains](https://zubersss.github.io/biomesss-wild/nightfall/?million=1) · [Run the Prairie and Dunes stress test](https://zubersss.github.io/biomesss-wild/nightfall/?bench=all&million=1)
 
@@ -12,47 +12,36 @@ Wild is an independent mobile browser game and physics playground. The original 
 
 ## Try the world
 
-- Drag on the left to move and on the right to look. The wing switches flight on and off. Rise with the arrow. To descend, look down and move forward. On a keyboard use WASD, F, Space, E and R.
-- Tap the icons above the pad to choose a power. Tap the selected icon again to cycle its actions. The dots change pages. The sword brings up blade actions and the sun selects Lantern or Sunshift. Open Spells for all 45 named actions. Drag the upright slider from 4 to 50 m. Hold the large pad to charge. Slide up to throw forward, sideways to redirect, or release gently to drift. Keyboard users hold R and release with Shift to throw.
-- Hold Gather over water, then throw onto dry ground. Use Water on a fresh crater, freeze the pool with Ice and strike it with heavy debris. A gust moves surface water. Try flying to the Jade wheel from the journal, directing a gust at the sails, then cutting its support.
-- Run through the flower beds at spawn. Stems bend, coloured petals fly and a wave travels through adjacent flowers. Use Bloom to restore a damaged field. Sound turns on with the first interaction and can be muted in the journal.
-- Pick Ember → Sunfall, aim at a slope, charge and release. Move near the rubble, then use Gravity → Gather and throw it toward a house. Try Blade → Sever halfway up the tower. Raise Keep places a replacement tower. Life → Revive repairs local terrain and buildings.
-- Space → Bore opens a passage in sufficiently thick ground. Try Rewind after an edit. Rift places two connected doors. Freefall creates a vertical loop. Portal images are stylized.
-- Select the biome name to open the journal. Each biome has one guardian. Time Blade → Riposte just before a shot lands. The journal also controls audio, sky and local saves. Each world uses its own browser storage key. The benchmarks never write your valley.
-- [Shoreline practice](https://zubersss.github.io/biomesss-wild/nightfall/?shore=1) opens a fresh lakeside area without reading or writing your saved valley. Hold Gather and slide up off the seal to throw. Pickups sample droplets on water and loose material on land. A moving bundle checks its path for masonry, guardians, ground, tunnel roofs and the water surface. An impact scatters its held particles. Heavy fragments splash, slow underwater and sink. Reflections respond with ripples and foam. The lake still has a fixed water level.
-- A second crater can remove support under settled rubble. Affected fragments wake and settle again. Undisturbed fragments stay asleep. Use `node tools/shore.mjs` to test the actual touch interaction, release and save isolation on both renderers.
+- Drag on the left to move and on the right to look. Tap the wing for flight. Tap the double chevrons for extra speed. Rise with the arrow, or look down and fly forward to descend. On a keyboard use WASD, F, B and Space.
+- Tap the dots to switch between Wind, Fire, Water, Gravity and Ice on page one, and Storm, Mist, Bloom, Time and Space on page two. The sword switches to three cuts. The sun cycles through Orb, Local Day, Local Night and Clear. Open **Spells** to find nine spells and the wheel of 39 actions and modes.
+- Drag the vertical slider to set the area or blade reach. Hold the pad to charge. Slide up to send forward or sideways to redirect. With a keyboard use 1–5 on the current page, P to switch pages, G for the blade, L for Light and E or Q for Spells. Hold R and use the arrows to steer. Release R with Shift to throw forward.
+- Pick Sunfall and aim at a slope. Hold Gather over the rubble and slide forward to throw it. Use Sever halfway up the tower and Raise Keep to replace it. Life → Revive repairs terrain and buildings. Wide effects take time to sweep through the valley.
+- Hold Gather over water and throw it onto dry ground. Pour water into a crater, freeze the pool with Ice and strike it with heavy debris. A gust moves surface water. [Practise at the shore](https://zubersss.github.io/biomesss-wild/nightfall/?shore=1) without changing your saved valley.
+- Run through the flower beds. Stems bend, petals fly and a wave travels through nearby flowers. Use Bloom to restore a damaged field.
+- Tap Space on the second page to blink. Hold to fold a path, or pull down to stretch it. Try Rewind after an edit. Rift places two connected doors. Freefall creates a vertical loop.
+- Select the biome name to open the journal. Each biome has one guardian. Use Riposte just before a shot lands. The journal also controls audio, sky and local saves. Each world uses its own browser storage key. The benchmarks never write your valley.
 
-## Fourth quick page
+## Casting shortcuts
 
-The dots next to the pad switch pages. You can also use Shift and the indicated number.
+An early slide steers immediately. Wait about half a second before sliding to send a charged cast. Double taps must land less than 350 ms apart.
 
-| Key | Power | Try it |
-| --- | --- | --- |
-| 1 | Faultline | Aim through a ridge to open a chain of fractures. Pour water into the new channel. |
-| 2 | Slipstream | Send a moving gust across petals, rubble or a lake full of lilies. |
-| 3 | Sun vent | Thaw an icy stream and jump into its rising column. |
-| 4 | Glow swarm | Lead fireflies through a meadow to pollinate flowers. Watch where the animals go. |
-| 5 | Rain bridge | Cast on liquid, then choose an outlet within 64 m. Wind bends the stream. Freeze either end to interrupt it. |
-
-## Master pad shortcuts
-
-| Selected action | Hold and slide | Double tap | At 4 m |
-| --- | --- | --- | --- |
-| Gather | Throw | Lift | Black hole |
-| Whirl | Moving whirlwind | | |
-| Flame | Fireball | Quench | |
-| Bloom | Overgrowth | Revive | Giant trees |
-| Slow time | Slide down to rewind | | |
-| Skystrike | | Ball lightning | |
-| Lantern | | Sunshift | |
-| Ice | | Frost nova | |
-| Rift | | Freefall | |
+| Action | Early slide | Hold and slide | Double tap | Hold at 4 m |
+| --- | --- | --- | --- | --- |
+| Gravity | Lift, crush or pull sideways | Throw gathered material | Gravity field | Black hole |
+| Wind | Stream | Send tornado | | |
+| Fire | Fire stream | Fireball | Extinguish | |
+| Water | Surge | Surge | | |
+| Ice | Ice wall | Ice wall | | |
+| Storm | Lightning chain | Lightning chain | Ball lightning | |
+| Bloom | Growth | Overgrowth | Revive | Giant trees |
+| Time | Down to rewind, otherwise fast forward | Same | | |
+| Light orb | Send orb | Send charged orb | Change time of day | |
 
 ## Performance and scope
 
 - WebGPU starts with 196,608 slots for coarse pointers and 500,000 for fine pointers. `?million=1` requests a million. `?grains=500000` selects a custom limit. On WebGL2 or a failed GPU compute initialization the CPU handles up to 12,288 grains. Use `?gl=1`, `?fps=1`, `?shadow=0` or `?cold=1` to compare. The pixel ratio is capped at 1.5 and the drawing buffer at 2,304,000 pixels. Add `?aa=1` to request multisampling.
 - The combined route samples both biomes at a target of 30 fps and reports actual frame intervals, p95, frames over 50 ms, live grains, moving grains, captured grains and submitted points. A slot can be submitted while inactive or outside the camera. A sparse subset also draws as flakes. `node tools/route.mjs million` runs the combined route in desktop Chrome. Results on a PC do not predict phone performance.
-- Each biome covers 4,096 × 3,840 m. World edits use a 2 m height grid with an extra solid layer for passages. Cuts can destroy the roof. This has geometric limits on overlapping tunnels. The lake is a fixed reservoir. A bounded shallow-water layer carries rain and meltwater across edited ground, with 6,400 active samples and saved depth and ice. Reflection rays sample sky, terrain and the lantern. Near water, an optional clipped mirror adds moving geometry. Toggle Water mirrors in the journal or initialize without it using `?mirror=0`. The sky switches to the hand-tinted gradient with `?air=0`. The Colab calculations in `tools/nightfall-sky.py` are stored in `src/skylight.js`. The device computes terrain bounce, ridge occlusion, nearby shadows, fire and lamp lighting.
+- Each biome covers 4,096 × 3,840 m. World edits use a 2 m height grid with an extra solid layer for passages. Cuts can destroy the roof. This has geometric limits on overlapping tunnels. The lake is a fixed reservoir. A bounded shallow-water layer carries rain and meltwater across edited ground, with 6,400 active samples and saved depth and ice. Reflection rays sample sky, terrain and the Light orb. Near water, an optional clipped mirror adds moving geometry. Toggle Water mirrors in the journal or initialize without it using `?mirror=0`. The sky switches to the hand-tinted gradient with `?air=0`. The Colab calculations in `tools/nightfall-sky.py` are stored in `src/skylight.js`. The device computes terrain bounce, ridge occlusion, nearby shadows, fire and lamp lighting.
 - Up to 192 terrain fragments and the building pieces use heavier contact physics. Airborne grains collide with terrain and respond to powers. They do not solve all pairwise contacts. In sand and snow, up to 512 sampled paths transfer a bounded volume from real pickup cells to real landing cells. Edits, rubble and vegetation persist in local saves. Airborne grains and active spell timers are transient. Fine debris can drift for up to a minute, subject to recapture, collisions and slot reuse.
 - Rebuild the curved sunflower mesh using the Blender command in tools/sunflower.py. The offline canopy experiment in tools/Wild-canopy.ipynb is optional. The game makes no hosted model or compute API calls.
 - Tests include `node tools/grains-smoke.mjs`, `node tools/interaction.mjs`, `node tools/interaction.mjs gl` and `node tools/check.mjs million`. The Chrome checks launch a private test context with local assets.

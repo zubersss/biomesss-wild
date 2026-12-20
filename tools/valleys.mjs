@@ -35,38 +35,44 @@ try{
  const status=await page.evaluate(()=>[wild.info(),wild.grains.stats.gpu,wild.life.actors.length])
  console.log(status);assert.equal(status[1],!gl);assert(status[2]>=20)
  await show('start')
- await page.tap('.tc-page');await page.tap('.tc-growth')
- assert.equal(await page.evaluate(()=>wild.key),'bloom')
- for(const group of [['aurora','lanterns','spring','reef','vine'],['fault','slip','vent','swarm','bridge']]){
-  await page.tap('.tc-page')
-  for(const id of group){
-   await page.tap('.tc-sel.tc-'+id)
+ for(const group of [
+  {wind:'whirl',fire:'fire',water:'rain',gravity:'gather',ice:'ice'},
+  {lightning:'storm',mist:'mist',growth:'bloom',time:'slow',space:'space'}
+ ]){
+  for(const [key,id] of Object.entries(group)){
+   await page.tap('.tc-sel.tc-'+key)
    assert.equal(await page.evaluate(()=>wild.key),id)
   }
+  await page.tap('.tc-page')
  }
  await show('quick')
- // Exercise the direct keyboard shortcuts synchronously, so the frame
- // controller can't pause the sandbox between the two keyboard events.
  const keys=await page.evaluate(()=>{
   const selected=[]
-  for(let i=1;i<=5;i++){
+  for(const code of ['Digit1','Digit2','Digit3','Digit4','Digit5','KeyL','KeyL','KeyL','KeyL']){
    wild.paused=false
-   for(const kind of ['keydown','keyup'])window.dispatchEvent(new KeyboardEvent(kind,{code:'Digit'+i,shiftKey:true}))
+   for(const kind of ['keydown','keyup'])window.dispatchEvent(new KeyboardEvent(kind,{code}))
    selected.push(wild.key)
   }
   return selected
  })
- assert.deepEqual(keys,['fault','slip','vent','swarm','bridge'])
- await page.tap('#dock > .tc-sword:not(.tc-sel)');await page.tap('.tc-sel:nth-of-type(5)')
- assert.equal(await page.evaluate(()=>wild.key),'shear')
- await page.tap('#choose');await page.tap('#wheel button:first-child');await page.tap('#choices button:first-child')
+ assert.deepEqual(keys,['whirl','fire','rain','gather','ice','light','localday','localnight','clear'])
+ await page.tap('#dock > .tc-sword:not(.tc-sel)')
+ for(const [i,id] of ['dash','split','slash'].entries()){
+  await page.locator('#dock .tc-sel:visible').nth(i).tap()
+  assert.equal(await page.evaluate(()=>wild.key),id)
+  assert.equal(await page.locator('#depth').isVisible(),id==='split')
+ }
+ await page.tap('#choose')
+ assert.equal(await page.locator('#choices.book button').count(),9)
+ await page.tap('#wheel button:first-child');await page.tap('#choices button:first-child')
  assert.equal(await page.evaluate(()=>wild.key),'gather')
  await page.evaluate(()=>{wild.paused=false;window.freezeAfter=wild.frame+1})
  const r=await page.locator('#cast').boundingBox()
  await page.evaluate(()=>{wild.paused=false;window.freezeAfter=wild.frame+15})
  await page.mouse.move(r.x+r.width/2,r.y+r.height/2);await page.mouse.down()
- await page.mouse.move(r.x+r.width/2+65,r.y+r.height/2)
  await page.evaluate(()=>{for(let i=0;i<19;i++)wild.updateMagic(1/20)})
+ await page.waitForTimeout(460)
+ await page.mouse.move(r.x+r.width/2+65,r.y+r.height/2)
  await show('gather')
  await page.mouse.up()
  assert(await page.evaluate(()=>wild.field.mode==='throw'&&wild.field.dx>.8))
@@ -123,7 +129,7 @@ try{
   }
   return used.size
  })
- assert.equal(spells,45)
+ assert.equal(spells,39)
  await show('spells')
  console.log(spells,'spells,',errors.length,'errors')
  assert.deepEqual(errors,[])

@@ -312,12 +312,19 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
   // Keep save IDs in generation order. Spatial bins accelerate local fire,
   // storms and healing, which formerly traversed the whole biome per cell.
   const unit=128,cols=Math.ceil(w.size/unit),rows=Math.ceil(w.depth/unit);
-  const bins=Array.from({length:rows*cols},()=>[]);
+  const bins=Array.from({length:rows*cols},()=>{
+    const list=[];
+    list.low=Infinity;list.high=-Infinity;list.size=0;list.version=w.version;
+    return list;
+  });
   const touched=new Set(),bending=new Set(),falling=new Set(),thermal=new Set(),moving=new Set();
   const bucket=(x,n)=>Math.min(n-1,Math.max(0,Math.floor(x/unit)));
   const bin=tr=>bins[bucket(tr.z,rows)*cols+bucket(tr.x,cols)];
   function indexTree(tr,i){
-    tr.id=i;bin(tr).push(tr);
+    const list=bin(tr);
+    tr.id=i;list.push(tr);
+    list.low=Math.min(list.low,tr.y);list.high=Math.max(list.high,tr.y);
+    list.size=Math.max(list.size,tr.k);
     // Keep the resting transform for each tree. Only a live hinge or
     // a gust needs to compose a new rotation when repacking the view.
     const c=Math.cos(tr.yaw),s=Math.sin(tr.yaw);
@@ -619,11 +626,12 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     trees.push(tr);indexTree(tr,tr.id);
     dirty=true;
   }
-  function bloom(x,z,r,giant){
+  function bloom(x,z,r,giant,clip){
     let nearby=false;
     visit(x,z,Math.max(r,4),tr=>{
       const d=(tr.x-x)**2+(tr.z-z)**2;
-      if(d<=r*r){
+      if(d<=r*r&&(!clip||(tr.x-clip.x)**2+(tr.z-clip.z)**2<=clip.r*clip.r)&&
+        (tr.hp!==1||tr.fall||tr.ice||tr.heat||tr.charred||tr.shatter)){
         tr.hp=1;tr.fall=tr.ice=tr.heat=0;tr.charred=tr.shatter=false;
         touched.delete(tr.id);thermal.delete(tr);falling.delete(tr);dirty=true;
       }
@@ -673,12 +681,18 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
       tr.fall=age;tr.dir=dir;tr.charred=!!charred;falling.add(tr);
     }
   }
-  let generation=0,radius=0;
+  let generation=0,radius=0,reuse=false;
   function write(tr,m,i){
     const age=tr.fall;
     const k=tr.fade;
     if(!age&&!tr.bx&&!tr.bz){
-      obj.matrix.set(tr.xx*k,0,tr.xz*k,tr.x, 0,tr.k*k,0,tr.y, tr.zx*k,0,tr.zz*k,tr.z, 0,0,0,1);
+      // The ordinary upright case is a scaled yaw. Write directly to
+      // the column-major instance buffer, including zeros left by a hinge.
+      const a=m.instanceMatrix.array,j=i*16;
+      a[j]=tr.xx*k;a[j+1]=0;a[j+2]=tr.zx*k;a[j+3]=0;
+      a[j+4]=0;a[j+5]=tr.k*k;a[j+6]=0;a[j+7]=0;
+      a[j+8]=tr.xz*k;a[j+9]=0;a[j+10]=tr.zz*k;a[j+11]=0;
+      a[j+12]=tr.x;a[j+13]=tr.y;a[j+14]=tr.z;a[j+15]=1;
     }else{
       obj.position.set(tr.x,tr.y,tr.z);
       // Yaw the hinge first so diagonal cuts lean outward without corkscrewing.
@@ -688,12 +702,13 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
         obj.rotateY(tr.yaw-Math.PI*.5+tr.dir);
       }else obj.rotation.set(tr.bz||0,tr.yaw,-(tr.bx||0),'ZXY');
       obj.scale.set(tr.width*k,tr.k*k,tr.breadth*k);obj.updateMatrix();
+      m.setMatrixAt(i,obj.matrix);
     }
     const frost=Math.min(1,(tr.ice||0)/3);
     const heat=Math.min(1,(tr.heat||0)*1.8);
     const light=tr.charred?.09:.42+.58*Math.max(0,tr.hp);
     paint.copy(tr.color).multiplyScalar(light*(1-.28*frost));
-    m.setMatrixAt(i,obj.matrix);m.setColorAt(i,paint);
+    m.setColorAt(i,paint);
     m.geometry.attributes.coating.setX(i,frost-heat);
     m.lo=Math.min(m.lo,i);m.hi=Math.max(m.hi,i);
   }
@@ -706,25 +721,82 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     }
     moving.clear();
   }
-  function pack(tr){
+  function pack(tr,check){
     const dx=tr.x-lx,dz=tr.z-lz,horizontal=dx*dx+dz*dz;
     if(tr.fall>3.5||horizontal>radius*radius)return;
-    ground(tr);
     const dy=tr.y-ly,d=horizontal+dy*dy;
     const end=radius-92*tr.offset;
     if(d>=end*end||tr.y<0)return;
     // Ground contact has its own projected footprint and culling.
     if(d>34*34&&d<565*565)shade.trees.push(tr);
-    if(planes&&d>189*189&&outside(tr,d))return;
+    if(check&&d>189*189&&(check===2||outside(tr,d)))return;
     // Spread detail changes across a stand. The last tier tapers in
     // the haze rather than shedding an entire ring of trees at once.
     const outer=425+150*tr.offset,middle=161+28*tr.offset;
     const m=batches[d<51*51?0:d<middle*middle?1:d<outer*outer?2:3];
     const fade=d>(end-198)**2?(end-Math.sqrt(d))/198:1;
     if(fade<.04)return;
-    tr.fade=fade*fade*(3-2*fade);
-    tr.batch=m;tr.index=m.count++;tr.generation=generation;
+    const scale=fade*fade*(3-2*fade),i=m.count++;
+    // A camera-only change can leave whole runs in exactly the same
+    // slots. A tree cannot reuse its slot after even one absent pack.
+    if(reuse&&tr.generation===generation-1&&tr.batch===m&&tr.index===i&&
+       tr.fade===scale&&(!moving.size||!moving.has(tr))){
+      tr.generation=generation;
+      return;
+    }
+    tr.fade=scale;
+    tr.batch=m;tr.index=i;tr.generation=generation;
     write(tr,m,tr.index);
+  }
+  // The high-altitude circle spans hundreds of bins. Reject whole
+  // columns before touching individual tree objects. Keep the original
+  // traversal order so the receiver and instance slots remain stable.
+  function gather(){
+    const left=bucket(lx-radius,cols),right=bucket(lx+radius,cols);
+    const top=bucket(lz-radius,rows),bottom=bucket(lz+radius,rows);
+    const half=unit*.5,limit=radius*radius,edits=w.lastTerrainEdit;
+    for(let j=top;j<=bottom;j++){
+      const z=j*unit+half,dz=Math.max(0,Math.abs(z-lz)-half);
+      for(let i=left;i<=right;i++){
+        const list=bins[j*cols+i];
+        if(!list.length)continue;
+        const x=i*unit+half,dx=Math.max(0,Math.abs(x-lx)-half);
+        const horizontal=dx*dx+dz*dz;
+        if(horizontal>limit)continue;
+        if(list.version!==w.version){
+          // A missing edit revision (teleport, reset or a skipped bin)
+          // requires a full resample. Bounds can shrink after a crater.
+          if(!edits||edits.version!==w.version||edits.revision!==list.version||
+             (Math.abs(x-edits.x)<=half+edits.r&&Math.abs(z-edits.z)<=half+edits.r)){
+            let low=Infinity,high=-Infinity;
+            for(let k=0;k<list.length;k++){
+              const tr=list[k];ground(tr);
+              low=Math.min(low,tr.y);high=Math.max(high,tr.y);
+            }
+            list.low=low;list.high=high;
+          }
+          list.version=w.version;
+        }
+        const dy=Math.max(0,ly-list.high,list.low-ly);
+        const minDistance=horizontal+dy*dy;
+        if(minDistance>limit||list.high<0)continue;
+        let check=0;
+        if(planes){
+          const y=(list.high+list.low)*.5,h=(list.high-list.low)*.5;
+          const pad=reach*list.size+.084*radius+travel+2;
+          for(let q=0;q<6;q++){
+            const plane=planes[q],n=plane.normal;
+            const center=n.x*x+n.y*y+n.z*z+plane.constant;
+            const edge=half*(Math.abs(n.x)+Math.abs(n.z))+h*Math.abs(n.y);
+            if(center+edge < -pad){check=2;break;}
+            if(center<edge)check=1;
+          }
+          // Offscreen roots still cast their ground contact within 565 m.
+          if(check===2&&minDistance>565*565)continue;
+        }
+        for(let k=0;k<list.length;k++)pack(list[k],check);
+      }
+    }
   }
   function step(dt,t,p,f,view){
     temperature(dt,f);
@@ -755,6 +827,7 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
       shade.draw(p,view,false);
       return;
     }
+    reuse=!dirty&&!changed;
     generation++;dirty=false;revision=w.version;lx=p.x;ly=p.y;lz=p.z;
     clipped=!!planes;
     // At altitude the outer fade spans nearly 200 m. Reuse the pack
@@ -765,7 +838,7 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     shade.trees.length=0;
     const flight=Math.min(1,Math.max(0,(p.y-w.height(p.x,p.z))/300));
     radius=820+(extent-820)*flight;
-    visit(p.x,p.z,radius,pack);
+    gather();
     upload();
     shade.draw(p,view,true);
   }

@@ -33,10 +33,10 @@ try{
  await page.waitForFunction(()=>wild.weather>.8)
  assert.equal((await sample()).wetness,0)
  // Keep the lightning ring clear of the flock's starting flight path.
- await page.evaluate(()=>{wild.radius=12;wild.cast('storm');wild.release()})
+ await page.evaluate(()=>{wild.radius=12;wild.cast('storm',.3)})
  await page.waitForFunction(()=>wild.wetness>.85)
  await page.evaluate(()=>{wild.radius=5;wild.cast('gather',3)})
- // A tap storm fades after 4.45 s of heavy rain, before saturation.
+ // A tap now casts Skystrike. A short stationary hold starts the storm.
  await page.waitForFunction(()=>wild.wetness>.89&&wild.field.mode==='gather')
  const peak=await sample()
  assert(peak.radius===12&&peak.depth<.12,JSON.stringify(peak))

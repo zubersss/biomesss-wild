@@ -255,7 +255,8 @@ export function createHero(T,scene){
   const skeleton=new T.Skeleton(bones);
   mesh.bind(skeleton);
   mesh.boundingSphere=new T.Sphere(new T.Vector3(0,.97,0),2.5);
-  const spark=new T.Mesh(new T.IcosahedronGeometry(.096,1),new T.MeshBasicMaterial({color:0xffffff}));
+  const spark=new T.Mesh(new T.IcosahedronGeometry(.054,1),new T.MeshBasicMaterial({color:0xffffff}));
+  spark.name='Casting palm';
   limbs[1].hand.add(spark);spark.position.set(0,-.157,-.038);spark.visible=false;
   scene.add(mesh);
   let phase=0,run=0,flight=0,power=0,lastColor,lastVy=0,land=0,swim=0,release=0,held=false;
@@ -263,7 +264,7 @@ export function createHero(T,scene){
   const art=new Set(['aurora','spring','lanterns','reef','vine','fault','slip','vent','swarm','bridge']);
   let heldFor=0,followThrough=1;
   const palms=new Set(['gather','hole','lift','crush','bloom','giant','rain','ice']);
-  const blades=new Set(['slash','dash','shear','lance']);
+  const blades=new Set(['slash','dash','split','shear']);
   const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
   const q1=new T.Quaternion(),q2=new T.Quaternion(),q3=new T.Quaternion();
   const direction=new T.Vector3(),knee=new T.Vector3(),pole=new T.Vector3(),angles=new T.Euler();
@@ -324,6 +325,9 @@ export function createHero(T,scene){
   }
   return {
     mesh,
+    // Releases can arrive between renders. Resolve just the glove's
+    // parent chain, including the player's turn and the current arm pose.
+    palm(out){return spark.getWorldPosition(out);},
     step(dt,time,p,casting,color,id='',world,strata,field,weather=0){
       support=strata;playerY=p.y;
       const speed=Math.hypot(p.vx||0,p.vz||0);
@@ -408,7 +412,9 @@ export function createHero(T,scene){
       quillPhase=(quillPhase+h*(4.1+2.8*rush+2*billow+1.7*boost))%(2*Math.PI);
       mesh.position.set(p.x,p.y,p.z);mesh.rotation.y=-p.yaw;
       hips.position.y=.894+.007*breath+.036*run*Math.sin(phase)**2+.029*flight*breath-.19*land+.08*swim-.093*skate;
-      hips.rotation.set(-.11*run-flight*(.29+.61*rush+.24*boost)-.22*land-.68*swim-.24*skate,.072*run*step+facing,.035*run*step+.24*sway);
+      // The torso, mantle and pleats all add pitch down the same chain.
+      // Keep the tail below the wrists even at full forward speed.
+      hips.rotation.set(-.11*run-flight*(.23+.48*rush+.21*boost)-.22*land-.68*swim-.24*skate,.072*run*step+facing,.035*run*step+.24*sway);
       let correction=0;
       for(const l of limbs){
         if(air>.999)l.planted=false;
@@ -424,14 +430,14 @@ export function createHero(T,scene){
       if(fault)chest.rotation.x+=.19*charge*power-.29*release;
       if(cup)chest.rotation.x-=.11*power;
       neck.rotation.set(.15*(p.pitch||0),-.36*twist-.11*facing,-.05*sway);
-      head.rotation.set(.069*run+flight*(.23+.46*rush+.16*boost)-.057*power+.5*swim+.39*(p.pitch||0)+.13*land,.168*power-.36*sway,.021*breath);
+      head.rotation.set(.069*run+flight*(.19+.36*rush+.16*boost)-.057*power+.5*swim+.39*(p.pitch||0)+.13*land,.168*power-.36*sway,.021*breath);
       const flow=dry*(.3+.21*run+.36*flight+.13*boost+.27*billow);
       for(let i=0;i<2;i++){
         const l=limbs[i],s=l.s,gait=s*run*step,up=Math.max(0,s*Math.cos(phase))*run;
         const swing=.093*Math.sin(3.1*time+s);
         const drift=Math.sin(time*5.2+s*1.57);
         const bank=fans[i];
-        bank.hinge.rotation.set(-.03-.105*flight-.085*swim,.066*s*sway,s*fan*(.074-.023*boost));
+        bank.hinge.rotation.set(-.03-.024*flight-.085*swim,.066*s*sway,s*fan*(.05-.07*boost));
         for(let j=0;j<bank.ribs.length;j++){
           const rib=bank.ribs[j],spread=(j+.5)/5;
           const wave=quillPhase-spread*1.67+s*.67;
@@ -440,15 +446,15 @@ export function createHero(T,scene){
           rib.velocity+=(drag-rib.flex)*h*107;
           rib.velocity*=Math.exp(-h*12);
           rib.flex=clamp(rib.flex+h*rib.velocity,-.79,.79);
-          rib.quill.rotation.set(.047*flutter,.043*s*flutter,s*fan*spread*(.66-.16*boost));
-          rib.mid.rotation.set(-.052-.092*flight+.093*flow*Math.sin(wave-.9)-.14*billow,
+          rib.quill.rotation.set(.047*flutter,.043*s*flutter,s*fan*spread*(.409-.19*boost));
+          rib.mid.rotation.set(-.052-.038*flight+.1*flow*Math.sin(wave-.9)-.14*billow,
             .074*s*flutter,.165*sway+.165*crosswind+.044*flutter);
           rib.tip.rotation.set(-.041+.172*flow*Math.sin(wave-1.82)+.036*boost,
             .11*flow*Math.cos(wave),rib.flex);
         }
         const knee=jump*(.57+.32*s);
-        l.thigh.rotation.set(.55*gait+.24*up+knee+swim*(.23*drift-.35)-flight*(.27+.18*s+swing),0,.05*s*flight);
-        l.shin.rotation.set(-.04-1.86*knee-.79*up-.29*swim-flight*(.4-.15*s+swing),0,0);
+        l.thigh.rotation.set(.55*gait+.24*up+knee+swim*(.23*drift-.35)-flight*(.25+.098*s+.7*swing),0,.05*s*flight);
+        l.shin.rotation.set(-.04-1.86*knee-.79*up-.29*swim-flight*(.26-.07*s-.34*swing),0,0);
         l.foot.rotation.set(.19*up-.036*run-.43*flight+.8*knee,0,0);
         plantLeg(l,1-air);
         const aim=s>0||two?1:.4;
@@ -464,8 +470,8 @@ export function createHero(T,scene){
         const spread=fault?.26:slip?.02:vent?.38:cup?-.38:thread?.27+.15*weave:
           castingStyle==='reef'?.85:castingStyle==='spring'?.22:.41;
         const pitch=clamp(p.pitch||0,-.75,.85);
-        l.upper.rotation.set(-.46*gait+.5*swing+(power*1.24+release*1.02)*aim+.41*slash+swim*(1.41+1.24*drift)+flight*(.15+.26*s-.77*boost)*(1-aim*power),
-          -.29*s*power,s*(.1+.13*power+.65*slash+.39*swim+.33*land+.73*skate+(.78-.42*boost)*flight*(1-aim*power)));
+        l.upper.rotation.set(-.46*gait+.5*swing+(power*1.24+release*1.02)*aim+.41*slash+swim*(1.41+1.24*drift)+flight*(.11+.15*s-.39*boost)*(1-aim*power),
+          -.29*s*power,s*(.1+.13*power+.65*slash+.39*swim+.33*land+.73*skate+(.75-.32*boost)*flight*(1-aim*power)));
         l.lower.rotation.set(.19+.39*run+power*aim*.38+.14*flight,-s*(.15+.43*power),0);
         l.hand.rotation.set(.14*power,s*.25*power,.08*breath);
         l.upper.rotation.x=clamp(l.upper.rotation.x+power*aim*pitch+gather*flourish,-.98,2.74);
@@ -493,15 +499,26 @@ export function createHero(T,scene){
           l.upper.rotation.y+=s*(.56*power-.18*release);
           l.hand.rotation.y+=s*(.35+.22*weave)*power;
         }
+        // Point the throwing palm forward, including during a dive.
+        // A windup for a cut can lead behind the back, a Lance cannot.
+        if(s>0&&!nature&&!blades.has(castingStyle)){
+          const spin=castingStyle==='whirl'||castingStyle==='gather'||castingStyle==='hole';
+          l.upper.rotation.y+=power*(.29+(spin?.095*weave:0));
+          l.upper.rotation.z-=.15*power;
+          l.upper.rotation.x+=(.14+.47*flight+(spin?.078*Math.cos(heldFor*4.8+1.35):0))*power+.12*release;
+          l.lower.rotation.x-=.21*power;
+          l.hand.rotation.x-=.24*power;
+          if(spin)l.hand.rotation.z+=.29*power*weave;
+        }
         for(let j=0;j<4;j++){
           const curl=.33*(1-power)+.21*slash+power*(cup?.38:fault?.55:thread&&j>0?.61:0);
           l.fingers[j].rotation.z=-s*(curl+.11*(j-1.5)*power);
           l.tips[j].rotation.z=-s*(curl*1.32-.17*gather);
         }
       }
-      mantle.rotation.set(-.014-.125*run-.141*flight-.24*swim-.23*land-.09*billow,.24*sway,.36*sway+.075*crosswind);
-      pleat.rotation.set(-.018-.181*run-.165*flight+.084*boost+.058*Math.cos(phase*2)*run-.14*billow,.038*step*run,.044*breath+.12*crosswind);
-      hem.rotation.set(-.052-.073*run-.106*flight+.073*dry*Math.sin(silkPhase+run*Math.sin(phase))-.24*billow,
+      mantle.rotation.set(-.014-.125*run-.051*flight-.24*swim-.23*land-.09*billow,.24*sway,.36*sway+.075*crosswind);
+      pleat.rotation.set(-.018-.181*run-.053*flight+.028*boost+.058*Math.cos(phase*2)*run-.14*billow,.038*step*run,.044*breath+.12*crosswind);
+      hem.rotation.set(-.052-.073*run-.045*flight+.073*dry*Math.sin(silkPhase+run*Math.sin(phase))-.24*billow,
         .064*Math.sin(silkPhase)+.15*sway,.03*breath+.22*sway+.18*crosswind);
       centre.rotation.set(-.041+.17*flow*Math.sin(quillPhase-1.82),.055*Math.cos(silkPhase),.32*sway+.54*crosswind);
       spark.visible=power>.05;

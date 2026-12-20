@@ -3,27 +3,55 @@ import {grassTint} from './meadow.js'
 
 // Each strip fans out at 45 degrees at both ends. Adjacent strips
 // therefore share every corner sample, even when their lengths differ.
-// Columns coarsen much faster than rows to keep the distant skyline cheap.
-const rings=[0,7,19,38,68,106,155,220,305,410,555,750,1030,1430,1870,2240]
-const strides=[1,4,4,8,8,16,16,16,32,32,32,64,64,64,64,64]
+// Keep the depth close to the width of each row's cells in the exposed
+// 150–900 m band. Thin out the geometry again well into the haze.
+const rings=[0,7,19,36,58,86,118,154,194,236,282,332,390,457,535,623,721,826,950,1110,1320,1570,1880,2240]
+const strides=[1,4,4,8,8,16,16,16,16,16,16,16,32,32,32,32,32,32,64,64,64,64,64,64]
 function ease(x){
   x=Math.min(1,Math.max(0,x))
   return x*x*(3-2*x)
 }
 
-// Warp the undeformed landscape back into its own geological province.
-// Bend both coordinates, to avoid a mirror plane or repeated valleys.
-// Only the actual join reads live heights. Craters never duplicate outside.
+// Continue the immutable landscape at the edge. Distant land has its
+// own drainage divides, rather than reflecting the valley (or edits)
+// back into view. Vary the crest along the range and let smaller spurs
+// branch off it. Each octave retires as the grid spacing approaches it.
 function relief(world,x,z){
   const d=Math.max(0,-x,-z,x-WIDTH,z-DEPTH)
-  const fold=ease(d/240)
-  const u=Math.abs(x)-2*Math.max(0,x-WIDTH)
-  const v=Math.abs(z)-2*Math.max(0,z-DEPTH)
-  const lift=world.biome==='dunes'?38:world.biome==='snow'?105:70
-  const a=Math.sin(.009*x+.004*z+1.25*Math.cos(.008*z))
-  const b=Math.sin(.007*z-.006*x+.47*Math.sin(.019*x+.015*z))
-  const h=world.seedHeight(Math.abs(u+fold*61*b),Math.abs(v+fold*69*a))
-  return h+fold*lift*(.68+.41*a+.32*b)+ease(d/32)*Math.max(0,3-h)
+  const a=Math.sin(.0051*x+.0036*z+.78*Math.cos(.007*z))
+  const b=Math.sin(.0034*z-.0058*x+.56*a)
+  const lift=world.biome==='dunes'?86:world.biome==='snow'?233:166
+  // The last rows have up to 268 m between samples. Even the main
+  // divide doubles in frequency when folded. There, keep only broad,
+  // overlapping swells so a summit spans several vertices.
+  const distant=ease((d-370)/602)
+  let skyline=0
+  if(distant){
+    const swell=Math.sin(.00265*x-.00186*z+.54*Math.cos(.0028*z))
+    const saddle=Math.sin(.00144*x+.00351*z-.39*swell)
+    skyline=35+lift*(.37+.21*swell+.147*saddle)+5*a+4*b
+    if(distant===1)return skyline
+  }
+  // Feather spurs into their mean contribution and round the crease
+  // before it becomes narrower than one cell. Preserve the crags at
+  // the playable rim, where there is enough geometry to resolve them.
+  const coarse=ease((d-204)/460)
+  const spine=Math.sin(.0073*x-.0091*z+.92*a+.36*b)
+  const spur=Math.sin(.016*x+.0103*z+1.13*b-.4*spine)
+  const grain=(1-ease((d-225)/340))*Math.sin(.029*z-.017*x+1.4*spur)
+  const seam=spine+.33*spur*(1-coarse)+.138*grain
+  const round=.32*coarse
+  const ridge=1-.56*(Math.sqrt(seam*seam+round*round)-.62*round)
+  const rib=1-.73*Math.abs(spur+.24*grain)
+  const spurs=.41*(rib*rib*(1-coarse)+.34*coarse)
+  const mountain=Math.max(3,35+20*a+19*b+lift*((.71+.32*b)*ridge**3+spurs+.078*grain))
+  if(d>=260)return mountain+distant*(skyline-mountain)
+  const fold=ease(d/260)
+  const u=Math.abs(x)-2*Math.max(0,x-WIDTH),v=Math.abs(z)-2*Math.max(0,z-DEPTH)
+  const h=world.seedHeight(WIDTH-Math.abs(WIDTH-Math.abs(u+fold*52*b)),
+    DEPTH-Math.abs(DEPTH-Math.abs(v+fold*45*a)))
+  const edge=h+ease(d/32)*Math.max(0,3-h)
+  return edge+fold*(mountain-edge)
 }
 
 // Stitch adjacent rows of unequal density with no hanging vertices.
@@ -37,38 +65,78 @@ function strip(T,scene,w,mat,side,light){
   const earth=new T.BufferAttribute(new Float32Array(3*count),3)
   const horizon=new T.BufferAttribute(new Uint8Array(4*count),4,true)
   const ridges=new T.BufferAttribute(new Uint8Array(2*count),2,true)
-  const index=[]
+  const index=new Uint16Array(3*(2*(count-rings.length)-steps-steps/strides.at(-1)))
+  const xyz=position.array,norm=normal.array,soil=earth.array
+  let cursor=0
+  function tri(a,b,c){
+    index[cursor++]=a;index[cursor++]=b;index[cursor++]=c
+    // Accumulate area-weighted face normals and unsigned steepness.
+    // Opposite slopes can cancel under a peak without making it turf.
+    a*=3;b*=3;c*=3
+    const u=xyz[b]-xyz[a],v=xyz[b+1]-xyz[a+1],w=xyz[b+2]-xyz[a+2]
+    const p=xyz[c]-xyz[a],q=xyz[c+1]-xyz[a+1],r=xyz[c+2]-xyz[a+2]
+    const x=v*r-w*q,y=w*p-u*r,z=u*q-v*p,steep=Math.sqrt(x*x+z*z)
+    for(let i=0;i<3;i++){
+      const t=i===0?a:i===1?b:c
+      norm[t]+=x;norm[t+1]+=y;norm[t+2]+=z;soil[t+1]+=steep
+    }
+  }
   let k=0
   for(let row=0;row<rings.length;row++){
     const d=rings[row],n=steps/strides[row]
-    if(row){
-      const ratio=strides[row]/strides[row-1],start=k-1-ratio*n
-      for(let i=0;i<n;i++){
-        const j=start+i*ratio,b=k+i,mid=ratio>>1
-        for(let s=0;s<ratio;s++)index.push(j+s,j+s+1,s<mid?b:b+1)
-        index.push(j+mid,b+1,b)
-      }
-    }
+    const start=k
     for(let i=0;i<=n;i++,k++){
       const t=i*(steps*2+2*d)/n-d
       const x=side===0?t:side===1?WIDTH+d:side===2?WIDTH-t:-d
       const z=side===0?-d:side===1?t:side===2?DEPTH+d:DEPTH-t
-      position.setXYZ(k,x,row?relief(w,x,z):0,z)
+      // Use the base rim when computing the static outer normals. Only
+      // join() reads the live edge so blasts can't change the backdrop.
+      position.setXYZ(k,x,row?relief(w,x,z):w.base[(x+z*w.cols)/2],z)
       earth.setX(k,grassTint(x,z))
       horizon.array[4*k+3]=255
-      if(!row)continue
-      // Identical stencils on either side of a diagonal corner.
-      const span=Math.min(46,2+d*.085)
-      const dx=(relief(w,x+span,z)-relief(w,x-span,z))/(2*span)
-      const dz=(relief(w,x,z+span)-relief(w,x,z-span))/(2*span)
-      const inv=1/Math.sqrt(1+dx*dx+dz*dz)
-      normal.setXYZ(k,-dx*inv,inv,-dz*inv)
-      earth.setY(k,Math.sqrt(dx*dx+dz*dz))
+    }
+    if(!row)continue
+    const ratio=strides[row]/strides[row-1],previous=start-1-ratio*n
+    const skew=4*(d-rings[row-1])*(2*steps+d+rings[row-1])/(n*n)
+    for(let i=0;i<n;i++){
+      const j=previous+i*ratio,b=start+i,mid=ratio>>1
+      if(ratio===1){
+        // The strip opens sideways as it recedes. Choose the shorter
+        // 3D diagonal to avoid long streaks and preserve sharp crests.
+        const forward=position.getY(j)-position.getY(b+1)
+        const back=position.getY(j+1)-position.getY(b)
+        if(forward*forward+skew*(2*i+1-n)>back*back){
+          tri(j,j+1,b);tri(j+1,b+1,b);continue
+        }
+      }
+      for(let s=0;s<ratio;s++)tri(j+s,j+s+1,s<mid?b:b+1)
+      tri(j+mid,b+1,b)
     }
   }
-  g.setIndex(index)
+  g.setIndex(new T.BufferAttribute(index,1))
   g.setAttribute('position',position);g.setAttribute('normal',normal)
   g.setAttribute('earth',earth);g.setAttribute('horizon',horizon);g.setAttribute('ridges',ridges)
+  // Adjacent strips do not share vertices. Use identical central
+  // differences at their common corners, actual incident faces inside.
+  k=steps+1
+  for(let row=1;row<rings.length;row++){
+    const n=steps/strides[row]
+    for(let i=0;i<=n;i++,k++){
+      if(i===0||i===n){
+        const x=position.getX(k),z=position.getZ(k),span=Math.min(56,2+rings[row]*.085)
+        const dx=(relief(w,x+span,z)-relief(w,x-span,z))/(2*span)
+        const dz=(relief(w,x,z+span)-relief(w,x,z-span))/(2*span)
+        const inv=1/Math.sqrt(1+dx*dx+dz*dz)
+        normal.setXYZ(k,-dx*inv,inv,-dz*inv)
+        earth.setY(k,Math.sqrt(dx*dx+dz*dz))
+      }else{
+        const m=k*3,x=norm[m],y=norm[m+1],z=norm[m+2]
+        const inv=1/Math.sqrt(x*x+y*y+z*z)
+        normal.setXYZ(k,x*inv,y*inv,z*inv)
+        earth.setY(k,(.56*Math.sqrt(x*x+z*z)+.44*soil[m+1])/y)
+      }
+    }
+  }
   const mesh=new T.Mesh(g,mat)
   mesh.name='Foothills '+side
   mesh.userData.noMirror=true

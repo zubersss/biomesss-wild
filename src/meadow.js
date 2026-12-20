@@ -3,6 +3,7 @@ import {expandPairs} from './grid.js';
 import {createTrees} from './trees.js';
 import {sunflowers} from './sunflowers.js';
 import {thinLeaves} from './leaf-light.js';
+import {meadowWave,meadowBands} from './meadow-wave.js';
 
 const tau=Math.PI*2;
 const saturate=x=>Math.max(0,Math.min(1,x));
@@ -35,10 +36,36 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
   const window=n===512?data:new Uint8Array(512*512*4)
   let ox=0,oz=0
   const growth=new Uint8Array(n*rows);
+  const bands=meadowBands(n,rows,growth);
   const frost=new Map();
   let snowVersion=0;
   function frozenAt(x,z){return !!frost.size&&frost.has((x>>1)+n*(z>>1));}
   function thaw(k){if(frost.delete(k))snowVersion++;}
+  function seed(job,x,z){
+    const x0=Math.max(0,x/2-8),x1=Math.min(n,x/2+8);
+    const z0=Math.max(0,z/2-8),z1=Math.min(rows,z/2+8);
+    let upload=false,changed=false;
+    for(let j=z0;j<z1;j++){
+      const d=job.r*job.r-(2*j+1-job.z)**2;
+      if(d<0)continue;
+      for(let i=x0;i<x1;i++){
+        if((2*i+1-job.x)**2>d)continue;
+        const k=j*n+i,m=k*4;
+        if(frost.size)thaw(k);
+        if(data[m]!==128||data[m+1]!==128||data[m+2]!==255||data[m+3]!==255){
+          data[m]=data[m+1]=128;data[m+2]=data[m+3]=255;
+          sync(k);
+          if(i>=ox&&i<ox+512&&j>=oz&&j<oz+512)upload=true;
+        }
+        const v=job.giant?2:1;
+        if(growth[k]<v){growth[k]=v;changed=true;}
+        if(edited.size)edited.delete(k);
+      }
+      bands.dirty(j);
+    }
+    if(upload)map.needsUpdate=true;
+    return changed;
+  }
   for(let k=0;k<data.length;k+=4){data[k]=data[k+1]=128;data[k+2]=data[k+3]=255;}
   const map=new T.DataTexture(window,512,512)
   map.wrapS=map.wrapT=T.RepeatWrapping
@@ -174,8 +201,9 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
     }
     return changes;
   }
-  function restore(changes=[],cold=[]){
+  function restore(changes=[],cold=[],wide){
     count=0;edited.clear();growth.fill(0);listed.fill(0);
+    bands.restore(wide);
     frost.clear();snowVersion++;
     if(Array.isArray(cold))for(const entry of cold){
       if(!Array.isArray(entry)||frost.size>=4096)continue;
@@ -191,7 +219,7 @@ export function createRoots(T,w,emit=(...args)=>w.petals?.(...args)){
     }
     refresh();
   }
-  return {map,follow,brush,step,save,restore,growth,frozenAt,get snowVersion(){return snowVersion;},
+  return {map,follow,brush,step,save,restore,growth,seed,bands,frozenAt,get snowVersion(){return snowVersion;},
     cold:()=>Array.from(frost),wave:uniform(new T.Vector4(0,0,-20,0)),moon:uniform(0),weather:uniform(0),remaining:k=>Math.min(data[4*k+2],data[4*k+3])};
 }
 
@@ -230,19 +258,22 @@ function plant(T,flower,lod,prairie){
     // Several tapered blades share their bottom edge vertices. Spread
     // tips out of plane for an open silhouette through the wind. Three
     // curved guard leaves shelter the inner shoots at walking distance.
-    const fans=[4,4,3][lod],width=[.052,.207,.704][lod];
-    const length=[.207,.47,1.21][lod],radius=[.161,.49,1.73][lod];
+    // Near: narrow, close-spaced points with a long folded outer leaf.
+    // As tips fall below a pixel, a broader fan covers the gaps between
+    // the same ribbons of wind seen from overhead.
+    const fans=[4,4,3][lod],width=[.043,.217,.85][lod];
+    const length=[.226,.55,1.71][lod],radius=[.144,.439,1.53][lod];
     let blades=0;
     if(!lod)for(let i=0;i<3;i++){
       const a=i*2.15+.62;
-      ribbon(a,.119*Math.cos(a),.119*Math.sin(a),1.04-.117*i,.028,.221+.053*i,true,.093*(i-1));
+      ribbon(a,.119*Math.cos(a),.119*Math.sin(a),1.04-.117*i,.025,.234+.056*i,true,.093*(i-1));
       blades++;
     }
     for(let i=0;i<fans;i++){
       const count=i===0||(!lod&&i<3)?3:2;
       const a=i*2.39996+.38,c=Math.cos(a),s=Math.sin(a);
       const r=radius*(i+.74)/fans,x=r*c,z=r*s;
-      const high=[.968,1.104,1.26][lod]-.051*i;
+      const high=[.988,1.095,1.18][lod]-.051*i;
       const foot=j=>{
         const side=(j-count*.5)*width;
         return pt(x-s*side,-.054,z+c*side,.47+.054*(j%2),x-s*side,z+c*side);
@@ -315,9 +346,9 @@ function surface(T,time,roots,flower,lo,hi,biome,leafLight){
   // Spread the transition across successive tufts. Varying the cutover
   // prevents a bright, synchronised ring that follows the camera uphill.
   const reach=dist.mul(bed.x.mul(.03).add(1.03));
-  const rise=lo?smoothstep(lo*(prairie?.60:.59),lo*(prairie?.88:.97),reach)
+  const rise=lo?smoothstep(lo*(prairie?.60:.59),lo*(prairie?.84:.97),reach)
     :smoothstep(.68,1.83,xz.sub(cameraPosition.xz).length());
-  const fade=smoothstep(hi*(prairie?.72:.75),hi,reach).oneMinus().mul(rise);
+  const fade=smoothstep(hi*(prairie?.76:.75),hi,reach).oneMinus().mul(rise);
   const effect=texture(roots.map,xz.div(1024)).level(0);
   // Collapse torn petals at the disk, keeping partially plucked flowers
   // connected to their stems. Vary spread and cup by the local soil.
@@ -335,7 +366,10 @@ function surface(T,time,roots,flower,lo,hi,biome,leafLight){
   // Short eddies would flicker between distant sites. Keep only the
   // travelling front where the tiny ripples are below sampling density.
   const distant=prairie&&lo>20;
-  const curl=distant?wave.mul(.22):sin(xz.y.mul(1.02).sub(time.mul(2.43)).add(xz.x.mul(.47)).add(wave));
+  const middle=prairie&&lo>0&&!distant;
+  const settle=middle?smoothstep(16,30,dist):null;
+  let curl=distant?wave.mul(.22):sin(xz.y.mul(1.02).sub(time.mul(2.43)).add(xz.x.mul(.47)).add(wave));
+  if(middle)curl=mix(curl,wave.mul(.22),settle);
   const crest=smoothstep(.31,1,wave.add(curl.mul(.19)));
   // A radial compression wave follows a traveller crossing a bed or a
   // life spell. Both LODs agree on world phase and arrival time.
@@ -343,7 +377,8 @@ function surface(T,time,roots,flower,lo,hi,biome,leafLight){
   const age=time.sub(roots.wave.z).max(0)
   const pulse=smoothstep(0,2.85,range.sub(age.mul(8.6)).abs()).oneMinus()
     .mul(smoothstep(0,2.5,age).oneMinus()).mul(roots.wave.w)
-  const ripple=distant?wave.mul(.12):sin(xz.x.mul(2.07).add(xz.y.mul(.84)).sub(time.mul(4.2)).add(bed.y.mul(.48)));
+  let ripple=distant?wave.mul(.12):sin(xz.x.mul(2.07).add(xz.y.mul(.84)).sub(time.mul(4.2)).add(bed.y.mul(.48)));
+  if(middle)ripple=mix(ripple,wave.mul(.12),settle);
   const gust=wave.mul(.145).add(.175).add(crest.mul(.206)).add(curl.mul(.05)).add(ripple.mul(.036))
     .mul(roots.weather.mul(.68).add(1));
   const rot=vec2(p.x.mul(bed.x).sub(p.z.mul(bed.y)),p.x.mul(bed.y).add(p.z.mul(bed.x)));
@@ -358,7 +393,12 @@ function surface(T,time,roots,flower,lo,hi,biome,leafLight){
   const bend=prairie?push.mul(p.y.mul(p.y)).div(pressure.max(1).sqrt()):push.mul(p.y.mul(p.y)).mul(flower?.54:1);
   const drop=prairie?pressure.mul(.52).add(lean.dot(lean).mul(.15)).oneMinus().max(.19):
     lean.dot(lean).mul(.72).add(pulse.mul(.16)).add(gust.mul(gust).mul(.19)).oneMinus().max(.16);
-  const height=root.w.abs().mul(fade).mul(effect.z);
+  // Scaling width and height together otherwise squares the fade and
+  // briefly exposes soil in the handover. Only correct the LOD coverage,
+  // leaving gravity, cuts and recovery entirely under the roots field.
+  const coverage=prairie?fade.sqrt():fade;
+  let height=root.w.abs().mul(coverage).mul(effect.z);
+  if(distant)height=height.mul(smoothstep(90,185,dist).mul(-.22).add(1));
   const side=rot.add(bend);
   let level=p.y.mul(drop);
   if(prairie){
@@ -378,11 +418,11 @@ function surface(T,time,roots,flower,lo,hi,biome,leafLight){
     // subpixel, converge on the same broad colour banks as the terrain.
     const bank=mix(color(0x4d712f),color(0xa89545),bed.z);
     const sun=mix(color(0x94aa52),color(0xdec579),bed.z);
-    const glint=crest.mul(.51).add(.32).add(ripple.mul(.084));
-    const blade=mix(bank,sun,glint.mul(tip)).mul(ink.x.mul(.71).add(.19));
+    const glint=crest.mul(.61).add(.29).add(ripple.mul(.096));
+    const blade=mix(bank,sun,glint.mul(tip)).mul(ink.x.mul(.74).add(.16));
     const mass=mix(bank,sun,wave.mul(.197).add(.25));
-    const matching=smoothstep(10,92,dist);
-    tint=mix(blade,mass,matching.mul(.88)).mul(root.w.abs().mul(.24).add(.81));
+    const matching=smoothstep(9,76,dist);
+    tint=mix(blade,mass,matching.mul(.94)).mul(root.w.abs().mul(.24).add(.81));
   }else{
     const pigment=biome==='dunes'?mix(vec3(.162,.095,.042),vec3(.39,.296,.105),bed.z):
       biome==='snow'?mix(vec3(.154,.18,.16),vec3(.39,.295,.152),bed.z):
@@ -439,6 +479,9 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
   // The Prairie and Jungle assign blade size from the seed and tint,
   // independent of elevation. Snow and dunes also test altitude.
   const fixedSize=!flower&&(w.biome==='prairie'||w.biome==='jungle');
+  // Maximum displacement of each prairie fan, including slope, full
+  // flattening and the 0.7 m camera move allowed between reculls.
+  const margin=prairie?[2.5,3.37,6.75][index]:0;
   // Report whether the compacted buffers could have changed. Losing a
   // previously occupied site matters as much as gaining a new one.
   function sample(i,j,terrain=false){
@@ -464,7 +507,7 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
     const dry=grassTint(x,z),r=hash(i,j,seed+3);
     const growth=roots.growth[(x>>1)+(w.cols-1)*(z>>1)];
     let size=.71+.46*r-.16*dry;
-    if(!flower)size*=prairie?.86+.113*pollen(x,z):.76+.10*pollen(x,z);
+    if(!flower)size*=prairie?.889+.104*pollen(x,z):.76+.10*pollen(x,z);
 
     if(!growth&&w.biome==='dunes'){
       const colony=pollen(x,z)
@@ -493,6 +536,7 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
     // Pad by the longest animated stem, camera movement between reculls,
     // and the arc swept by the camera's angular threshold at this LOD.
     const pad=(flower?5.2:2.8)+hi*.092;
+    const sweep=.0401/hi;
     // Match the per-site shader cutover. A camera may move by .7 m
     // between reculls, at most .742 m in the scaled reach metric.
     const limit=(hi+.78)**2,near=Math.max(0,lo*(prairie?.60:.59)-.78)**2;
@@ -506,9 +550,12 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
         const d=(eye.x-x)**2+(eye.y-y)**2+(eye.z-z)**2;
         const scale=1.03+.03*sites[off+4],reach=d*scale*scale;
         if(reach>limit||reach<near)continue;
+        // At most .0801 radians of camera rotation. (hi²+d)/(2*hi)
+        // bounds the actual distance without a square root per site.
+        const bound=prairie?margin+sweep*(hi*hi+d):pad;
         for(let j=0;j<6;j++){
           const plane=planes[j],normal=plane.normal;
-          if(normal.x*x+normal.y*y+normal.z*z+plane.constant < -pad)continue next;
+          if(normal.x*x+normal.y*y+normal.z*z+plane.constant < -bound)continue next;
         }
       }
       root.setXYZW(k,x,y,z,roots.frozenAt(x,z)?-size:size);
@@ -549,11 +596,12 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
     snowVersion=roots.snowVersion;
     g.boundingSphere.center.set(eye.x,eye.y,eye.z);
   }
-  function refresh(x,z,r,rows){
+  function refresh(x,z,r,rows,growthOnly=false){
+    if(growthOnly&&fixedSize)return 0;
     if(!r){left=top=-1e6;return;}
     const a=Math.max(top,Math.floor((z-r)/spacing)),b=Math.min(top+n,Math.ceil((z+r)/spacing));
     const c=Math.max(left,Math.floor((x-r)/spacing)),d=Math.min(left+n,Math.ceil((x+r)/spacing));
-    if(a>=b||c>=d)return;
+    if(a>=b||c>=d)return 0;
     for(let j=a;j<b;j++){
       let from=c,to=d;
       if(rows){
@@ -571,6 +619,7 @@ function layer(T,scene,w,time,roots,flower,index,n,spacing,lo,hi){
       }
       for(let i=from;i<to;i++)if(sample(i,j,!!rows))dirty=true;
     }
+    return (b-a)*(d-c);
   }
   return {step,mesh,refresh,dispose(){scene.remove(mesh);m.dispose();g.dispose();}};
 }
@@ -582,14 +631,50 @@ export function createMeadow(T,scene,world){
   const layers=[];
   const add=(...a)=>layers.push(layer(T,scene,world,time,roots,...a));
   const thin=world.biome==='dunes'||world.biome==='snow';
-  add(false,0,thin?56:96,thin?.60:.325,0,14);
   const prairie=world.biome==='prairie';
-  add(false,1,thin?68:118,thin?1.68:prairie?1.01:.92,14,prairie?56:50);
-  if(!thin)add(false,2,122,prairie?4.45:3.25,prairie?56:50,prairie?262:188);
+  // Keep the close buffer at 96². Shortening the two inner cells gives
+  // 185 and 11.5 physical blades/m² without adding a render pass.
+  const close=prairie?11.82:14,mid=prairie?51.4:50;
+  add(false,0,thin?56:96,thin?.60:prairie?.275:.325,0,close);
+  add(false,1,thin?68:prairie?122:118,thin?1.68:prairie?.884:.92,close,mid);
+  if(!thin)add(false,2,122,prairie?4.45:3.25,mid,prairie?262:188);
   add(true,0,60,.72,0,19);
   add(true,1,86,1.55,19,62);
   if(!thin)add(true,2,128,7.4,62,435);
   if(world.biome==='prairie')layers.push(sunflowers(T,scene,world,time,roots));
+  function repair(job,x,z,first){
+    // Structure parts and tunnel cells have their own sparse repair
+    // routes. Visit the 2 m terrain vertices in the same order as roots.
+    if(first){
+      if(world.structures?.repair(job.x,job.z,job.r))world.version++;
+      world.strata?.blast(job.x,world.height(job.x,job.z),job.z,job.r,true);
+    }
+    if(!world.heights||!world.base)return 0;
+    const n=world.cols,x0=Math.max(0,x/2-8),x1=Math.min(n,x/2+8);
+    const z0=Math.max(0,z/2-8),z1=Math.min(world.rows,z/2+8);
+    let count=0;
+    for(let j=z0;j<z1;j++){
+      const d=job.r*job.r-(2*j-job.z)**2;
+      if(d<0)continue;
+      for(let i=x0;i<x1;i++){
+        const k=j*n+i;
+        if(world.heights[k]===world.base[k]||(2*i-job.x)**2>d)continue;
+        world.heights[k]=world.base[k];world.mark(k);count++;
+      }
+    }
+    if(count)world.version++;
+    return count;
+  }
+  const wave=meadowWave(world,(job,tile,index)=>{
+    const {x,z}=tile;
+    let cost=job.repair?repair(job,x,z,index===0)*24:0;
+    if(roots.seed(job,x,z)){
+      for(const ring of layers)if(ring.refresh)cost+=ring.refresh(x,z,16,null,true);
+    }
+    const giant=job.giant&&index%job.interval===0&&(x-job.x)**2+(z-job.z)**2<=job.r*job.r;
+    trees.bloom(x,z,23,giant,job);
+    return cost;
+  });
   // Both the view and dirty region are shared by all six grass/flower
   // layers. Keep one spare metre around the eye during camera movement.
   const view={frustum:new T.Frustum(),eye:new T.Vector3(),angles:new T.Quaternion()};
@@ -632,6 +717,7 @@ export function createMeadow(T,scene,world){
     step(dt,t,p,f,camera){
       roots.weather.value=saturate(scene.userData.weather||0);
       time.value=t;roots.follow(p);roots.step(dt,f);
+      if(dt>0&&wave.pending)wave.step();
       const speed=Math.hypot(p.vx||0,p.vz||0);
       if(speed>1.2&&p.y-world.height(p.x,p.z)<2.8&&!p.swimming){
         trail+=speed*dt;
@@ -670,11 +756,25 @@ export function createMeadow(T,scene,world){
       for(const ring of layers)ring.refresh?.(x,z,radius+2);
       trees.bloom(x,z,radius,giant);
     },
-    save(){return {biome:world.biome,cols:world.cols,roots:roots.save(),cold:roots.cold(),trees:trees.save()};},
+    wideBloom(x,z,radius,id){
+      if(!wave.add(x,z,radius,id))return false;
+      roots.wave.value.set(x,z,time.value,1);
+      return true;
+    },
+    get growing(){return wave.pending>0;},
+    save(){
+      const data={biome:world.biome,cols:world.cols,roots:roots.save(),cold:roots.cold(),trees:trees.save()};
+      const wide=roots.bands.save();
+      if(wide)data.wide=wide;
+      if(wave.pending)data.waves=wave.save();
+      return data;
+    },
     restore(state){
       roots.wave.value.w=0;lastChime=-1;trail=0;revision=-1
       const data=state?.biome===world.biome?state:null;
-      roots.restore(data&&!data.cols?expandPairs(data.roots,512,world.cols-1):data?.roots,data?.cold);trees.restore(data?.trees);
+      roots.restore(data&&!data.cols?expandPairs(data.roots,512,world.cols-1):data?.roots,data?.cold,data?.wide);
+      wave.restore(data?.waves);
+      trees.restore(data?.trees);
       for(const ring of layers)ring.refresh?.();
     },
     dispose(){

@@ -1,6 +1,6 @@
-import {attribute,cameraPosition,clamp,color,float,mix,positionWorld,sin,smoothstep,texture,uniform,varying,vec2} from 'three/tsl';
+import {attribute,cameraPosition,clamp,color,float,mix,positionWorld,sin,smoothstep,texture,uniform,varying,vec2,vec3,vec4} from 'three/tsl';
 import {grassTint} from './meadow.js';
-import {canopy} from './canopy.js';
+import {canopy,ribbon} from './canopy.js';
 import {terrainBeam} from './ground-light.js';
 import {reflectRain} from './rain-film.js';
 import {createFoothills} from './foothills.js';
@@ -34,9 +34,24 @@ export function terrainIndices(){
 
 // Piecewise interpolation of the measured hemisphere, evaluated per
 // vertex. Coverage and bounced light share the same nine angles.
-function fieldLight(biome){
+function fieldLight(biome,lean){
   const [cover,bounce]=canopy[biome],angles=[.08,.16,.25,.34,.46,.60,.75,.90,1];
   const up=cameraPosition.sub(positionWorld).normalize().y;
+  if(lean){
+    // Interpolate in the vertex shader. The pixel only chooses the
+    // bend state, preserving a continuous wave beyond the last tuft.
+    const integrate=k=>{
+      const row=(r,c)=>vec3(...[0,1,2].map(i=>(r[k+i]-(c?c[k+i]:0))/1e5))
+      let total=row(ribbon[0])
+      for(let i=1;i<angles.length;i++){
+        const t=up.sub(angles[i-1]).div(angles[i]-angles[i-1]).clamp()
+        total=total.add(row(ribbon[i],ribbon[i-1]).mul(t))
+      }
+      const v=varying(total)
+      return mix(mix(v.x,v.y,lean.div(.48).clamp()),v.z,lean.sub(.48).div(.4).clamp())
+    }
+    return vec2(integrate(0),integrate(3))
+  }
   let field=vec2(cover[0]/1000,bounce[0]/1000);
   for(let i=1;i<angles.length;i++){
     const f=clamp(up.sub(angles[i-1]).div(angles[i]-angles[i-1]),0,1);
@@ -116,7 +131,7 @@ export function moonRidge(h,n,x,z){
   return Math.min(1,rise)
 }
 
-function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film){
+function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film,wind){
   const m=new T.MeshLambertNodeMaterial();
   const shaft=sunMask?varying(sunMask):float(1)
   // Filter indirect diffuse only. Sun, moon, fire and spell lights
@@ -149,7 +164,7 @@ function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film){
   // Noise follows metres in world space. Each successive scale warps
   // the next. Automatic mips retire the small ridges during flight.
   const p=positionWorld.xz,y=positionWorld.y,soil=attribute('earth','vec3');
-  const field=fieldLight(biome);
+  const field=biome==='prairie'&&wind?null:fieldLight(biome);
   const hills=texture(noise,p.mul(1/327).add(vec2(.096,.214)));
   // Skew the two detail domains in different directions with elevation
   // to keep the stone grain visible even on vertical cuts. No new taps.
@@ -204,16 +219,21 @@ function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film){
     const wave=sin(p.x.mul(.26).add(p.y.mul(.146)).sub(clock.mul(1.48))
       .add(sin(p.y.mul(.35).add(p.x.mul(.12)).sub(clock.mul(.64)))));
     const opening=wave.mul(.24).add(.29).mul(patches.r.add(.47));
-    const cover=field.x.mul(.76).add(field.y);
+    const lean=wave.mul(.16).add(.175).add(smoothstep(.31,1,wave.mul(1.042)).mul(.206))
+    const bed=field||fieldLight(biome,lean.mul(wind.mul(.68).add(1)))
+    const cover=field?bed.x.mul(.76).add(bed.y):bed.x.mul(.60).add(bed.y.mul(.56))
     const folds=sin(p.x.mul(.81).add(p.y.mul(1.49)).add(patches.g.mul(3.6)).add(wave))
     const comb=folds.mul(.086).add(grit.g.sub(.5).mul(.32)).mul(relief)
     // The visible tips transition to a carpet of sun and wind furrows
     // over several blade lengths. Broader banks survive the last LOD.
     const ridgeWind=sin(p.x.mul(.092).add(p.y.mul(.041)).add(hills.g.mul(8.9)).sub(clock.mul(.86)))
-    const gleam=wave.mul(.5).add(.5).mul(ridgeWind.mul(.16).add(.23))
+    const gleam=wave.mul(.5).add(.5).mul(ridgeWind.mul(.16).add(.23)).mul(field?1:bed.x.mul(.66).add(.45))
     const swath=patches.g.sub(.5).mul(.62).add(hills.g.sub(.5).mul(.81)).add(gleam)
     const aerial=swath.mul(smoothstep(26,150,distance)).mul(jungle?.36:.92)
-    const grass=mix(greens,light,mix(opening.mul(cover).add(comb).add(aerial),hills.g.mul(.46),backdrop).clamp(0,1));
+    // In a steep overhead view, bending exposes brighter blade faces.
+    // Lower views see the shadowed bases under that same front.
+    const glint=field?opening.mul(cover):opening.mul(cover).add(lean.mul(bed.x.sub(bed.y).mul(.44).sub(.09)))
+    const grass=mix(greens,light,mix(glint.add(comb).add(aerial),hills.g.mul(.46),backdrop).clamp(0,1));
     // Aerial colour wash stays registered with pollen() as petal meshes retire.
     const hollow=sin(p.x.mul(.098).add(p.y.mul(.106))).add(sin(p.x.mul(.272).sub(p.y.mul(.126))).mul(.54));
     const ribbons=sin(p.x.mul(.185).add(p.y.mul(.25)).add(hollow.mul(1.44)).add(1.571)).mul(.53).add(hollow.mul(.25));
@@ -236,14 +256,26 @@ function surface(T,biome,noise,clock,sunSlope,sunMask,rough,film){
   return m;
 }
 
-export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
+export function createTerrain(T,scene,world,noiseMap,heights,sunMask,wind,veil){
   const {indices,ranges}=terrainIndices()
   // Compact the far tiles without dropping their 2 m seam vertices.
   const far=ranges[2][0],ids=[...new Set(indices.slice(far))],remap=new Uint16Array(S*S)
   ids.forEach((v,i)=>remap[v]=i)
   const buffers=[new T.BufferAttribute(indices,1),new T.BufferAttribute(indices.slice(far).map(i=>remap[i]),1)]
   const film=world.biome!=='snow'&&scene.userData.wetground!==false?{water:uniform(0),sky:uniform(new T.Color())}:null
-  const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope,sunMask,scene.userData.relief!==false,film)
+  const clock=uniform(0),sunSlope=uniform(new T.Vector2(.4,0)),mat=surface(T,world.biome,noiseMap,clock,sunSlope,sunMask,scene.userData.relief!==false,film,wind)
+  if(veil){
+    // The last few tiles merge with the aerial haze before leaving the
+    // streamed circle, including the edges of a wide landscape display.
+    const reach=cameraPosition.y.max(0).mul(1.17).add(900)
+    const d=positionWorld.xz.sub(cameraPosition.xz).length()
+    const fade=varying(smoothstep(.70,.976,d.div(reach)))
+    const sceneFog=mat.setupFog.bind(mat)
+    mat.setupFog=(builder,output)=>{
+      const fogged=sceneFog(builder,output)
+      return vec4(mix(fogged.rgb,veil,fade),fogged.a)
+    }
+  }
   const N=world.cols||513,rows=world.rows||513,h=world.heights,packed=heights.image.data
   const foothills=createFoothills(T,scene,world,mat,{probe,ridgeSlope,moonRidge})
   const tiles=(N-1)/L,deep=(rows-1)/L,all=new Map(),pool=[[],[]],stride=heights.image.width
@@ -261,9 +293,12 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
   // ray and the neighbouring word on either side of a 32-cell span.
   const pitch=Math.ceil(N/32)+2,changed=new Uint32Array((rows+2*radius)*pitch)
   function affected(k,halo){
-    if(halo===1)return changed[k]|changed[k-pitch]|changed[k+pitch]|
+    let bits=changed[k]|changed[k-pitch]|changed[k+pitch]|
       changed[k]<<1|changed[k]>>>1|changed[k-1]>>>31|changed[k+1]<<31
-    let bits=changed[k]
+    if(halo===1)return bits
+    bits|=changed[k-3*pitch]|changed[k+3*pitch]|changed[k]<<3|changed[k]>>>3|
+      changed[k-1]>>>29|changed[k+1]<<29
+    if(halo===3)return bits
     for(let d=1;d<=radius;d*=2){
       const dz=d*pitch,up=k-dz,down=k+dz
       // All eight probe directions, including diagonals that start
@@ -317,12 +352,20 @@ export function createTerrain(T,scene,world,noiseMap,heights,sunMask){
   }
   function fill(tile){
     const {g,x,z}=tile,{position,normal,earth}=g.attributes
-    const touched=eachSample(tile,1,(b,id)=>{
+    const touched=eachSample(tile,tile.coarse?3:1,(b,id)=>{
       const u=x+id%S,v=z+Math.floor(id/S),k=v*N+u
       const dx=(h[k+(u<N-1?1:0)]-h[k-(u>0?1:0)]) * (u===0||u===N-1 ? .5 : .25)
       const dz=(h[k+(v<rows-1?N:0)]-h[k-(v>0?N:0)]) * (v===0||v===rows-1 ? .5 : .25)
-      const inv=1/Math.sqrt(dx*dx+dz*dz+1)
-      position.setXYZ(b,u*2,h[k],v*2);normal.setXYZ(b,-dx*inv,inv,-dz*inv)
+      // At 8 m spacing the 2 m normal alone aliases sharply in motion.
+      // Blend 25% of the near slope with 75% of a six-metre stencil
+      // (summit study 55). Border and collision samples stay identical.
+      // The seam triangles also have fan centres only two samples
+      // from a border. Keep their stencil inside the same tile.
+      const wide=tile.coarse&&u%L>=3&&v%L>=3&&u%L<=L-3&&v%L<=L-3
+      const sx=wide?dx*.25+(h[k+3]-h[k-3])*.0625:dx
+      const sz=wide?dz*.25+(h[k+3*N]-h[k-3*N])*.0625:dz
+      const inv=1/Math.sqrt(sx*sx+sz*sz+1)
+      position.setXYZ(b,u*2,h[k],v*2);normal.setXYZ(b,-sx*inv,inv,-sz*inv)
       earth.setXYZ(b,tile.patch?earth.getX(b):grassTint(u*2,v*2),Math.sqrt(dx*dx+dz*dz),sat(Math.abs(h[k]-world.base[k])*.91))
     })
     tile.dirty=false

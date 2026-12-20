@@ -104,6 +104,30 @@ p{line-height:1.45;margin:6px 0;color:#f0ecd9}
 @media(orientation:portrait){#stick{width:78px;height:78px;bottom:22px}#notice{top:101px}}
 @media(max-width:354px){#stick{bottom:99px;width:66px;height:66px}#choose{left:118px}}
 
-.tc-aurora{--pc:#71ffda}.tc-lanterns{--pc:#ffcf85}.tc-spring{--pc:#68e6ff}.tc-reef{--pc:#d593ff}.tc-vine{--pc:#c6f771}
-.tc-fault{--pc:#ffc583}.tc-slip{--pc:#94f4d8}.tc-vent{--pc:#ff975a}.tc-swarm{--pc:#ebfd94}.tc-bridge{--pc:#95e2ff}
+#wheel .center,#wheel .back{height:42px;width:76px;min-height:38px;left:50%}
+#wheel .center:has(+.back:not([hidden])){top:calc(50% - 23px)}
+#wheel .back{top:calc(50% + 23px);color:var(--gold)}
+#choices.book div:last-child{grid-template-columns:repeat(3,minmax(0,1fr))}
+#choices.book button{gap:4px;padding:6px 2px;min-height:clamp(54px,17dvh,78px);font-size:clamp(11px,1.55vw,14px);color:var(--tint)}
+#choices.book button.selected{background:var(--tint);color:#122722}
+#choices.book p{min-height:32px}
+#choices.book svg{width:clamp(20px,7dvh,33px);height:clamp(20px,7dvh,33px)}
+#dock .tc-sun span{font-size:calc(10px * var(--s));font-weight:650}
+#dock #cast.tc-spell svg{stroke:currentColor}
+#dock .tc-sword.cancel{color:#fff;background:#9c362f;border-color:#ffcab5}
+#depth{right:calc(60px + env(safe-area-inset-right));top:max(51px,calc(36px + env(safe-area-inset-top)));width:30px;max-height:210px;pointer-events:auto}
+#depth input{writing-mode:vertical-lr;direction:rtl;appearance:none;background:transparent;margin:0;width:100%;height:100%;cursor:pointer;accent-color:var(--accent)}
+#depth input::-webkit-slider-thumb{appearance:none;width:24px;height:24px;background:var(--gold);border:2px solid white;border-radius:50%}
+#depth output{position:absolute;right:calc(100% + 6px);bottom:3px;border-radius:14px;background:#101318a6;color:var(--gold);white-space:nowrap;font-size:12px;padding:4px 8px}
+#depth output::before{content:'Depth '}
+@media(max-height:345px){
+ #choices h2{font-size:21px}
+ #choices p{font-size:11px;margin:4px 0}
+ #choices.book p{min-height:28px}
+ #choices.book button{min-height:48px}
+ #wheel .center,#wheel .back{height:38px}
+}
+@media(orientation:portrait){
+ #choices.book button{min-height:min(9dvh,74px)}
+}
 #dock .tc-dots{gap:2px}#dock .tc-dots i{height:calc(4px * var(--s));width:calc(4px * var(--s))}

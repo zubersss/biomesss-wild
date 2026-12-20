@@ -94,7 +94,20 @@ function atlas(T){
 const life={sun:.78,fireball:.48,explosion:1.04,wave:.85,guard:1.5,lance:.51,bolt:.54,
   shear:.59,heal:1.39,mist:2.65,ice:1.12,splash:.94,rift:.68,fault:.66};
 const WHITE=[1,.95,.84],GOLD=[1,.68,.29],FLAME=[1,.34,.072],CYAN=[.53,.74,.85],
-  DARK=[.21,.23,.27],GREEN=[.49,.73,.42];
+  DARK=[.21,.23,.27],GREEN=[.49,.73,.42],DUSK=[.43,.46,.86],SEA=[.32,.8,.84];
+// Small movements at the fingertips use the existing atlas. Elements
+// share a motion family but differ in the way they gather or disperse.
+const style={
+  whirl:'air',push:'air',slip:'air',fire:'ember',sun:'ember',fireball:'ember',wave:'ember',vent:'ember',
+  out:'water',rain:'water',mist:'water',spring:'water',ice:'frost',frost:'frost',reef:'frost',
+  storm:'charge',orb:'charge',bolt:'charge',
+  gather:'draw',lift:'draw',crush:'draw',hole:'draw',fields:'draw',
+  bloom:'life',grow:'life',heal:'life',giant:'life',vine:'life',swarm:'life',
+  slow:'clock',rewind:'clock',space:'clock',door:'clock',loop:'clock',bridge:'clock',
+  light:'lamp',day:'lamp',localday:'lamp',localnight:'lamp',clear:'lamp',lanterns:'lamp',aurora:'lamp',
+  slash:'blade',shear:'blade',dash:'blade',split:'blade',guard:'blade',lance:'blade',bore:'blade',
+  keep:'stone',fault:'stone'
+};
 export function createVisuals(T,scene){
   const texture=atlas(T),geometry=new T.BufferGeometry();
   const xyz=new Float32Array(BUDGET*12),uv=new Float32Array(BUDGET*8);
@@ -120,10 +133,8 @@ export function createVisuals(T,scene){
   let count=0,serial=0,portalA=null,portalB=null,horizontal=false;
   let rx=1,rz=0,ux=0,uy=1,uz=0,now=0,exposure=1;
   const palm=new T.Vector3(),ink=[1,1,1];
-  let spark=null,held='',charge=0,onBurst=null;
-  scene.getObjectByName('Wanderer')?.traverse(obj=>{
-    if(obj.isMesh&&obj.parent?.name==='glove')spark=obj;
-  });
+  const spark=scene.getObjectByName('Casting palm');
+  let held='',charge=0,spin=0,onBurst=null;
   function quad(id,col,gain,x0,y0,z0,x1,y1,z1,x2,y2,z2,x3,y3,z3){
     if(count>=BUDGET||gain<=.002)return;
     let k=count*12;
@@ -207,26 +218,23 @@ export function createVisuals(T,scene){
     const d=sqrt(dx*dx+dz*dz),ax=d>.01?-dz/d:rx,az=d>.01?dx/d:rz;
     if(type==='sun'||type==='fireball'){
       const sun=type==='sun',q=t*(sun?.44+.56*t:1);
-      const a=x+q*dx,b=y+q*dy,h=z+q*dz,s=sun?clamp(r*.39,1.5,6.8):clamp(r*.19,.38,1.46);
-      const l=min(q,s*6/max(.1,sqrt(dx*dx+dy*dy+dz*dz)));
-      line(FLAME,1.42,a,b,h,a-dx*l,b-dy*l,h-dz*l,s*1.5,.02);
-      for(let j=0;j<4;j++){
-        let tx=a,ty=b,tz=h;
-        for(let i=1;i<=10;i++){
-          const u=i/10,phase=j*1.57+u*5-now*6;
-          const sway=s*(.34+.33*sin(3*u)+.16*hash(j*10+i));
-          const X=a-dx*l*u+ax*cos(phase)*sway,Y=b-dy*l*u+sin(phase)*sway;
-          const Z=h-dz*l*u+az*cos(phase)*sway;
-          line(j%2?GOLD:FLAME,1.62*(1.08-u),tx,ty,tz,X,Y,Z,s*(.43-.40*u),s*(.38-.37*u));
-          if(i%2===1)card(STAR,GOLD,.92-u,X+ax*cos(phase)*s*.51,Y+s*.27,Z+az*cos(phase)*s*.51,s*.094);
-          tx=X;ty=Y;tz=Z;
-        }
+      // A fist-sized core clears the hand before swelling into the shot.
+      // The hot wake is a short cloud of detached, cooling embers.
+      const distance=sqrt(dx*dx+dy*dy+dz*dz);
+      const size=sun?clamp(r*.39,1.5,6.8):clamp(r*.19,.38,1.46);
+      const s=.13+min((size-.13)*clamp(t*4.5),q*distance*.31);
+      const a=x+q*dx,b=y+q*dy,h=z+q*dz,l=min(q,3.4*s/max(.1,distance));
+      card(GLOW,FLAME,.67,a,b,h,s*1.85);
+      card(SUN,WHITE,1.17,a,b,h,s,s,now*.62);
+      card(CURL,GOLD,.73,a,b,h,1.19*s,1.19*s,-now*2.7);
+      for(let j=0;j<22&&q>0;j++){
+        const u=(hash(j+seed)+t*2.1)%1,angle=j*2.4+t*4;
+        const sway=s*(.42+.67*hash(j+8))*(1-.4*u);
+        const k=a-dx*l*u+ax*cos(angle)*sway,v=h-dz*l*u+az*cos(angle)*sway;
+        const m=b-dy*l*u+sin(angle)*sway+.52*s*u*u;
+        const d=s*(.08+.31*(1-u));
+        card(j%3?FIRE:STAR,j%2?GOLD:FLAME,clamp(q*16)*sin(u*Math.PI),k,m,v,d,d*1.25,angle);
       }
-      card(GLOW,FLAME,1.19,a,b,h,s*2.13);
-      card(SUN,WHITE,1.5,a,b,h,s,s,now*.62);
-      card(CURL,GOLD,.97,a,b,h,1.19*s,1.19*s,-now*2.7);
-      card(STAR,GOLD,.7,a-s*.22,b+.15*s,h,s*1.47,.54*s,now*.46);
-      if(sun)orbit(GOLD,1.25,a,b,h,s*.99,now*5,0,.11*s,.61*s);
       return;
     }
     if(type==='fault'){
@@ -263,9 +271,12 @@ export function createVisuals(T,scene){
       return;
     }
     if(type==='wave'){
-      const a=x+dx*t,b=y+dy*t,h=z+dz*t,w=r*(.4+.6*t);
-      const full=clamp(fade*5),step=2*w/16,height=clamp(3.5+step,2.55,7);
-      line(GOLD,full*1.6,a-w*ax,b+.17,h-w*az,a+w*ax,b+.17,h+w*az,height*.36);
+      const a=x+dx*t,b=y+dy*t,h=z+dz*t;
+      const bloom=clamp(t*5),w=.13+(r*(.4+.6*t)-.13)*bloom;
+      const full=clamp(fade*5),step=2*w/16,height=clamp(3.5+step,2.55,7)*bloom;
+      if(bloom<1)card(FIRE,GOLD,1-bloom,a,b,h,.15,.2);
+      if(!bloom)return;
+      line(GOLD,full*1.6*bloom,a-w*ax,b+.17,h-w*az,a+w*ax,b+.17,h+w*az,height*.36);
       for(let j=0;j<=16;j++){
         const u=j/8-1,m=height*(1-.35*u*u)*(.75+.24*sin(2.4*j-now*20)+.32*hash(j));
         const kick=.45*sin(j*4+now*11);
@@ -366,51 +377,133 @@ export function createVisuals(T,scene){
     }
   }
   function windup(dt,p,field,key){
-    if(key!==held){held=key;charge=0;}
+    if(key!==held){held=key;charge=spin=0;}
     if(!key)return;
     charge=min(1,charge+dt/1.55);
-    const fire=key==='sun'||key==='fireball'||key==='wave'||key==='fire'||key==='vent';
-    const bolt=key==='bolt'||key==='orb'||key==='storm';
-    const attack=fire||bolt||key==='lance'||key==='shear'||key==='ice'||key==='fault';
+    // Integrate phase. Multiplying a long-running world clock by the
+    // changing charge rate makes the particles spin wildly on repeat casts.
+    spin+=dt*(1.72+charge);
     if(spark){
       spark.getWorldPosition(palm);
       spark.material.color.toArray(ink);
     }else{
       palm.set(p.x+.43*rx+.69*rz,p.y+1.38,p.z+.43*rz-.69*rx);
     }
-    const {x,y,z}=palm,c=fire?GOLD:bolt?CYAN:ink;
-    const spin=now*(1.7+charge),s=.17+charge*(attack?.42:.14),gain=clamp(8*charge);
-    card(GLOW,c,gain*.77,x,y,z,s*1.49);
-    card(RUNE,c,gain*1.45,x,y,z,s,s,spin);
-    card(STAR,WHITE,gain*.95,x,y,z,.65*s,.53*s,-spin);
-    if(key==='bridge'||key==='slip'||key==='swarm'){
-      const shade=key==='swarm'?GOLD:key==='bridge'?CYAN:GREEN;
-      for(let i=0;i<12;i++){
-        const a=i*2.4+spin,k=s*(.56+.29*sin(i+now*3));
-        card(STAR,shade,gain*(.66+.29*cos(i*7+spin)),x+k*cos(a),y+s*sin(1.22*a),z+k*sin(a),s*.23);
+    const {x,y,z}=palm,kind=style[key];
+    const fire=kind==='ember',volt=kind==='charge',frost=kind==='frost',life=kind==='life';
+    const liquid=kind==='water',lamp=kind==='lamp',dark=key==='localnight'||key==='hole';
+    const clock=kind==='clock',draw=kind==='draw',air=kind==='air',blade=kind==='blade';
+    const c=dark?DUSK:fire||lamp?GOLD:liquid?SEA:frost||volt?CYAN:life?GREEN:ink;
+    const s=.115+.112*charge,gain=.38+.62*clamp(6*charge);
+    card(GLOW,c,gain*.53,x,y,z,s*1.66);
+    if(fire)card(key==='fire'||key==='vent'?FIRE:SUN,WHITE,gain*.87,x,y,z,s,s*1.13,.17*sin(spin*3));
+    else if(air||draw)card(CURL,c,.82*gain,x,y,z,1.33*s,1.33*s,spin*(air?1.9:-1.3));
+    else if(volt||key==='guard')card(BUBBLE,c,gain*.89,x,y,z,s,s,-spin);
+    else if(clock||life)card(RUNE,c,gain*.69,x,y,z,s*1.19,s*1.19,key==='rewind'?-spin:spin);
+    else if(!liquid)card(STAR,c,gain*.49,x,y,z,s,s,spin);
+
+    // Project a short distance toward the affected patch. Aiming at
+    // the horizon cannot stretch the fingertip effect into a line.
+    let dx=field?.x-x,dy=field?.y-y,dz=field?.z-z;
+    const distance=sqrt(dx*dx+dy*dy+dz*dz);
+    if(distance>.001){
+      const n=min(.6,(.64+.61*charge)/distance);
+      dx*=n;dy*=n;dz*=n;
+    }else{dx=rz*.74;dy=0;dz=-rx*.74;}
+    const fall=key==='crush'?-1:key==='lift'?1:0;
+    for(let j=0;j<12;j++){
+      const u=(j/12+spin*.31)%1,a=j*2.39996+spin*.86,b=sin(Math.PI*u);
+      let f=u,m=s*(.28+.91*u),up=0,angle=a,w=.024+.033*charge,h=w;
+      let sprite=SEED,shade=j%3?c:WHITE;
+      if(air){
+        angle+=5*u;
+        if(key==='whirl'){up=.53*u;f*=.45;m*=1.34;}
+        h*=1.29;
+      }else if(draw){
+        angle-=u*6;m=s*(1.55-1.42*u);f=.17+.33*b;
+        up=fall*(u-.45)*.57;
+        if(key==='hole')shade=j%3?DUSK:DARK;
+      }else if(fire){
+        up=.41*u*u;f*=key==='fire'?.68:.39;
+        sprite=j%3?SEED:FIRE;shade=j%2?FLAME:GOLD;h*=1.55;
+      }else if(liquid){
+        up=.26*b-.22*u*u;
+        if(key==='mist'){sprite=MIST;w=h=s*1.04;f*=.77;up+=.43*u;}
+        else{sprite=j%3?SEED:SPRAY;h*=1.52;}
+      }else if(frost||blade||kind==='stone'){
+        sprite=SHARD;h*=frost?1.9:1.52;angle=j*Math.PI/3+spin*.5;
+        if(blade){f*=.66;angle=a*.48;up=(u-.5)*.37;}
+        if(kind==='stone'){up=.45*u;shade=GOLD;f*=.28;}
+      }else if(volt){
+        sprite=STAR;w*=1.5;h=w;f*=.43;up=.14*sin(2*a+3*spin);
+      }else if(life){
+        angle+=u*3;up=.54*u;f*=.53;h*=1.44;
+        shade=j%3?GREEN:GOLD;sprite=key==='swarm'?STAR:SEED;
+      }else if(clock){
+        f=.23+.12*cos(a);m=s*(1.11+.25*sin(a*2));
+        angle=j*TAU/12+(key==='rewind'?-spin:spin);
+      }else{
+        sprite=STAR;f*=.41;up=.56*u+.064*sin(3*a);w=h=.054+.032*charge;
+        shade=dark?DUSK:j%2?GOLD:WHITE;
+      }
+      const side=m*cos(angle),rise=m*sin(angle);
+      card(sprite,shade,gain*b*(sprite===MIST?.27:.88),
+        x+dx*f+rx*side+ux*rise,y+dy*f+uy*rise+up,z+dz*f+rz*side+uz*rise,w,h,angle);
+    }
+    if((key==='sun'||volt)&&distance>.01&&field.radius>0){
+      const r=clamp(field.radius*.37,1.8,9)*(.48+.52*charge);
+      card(RUNE,c,gain*.79,field.x,field.y+.27,field.z,r,r,-spin*.32,1);
+      card(HALO,c,gain*.7,field.x,field.y+.22,field.z,r*1.18,r*1.18,spin*.35,1);
+    }
+  }
+  // Sparse cross sections show which way distance is being bent.
+  // Never cover the camera with a transparent field-sized sprite.
+  let lanePhase=0,zonePhase=0;
+  function distort(dt,spaceTime){
+    const lane=spaceTime.lane,zone=spaceTime.zone;
+    if(lane?.on>0&&lane.length>.1){
+      const fold=lane.k>=1,c=fold?CYAN:DUSK;
+      const w=lane.width,gain=clamp(lane.on)*(lane.held?.87:.63);
+      const s=clamp(w*.024,.11,.55);
+      lanePhase=(lanePhase+dt*(fold?.33:-.18)+1)%1;
+      for(let j=0;j<4;j++){
+        const t=(lanePhase+j/4)%1,b=sin(Math.PI*t);
+        const width=w*(fold?1-.39*b:.62+.38*b);
+        const x=lane.ax+(lane.bx-lane.ax)*t;
+        const y=lane.ay+(lane.by-lane.ay)*t,z=lane.az+(lane.bz-lane.az)*t;
+        for(let i=0;i<14;i++){
+          const a=TAU*i/14+now*.32;
+          const side=width*cos(a);
+          card(i%3?SEED:STAR,c,gain*b,x-lane.uz*side,y+width*sin(a),z+lane.ux*side,s,s,a);
+        }
       }
     }
-    if(!attack)return;
-    card(HALO,c,gain,x,y,z,s*1.16,s*1.16,-spin);
-    for(let j=0;j<9;j++){
-      const u=(j/9+now*.86)%1,a=2.399*j+spin+.66*u;
-      const m=(2.1-u*1.5)*s;
-      card(SEED,c,gain*4*u*(1-u),x+rx*m*cos(a),y+m*sin(a),z+rz*m*cos(a),
-        .036,.088,1.57+a);
-    }
-    if((key==='sun'||bolt)&&field){
-      const r=clamp(field.radius*.37,1.8,9)*(.48+.52*charge);
-      card(RUNE,c,gain*1.27,field.x,field.y+.27,field.z,r,r,-spin*.32,1);
-      card(HALO,c,gain,field.x,field.y+.22,field.z,r*1.18,r*1.18,spin*.35,1);
+    if(zone?.on>0&&zone.radius>0){
+      const large=zone.radius>80,r=large?min(6,zone.radius*.034):zone.radius,s=clamp(.022*r,.104,.59);
+      const reverse=zone.mode==='rewind',still=zone.mode==='freeze';
+      const c=reverse?DUSK:zone.mode==='rush'?GOLD:CYAN;
+      const gain=clamp(zone.on)*(zone.held?.92:.69);
+      zonePhase=(zonePhase+dt*(reverse?-1.35:still?.012:clamp(zone.scale,.08,2))+TAU)%TAU;
+      // A valley-wide clock has no visible boundary. Mark its source
+      // with a compact dial while the hand still shows the casting cue.
+      if(large)card(RUNE,c,.7*gain,zone.x,zone.y+.2,zone.z,r,r,zonePhase,1);
+      for(let i=0;i<32;i++){
+        const a=TAU*i/32+zonePhase,y=zone.y+r*.18*sin(2*a)+.28;
+        const d=r*(1-.066*abs(sin(2*a))),x=zone.x+d*cos(a),z=zone.z+d*sin(a);
+        card(i%4===0?STAR:still?SHARD:SEED,c,gain,x,y,z,s,s*1.29,a);
+        if(i%4===0)card(GLOW,c,gain*.28,x,y,z,s*3.1);
+      }
     }
   }
   function step(dt,time,p,field,key=''){
     now=time;count=0;
     exposure=.63+.37*clamp(scene.userData.daylight??1);
-    rx=cos(p.yaw);rz=sin(p.yaw);
-    ux=-rz*sin(p.pitch);uy=cos(p.pitch);uz=rx*sin(p.pitch);
-    gate(portalA,1);gate(portalB,-1);
+    rx=cos(p.yaw||0);rz=sin(p.yaw||0);
+    const pitch=p.pitch||0;
+    ux=-rz*sin(pitch);uy=cos(pitch);uz=rx*sin(pitch);
     windup(dt,p,field,key);
+    gate(portalA,1);gate(portalB,-1);
+    if(scene.userData.spaceTime)distort(dt,scene.userData.spaceTime);
     if(field?.strength>0){
       const {mode,x,y,z,radius:r,strength:s}=field;
       if(mode==='gather'){

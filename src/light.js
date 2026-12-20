@@ -3,7 +3,7 @@ import {createReflection} from './reflection.js'
 import {skylight} from './skylight.js'
 import {horizonRidges} from './horizon.js'
 import {vaporAtEye} from './cloud-air.js'
-import {cloudMarch,cloudShadow} from './weather.js'
+import {cloudMarch,cloudShadow,lowBanks} from './weather.js'
 import {daylight} from './daylight.js'
 import {createLeafLight} from './leaf-transport.js'
 import {runoff} from './watershed.js'
@@ -32,7 +32,7 @@ function noise(){
  t.wrapS=t.wrapT=T.RepeatWrapping;t.minFilter=T.LinearMipmapLinearFilter;t.magFilter=T.LinearFilter;t.generateMipmaps=true;t.needsUpdate=true;return t
 }
 const C=h=>new T.Color(h)
-export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=true,atmosphere=true,cloudshade=true,leaflight=true,caustics=true,waterlight=true,cloudlight=true}={}){
+export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=true,atmosphere=true,cloudshade=true,leaflight=true,caustics=true,waterlight=true,cloudlight=true,airlight=true}={}){
  const noiseMap=noise(),heights=new T.DataTexture(new Uint8Array(513*513*4),513,513)
  // Both packed height bytes enter the decoder linearly. Let the hardware
  // interpolate them together so reflections don't step from cell to cell.
@@ -47,7 +47,9 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  }
  const t=uniform(0),skyColor=uniform(C(0x458ac4)),horizon=uniform(C(0xffebbe)),cloudLight=uniform(C(0xfff7e6)),disk=uniform(C(0xffe1a3)),day=uniform(1),sunDir=uniform(new T.Vector3()),fog=uniform(0)
  const night=uniform(0),ribbons=uniform(0),vault=firmament(noiseMap,t,night,ribbons,sunDir),lightsAtNight=lamps(scene,w)
- const land=createTerrain(T,scene,w,noiseMap,heights,cloudshade?cloudShadow(packs,positionWorld,t,sunDir,fog,cloudlight):null)
+ scene.fog=new T.FogExp2(0xffecd0,.0025)
+ const veil=uniform(scene.fog.color),look=new T.Vector3(),mist=uniform(0)
+ const land=createTerrain(T,scene,w,noiseMap,heights,cloudshade?cloudShadow(packs,positionWorld,t,sunDir,fog,cloudlight,airlight):null,airlight?fog:null,veil)
  const energy=new Float32Array(8),beam=uniform(1),diffuse=uniform(1)
  const leaf=scene.userData.leaf=leaflight?createLeafLight(T,uniform,w.biome):null
  const orb=new T.PointLight(0xffb15d,0,85,1.5);scene.add(orb)
@@ -55,11 +57,10 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  const reflection=mirror?createReflection(scene,w,renderer,sun.shadow,phone):null
  const atmosphereLight=atmosphere?skylight():null
  const flash=uniform(0),strike=new T.Vector3(),bolt=uniform(new T.Vector3())
+ const banks=airlight&&cloudlight?lowBanks(scene,packs,t,sunDir,cloudLight,fog,night,flash):null
  const altitude=uniform(0)
  w.flash=(x,y,z)=>{strike.set(x,y,z);bolt.value.set(x,y+85,z);flash.value=1;w.foley?.thunder(x,y,z)}
  const lamp=uniform(new T.Vector3()),watts=uniform(0)
- scene.fog=new T.FogExp2(0xffecd0,.0025)
- const veil=uniform(scene.fog.color),look=new T.Vector3(),mist=uniform(0)
  const skyShader=(dir,steps=20,origin=cameraPosition)=>{
   const y=dir.y.max(0),toward=dot(dir,sunDir).max(0)
   const paint=mix(horizon,skyColor,smoothstep(0,.51,y).pow(.52).max(altitude.mul(.56)))
@@ -70,7 +71,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
   return Fn(()=>{
     const sky=air.toVar()
     if(cloudlight)If(y.greaterThan(.075),()=>{
-     const clouds=cloudMarch(packs,dir,t,sunDir,cloudLight,sky,fog,steps,origin,night)
+     const clouds=cloudMarch(packs,dir,t,sunDir,cloudLight,sky,fog,steps,origin,night,airlight)
      sky.assign(mix(sky,clouds,smoothstep(.075,.275,y)))
     })
     // The luminous column and its reflection share a physical origin.
@@ -89,7 +90,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  }
  const skyMat=new T.MeshBasicNodeMaterial({side:T.BackSide,depthWrite:false,fog:false})
  skyMat.colorNode=skyShader(normalize(positionWorld.sub(cameraPosition)))
- const sky=new T.Mesh(new T.SphereGeometry(1620,36,18),skyMat);sky.renderOrder=10;scene.add(sky)
+ const sky=new T.Mesh(new T.SphereGeometry(2040,36,18),skyMat);sky.renderOrder=10;scene.add(sky)
  sky.userData.noMirror=true
  // Trace reflected rays against the editable height field at increasing distances.
  const ripples=createRipples(w),column=waterColumn(T,uniform,w.biome)
@@ -195,6 +196,8 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
  let initial=true,elevation=.46
  const shadowX=new T.Vector3(),shadowY=new T.Vector3()
  return {orb,reflection,get night(){return night.value},step(dt,time,p,camera,period,weather,power,nature,prime=false,wetness=0,field=null){
+  const zone=power.zone
+  if(zone&&Math.hypot(zone.x-p.x,zone.z-p.z)<zone.radius)period=zone.period
   camera.getWorldDirection(look)
   packs.flow.step(dt,field,camera.position,look)
   ripples.step(dt)
@@ -202,6 +205,7 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
   if(atmosphereLight)atmosphereLight.phase.value+=(period-atmosphereLight.phase.value)*u
   flash.value*=Math.exp(-dt*10)
   initial=false;t.value=time;fog.value+=(weather-fog.value)*u
+  packs.flow.illuminate(period,u,fog.value)
   for(let i=0;i<4;i++)lights[i].lerp(state[i],u)
   night.value+=((period===2?1:period===1?.11:0)-night.value)*u
   ribbons.value+=((nature?.aurora||0)*.82-ribbons.value)*u
@@ -235,6 +239,10 @@ export function createLight(scene,w,renderer,shadows,packs,{phone=false,mirror=t
   target.addScaledVector(shadowY,Math.round(y/texel)*texel-y)
   sun.position.copy(sun.target.position).addScaledVector(v,105)
   sky.position.copy(camera.position)
+  if(banks){
+   banks.visible=camera.position.y>420||prime
+   banks.position.copy(camera.position)
+  }
   altitude.value=Math.min(1,Math.max(0,(p.y-w.height(p.x,p.z))/295))
   scene.fog.color.copy(horizon.value).lerp(skyColor.value,.48+altitude.value*.23).multiplyScalar(diffuse.value)
   if(land.film){

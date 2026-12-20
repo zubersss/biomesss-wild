@@ -5,7 +5,8 @@ import assert from 'node:assert/strict'
 
 const gl=process.argv.includes('gl'),browser=await launch(gl)
 const quick=process.argv.includes('quick')
-const out='captures/sky-'+(gl?'gl':'gpu')
+const compare=process.argv.includes('light')
+const out='captures/sky-'+(gl?'gl':'gpu')+(compare?'-light':'')
 const cases=[
  // label, time of day, weather, elevation, pitch, yaw, time
  ['day',0,0,23,.41,-.37,34],
@@ -17,6 +18,8 @@ const cases=[
  ['high',0,0,310,-.53,.044,4],
  ['base',0,.45,451,.33,.27,15],
  ['inside',1,.55,590,.24,.18,6],
+ ['below',0,0,620,-.72,.18,6],
+ ['beneath',2,.35,572,-.49,.53,21],
  ['horizon',0,.2,390,.05,2.2,31],
  ['drift',0,0,23,.41,-.37,34+8/30],
  ['star',2,0,29,.235,.35,82+8/30]
@@ -40,7 +43,7 @@ try{
  })
  const baseline=new Map()
  for(const mode of process.argv.includes('new')?[1]:process.argv.includes('old')?[0]:[0,1]){
-  await page.goto('http://localhost:8139/?outlook=1&gl='+Number(gl)+'&cloudlight='+mode)
+  await page.goto('http://localhost:8139/?outlook=1&gl='+Number(gl)+(compare?'&airlight=':'&cloudlight=')+mode)
   await page.waitForFunction(()=>window.wild?.paused||document.querySelector('#retry'),null,{timeout:110000})
   assert.deepEqual(errors,[])
   assert.equal(await page.evaluate(()=>wild.grains.stats.gpu),!gl)
@@ -96,7 +99,9 @@ try{
    if(!mode)baseline.set(name,{image,stats})
    else if(baseline.has(name)){
     const ref=baseline.get(name)
-    assert.deepEqual(stats,ref.stats)
+    const expected=ref.stats.slice()
+    if(level>420){expected[0]+=192*(2*72-1);expected[1]++}
+    assert.deepEqual(stats,expected)
     assert(!ref.image.equals(image),name+' stayed unchanged')
    }
    assert(score[0]>5&&score[0]<247&&score[1]>1,name+' clipped or uniform')

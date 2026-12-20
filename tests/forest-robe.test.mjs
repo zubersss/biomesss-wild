@@ -39,7 +39,14 @@ test('Boost draws in the arms and flowing hem gradually, then releases the folds
     if(skeleton.bones[skinIndex.getX(i)].name==='silk'&&position.getY(i)<.12)rim.push(i);
   }
   assert(rim.length>=20);
-  const p={x:0,y:14,z:0,vx:0,vy:0,vz:-54,yaw:0,pitch:-.1,flying:true};
+  const p={x:0,y:14,z:0,vx:0,vy:0,vz:-54,yaw:0,pitch:-.0425,flying:true};
+  // Match the follow camera after the glide smoke test's touch drag.
+  const camera=new T.PerspectiveCamera(58,823/384,.13,2100);
+  camera.rotation.x=p.pitch;
+  camera.position.set(0,2.2-6.8*Math.sin(p.pitch),6.8*Math.cos(p.pitch));
+  camera.updateMatrixWorld();
+  const boots=skeleton.bones.filter(b=>b.name==='boot');
+  const screenY=b=>b.getWorldPosition(new T.Vector3()).sub(mesh.position).project(camera).y;
   const samples=[];
   let previous;
   for(let i=0;i<120;i++){
@@ -48,6 +55,9 @@ test('Boost draws in the arms and flowing hem gradually, then releases the folds
     scene.updateMatrixWorld(true);
     const pose=rim.map(j=>mesh.getVertexPosition(j,new T.Vector3()));
     if(i>=40){
+      const highest=Math.max(...pose.map(v=>v.clone().project(camera).y));
+      assert(Math.min(...wrists.map(screenY))>highest,'hem folded up across the hands');
+      assert(Math.abs(screenY(boots[0])-screenY(boots[1]))<.065,'exaggerated scissor kick');
       for(let j=0;j<rim.length;j++){
         assert(pose[j].distanceTo(previous[j])<.09,'edge jumped during a speed change');
         if(j&&rim[j]===rim[j-1]+1)assert(pose[j].distanceTo(pose[j-1])<.13,'fold stretched apart');
