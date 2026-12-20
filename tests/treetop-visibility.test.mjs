@@ -1,0 +1,127 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import * as T from 'three/webgpu'
+import {uniform} from 'three/tsl'
+import {createTrees} from '../src/trees.js'
+
+function fixture(){
+ const scene=new T.Scene(),p={x:514,y:305,z:498}
+ const world={biome:'prairie',height:()=>5,clearAt:()=>false,version:0,
+  size:1024,depth:1024,cols:513,rows:513,heights:new Float32Array(513**2).fill(5),
+  water:{level:()=>0,wet:new Map(),frozen:()=>false}}
+ const grove=createTrees(T,scene,world,uniform(0),()=>{})
+ const far=scene.getObjectByName('Groves · distant')
+ const camera=new T.PerspectiveCamera(58,823/384,.13,2100)
+ const frustum=new T.Frustum()
+ function look(yaw=0,pitch=-.8,x=0){
+  camera.position.set(p.x+x,p.y+6,p.z+4)
+  camera.rotation.set(pitch,yaw,0,'YXZ')
+  camera.updateMatrixWorld()
+  return frustum.setFromProjectionMatrix(new T.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse))
+ }
+ let t=0
+ function step(update=true){
+  grove.step(1/30,t+=1/30,p,{mode:'idle'},
+   {frustum,angles:camera.quaternion,eye:camera.position,changed:update})
+ }
+ const records=()=>Array.from({length:far.count},(_,i)=>{
+  const m=new T.Matrix4()
+  far.getMatrixAt(i,m)
+  return m
+ })
+ look()
+ return {p,world,scene,far,grove,look,step,records}
+}
+
+const key=m=>m.elements[12]+','+m.elements[14]
+test('Aerial culling keeps visible crowns across turns and the full between-refresh camera sweep',()=>{
+ const {scene,far,grove,step,look,records}=fixture()
+ scene.userData.treeCull=false;step()
+ const all=records()
+ scene.userData.treeCull=true
+ for(const yaw of [0,1.3,-2.7]){
+  look(yaw);step()
+  assert(far.count>0&&far.count<all.length*.7)
+  const before=far.instanceMatrix.version
+  const batch=new Set(records().map(key))
+  for(const turn of [0,.079,-.079]){
+   // The meadow retains a cached frustum through a small camera arc.
+   const frustum=look(yaw+turn,-.8,.65)
+   for(const m of all){
+    const sphere=far.geometry.boundingSphere.clone().applyMatrix4(m)
+    if(frustum.intersectsSphere(sphere))assert(batch.has(key(m)))
+   }
+  }
+  look(yaw,-.8,1);step()
+  assert.equal(far.instanceMatrix.version,before)
+ }
+ for(const a of [far.instanceMatrix,far.instanceColor,far.geometry.attributes.coating]){
+  assert.equal(a.usage,T.StaticDrawUsage)
+ }
+ grove.dispose()
+})
+
+test('High ground and elevated water in the reflection search retain the full stand',()=>{
+ const {scene,world,far,grove,step}=fixture()
+ scene.userData.treeCull=false;step()
+ const full=far.count
+ scene.userData.treeCull=true;step()
+ assert(far.count<full)
+ const k=251*world.cols+267
+ world.water.surfaceRevision=1
+ world.water.wet.set(k,{depth:1})
+ step(false)
+ assert(far.count<full)
+ world.water.wet.set(k,{depth:195})
+ world.water.surfaceRevision++
+ step(false)
+ assert.equal(far.count,full)
+ world.water.wet.clear()
+ step(false)
+ assert(far.count<full)
+ world.height=()=>220
+ step(false)
+ assert.equal(far.count,full)
+ grove.dispose()
+})
+
+test('The shadow casters and the off-screen grove stay intact during low flight',()=>{
+ const {scene,p,far,grove,look,step}=fixture()
+ const near=scene.getObjectByName('Groves · branch tips')
+ p.y=14;look()
+ scene.userData.treeCull=false;step()
+ const full=far.count,casters=near.count
+ assert(near.castShadow&&casters>0)
+ scene.userData.treeCull=true
+ look(Math.PI);step()
+ assert.equal(far.count,full)
+ assert.equal(near.count,casters)
+ grove.dispose()
+})
+
+test('Off-camera trees still topple, change pose on re-entry, and break into logs',()=>{
+ const {world,scene,far,grove,step,look,records}=fixture()
+ scene.userData.treeCull=false;step()
+ const all=records()
+ scene.userData.treeCull=true;step()
+ const batch=new Set(records().map(key))
+ const m=all.find(b=>!batch.has(key(b)))
+ const [x,y,z]=m.elements.slice(12,15)
+ let logs=0
+ world.breakWood=()=>logs++
+ grove.damage(x,y,z,.25,1,'cut',1,0)
+ step(false)
+ const dx=x-514,dz=z-502
+ look(Math.atan2(-dx,-dz),-Math.atan2(311-y,Math.hypot(dx,dz)))
+ step()
+ const i=records().findIndex(b=>key(m)===key(b))
+ assert(i>=0)
+ const moving=far.instanceMatrix.version
+ for(let i=0;i<7;i++)step(false)
+ assert(far.instanceMatrix.version>moving)
+ assert.notDeepEqual(records()[i].elements,m.elements)
+ for(let i=0;i<40;i++)step(false)
+ assert(logs>=1)
+ assert(!records().some(b=>key(b)===key(m)))
+ grove.dispose()
+})

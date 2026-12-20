@@ -358,7 +358,8 @@ class Batch {
     const mat=this.finish?.material||new T.MeshStandardMaterial({roughness:.88,metalness:0});
     const mesh=this.mesh=new T.InstancedMesh(geometry,mat,n);
     mesh.name='Village';mesh.castShadow=true;mesh.receiveShadow=true;
-    mesh.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    // commit() publishes the full pending range, even across a shadow pass.
+    // A stationary batch needs no new upload after the renderer consumes it.
     mesh.boundingSphere=new T.Sphere(new T.Vector3(490,10,465),47);
     this.object=new T.Object3D();this.color=new T.Color();this.ice=new T.Color(0xcceaff);
     this.min=this.start=n;this.max=this.end=-1;

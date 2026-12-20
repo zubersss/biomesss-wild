@@ -13,10 +13,25 @@ export function watershed(w){
  function cell(k,limit=LIMIT){
    let a=wet.get(k)
    if(!a&&wet.size<limit&&valid(k)){
-     a={depth:0,ice:0,vx:0,vz:0,delta:0,mx:0,mz:0}
+     // Only a shoreline change needs a sparse map lookup. Link neighbours
+     // both ways so interior faces can be evaluated directly every tick.
+     a={k,depth:0,ice:0,vx:0,vz:0,delta:0,mx:0,mz:0,near:[null,null,null,null],edge:0}
+     for(let i=0;i<4;i++){
+       const j=k+offset[i]
+       if(!valid(j)){a.edge|=1<<i;continue}
+       const b=wet.get(j)
+       if(b){a.near[i]=b;b.near[i^1]=a}
+     }
      wet.set(k,a)
    }
    return a
+ }
+ function remove(k,a){
+   for(let i=0;i<4;i++){
+     const b=a.near[i]
+     if(b)b.near[i^1]=null
+   }
+   wet.delete(k)
  }
  function disk(x,z,r,fn){
    if(!(r>0)||!Number.isFinite(x+z+r))return
@@ -62,7 +77,7 @@ export function watershed(w){
      const a=wet.get(k)
      if(!a?.ice)return
      a.ice=Math.max(0,a.ice-40*amount*q)
-     if(!a.ice&&a.depth===0)wet.delete(k)
+     if(!a.ice&&a.depth===0)remove(k,a)
      count++
    })
    if(count)revision++
@@ -79,7 +94,7 @@ export function watershed(w){
          const boiling=Math.max(0,energy-a.ice/40)
          a.ice=Math.max(0,a.ice-40*energy)
          a.depth=Math.max(0,a.depth-boiling*.32)
-         if(!a.ice&&!a.depth)wet.delete(k)
+         if(!a.ice&&!a.depth)remove(k,a)
        }
        steam++
      }else if(q>.33&&fire.size<HOT&&combustible(k))fire.set(k,4+q*2)
@@ -103,7 +118,7 @@ export function watershed(w){
    const fraction=Math.min(1,volume/(available||1))
    for(const [k,a,d] of bowl){
      a.depth=Math.max(0,a.depth-d*fraction*.25)
-     if(!a.depth)wet.delete(k)
+     if(!a.depth)remove(k,a)
    }
    if(available)revision++
    return reservoir?volume:available*fraction
@@ -129,9 +144,9 @@ export function watershed(w){
 
  // Take a fixed slice of the free surface in the direction of a gust.
  // An impulse may climb a low lip but cannot jump through a levee or ice.
- function exchange(a,k,j,d,impulse=false){
-   if(!(d>0)||!valid(j)||wet.get(j)?.ice)return
-   const dest=h[j]>=0?cell(j,FRONT):null
+ function exchange(a,k,j,d,impulse=false,i=j-k===1?0:j-k===-1?1:j-k===n?2:3){
+   if(!(d>0)||a.edge&1<<i||a.near[i]?.ice)return
+   const dest=h[j]>=0?a.near[i]||cell(j,FRONT):null
    if(!dest&&h[j]>=0)return
    if(impulse){touched.add(k);if(dest)touched.add(j)}
    const x=j-k===1?d:j-k===-1?-d:0,z=j-k===n?d:j-k===-n?-d:0
@@ -153,10 +168,10 @@ export function watershed(w){
    a.vz+=(clamp(a.mz*scale,-5,5)-a.vz)*gain
    if(a.delta){
      a.depth=Math.max(0,a.depth+a.delta)
-     if(a.depth>.003)fire.delete(k)
+     if(fire.size&&a.depth>.003)fire.delete(k)
    }
    a.delta=a.mx=a.mz=0
-   if(!a.ice&&!a.depth)wet.delete(k)
+   if(!a.ice&&!a.depth)remove(k,a)
  }
  function commitImpulse(){
    // Kicking a puddle must not damp currents in a distant river.
@@ -175,7 +190,8 @@ export function watershed(w){
    const whirl=f.mode==='whirl',s=clamp(f.strength,0,1)
    if(!s)return
    breeze(f.x,f.z,f.radius,f.dx||0,f.dz||0,whirl?'spin':'push',s)
-   for(const [k,a] of wet){
+   for(const a of wet.values()){
+     const k=a.k
      if(!a.depth||a.ice)continue
      const dx=px(k)-f.x,dz=pz(k)-f.z,r=Math.hypot(dx,dz)
      if(r>=f.radius)continue
@@ -201,7 +217,7 @@ export function watershed(w){
      a.ice=impulse>.45?0:Math.max(0,a.ice-impulse*9)
      if(!a.ice){
        changed=true
-       if(!a.depth)wet.delete(k)
+       if(!a.depth)remove(k,a)
      }
    })
    disk(x,z,r,(k,q,dx,dz)=>{
@@ -218,7 +234,8 @@ export function watershed(w){
  }
  const heads=new Float64Array(4)
  function integrate(dt){
-   for(const [k,a] of wet){
+   for(const a of wet.values()){
+     const k=a.k
      if(a.ice){
        a.ice=Math.max(0,a.ice-dt)
        if(!a.ice)revision++
@@ -226,18 +243,18 @@ export function watershed(w){
      }
      if(h[k]<0){a.delta=-a.depth;continue}
      if(!a.depth)continue
+     const surface=h[k]+a.depth,depth=Math.min(3,a.depth),drag=.45*depth/(depth+.035)
      let sum=0
      for(let i=0;i<4;i++){
-       const j=k+offset[i],b=wet.get(j)
-       if(!valid(j)||b?.ice){heads[i]=0;continue}
-       const head=h[k]+a.depth-Math.max(0,h[j])-(b?.depth||0)
+       const j=k+offset[i],b=a.near[i]
+       if(a.edge&1<<i||b?.ice){heads[i]=0;continue}
+       const head=surface-Math.max(0,h[j])-(b?.depth||0)
        // Average the previous currents on this face before committing
        // any new velocity. A river coasts over flat ground. Its maximum
        // uphill reach follows the kinetic head v² / (2 g).
        const face=(i<2?a.vx+(b?.vx||0):a.vz+(b?.vz||0))*(i&1?-.5:.5)
        if(head<0&&(face<=0||-19.62*head>=face*face)){heads[i]=0;continue}
-       const depth=Math.min(3,a.depth)
-       const carried=face*depth*(.45*depth/(depth+.035))
+       const carried=face*depth*drag
        // The reciprocal two metre spacing is folded into the transport
        // factor. A little more drag at the wetting edge settles thin film.
        const rate=1.35*head+carried
@@ -248,17 +265,18 @@ export function watershed(w){
      // limit. New cells are empty until commit, so order is immaterial.
      if(!sum)continue
      const fraction=Math.min(dt,a.depth*.76/sum)
-     for(let i=0;i<4;i++)if(heads[i])exchange(a,k,k+offset[i],heads[i]*fraction)
+     for(let i=0;i<4;i++)if(heads[i])exchange(a,k,k+offset[i],heads[i]*fraction,false,i)
    }
    let moved=false
    const gain=1-Math.exp(-dt*6)
-   for(const [k,a] of wet){
+   for(const a of wet.values()){
+     const k=a.k
      if(a.delta||Math.abs(a.vx)+Math.abs(a.vz)>.002)moved=true
      integrateCell(k,a,dt,gain)
      // The thinnest films soak into soil. Keep an explicit budget
      // for this sink, separate from exchange with the open lake.
      if(a.depth>0&&a.depth<.0005&&!a.ice){
-       soaked+=4*a.depth;wet.delete(k)
+       soaked+=4*a.depth;remove(k,a)
      }
    }
    if(moved)revision++
@@ -417,19 +435,46 @@ export function runoff(T,scene,w,water){
  const film=new T.BufferAttribute(new Float32Array(LIMIT*9),1),frost=new T.BufferAttribute(new Float32Array(LIMIT*9),1)
  const flow=new T.BufferAttribute(new Int16Array(LIMIT*9*2),2,true)
  const index=new T.BufferAttribute(new Uint16Array(LIMIT*4*6),1)
- for(const a of [points,film,frost,flow,index])a.setUsage(T.DynamicDrawUsage)
+ // Explicit update ranges below. DynamicDrawUsage forces an extra upload
+ // even on the many render frames between simulation ticks.
  g.setAttribute('currentXZ',flow)
  g.setAttribute('film',film);g.setAttribute('frost',frost);g.setAttribute('position',points);g.setIndex(index)
  const m=new T.Mesh(g,water);m.frustumCulled=false;m.visible=false;m.name='Runoff and ice';scene.add(m)
  m.userData.noMirror=true
  let rev=-1,land=-1
- const n=w.cols,offsets=[0,1,n,n+1],tiles=new Set(),ids=new Map(),surface=new Set()
+ // A compact lookup for the active patch, independent of world size.
+ // The largest disconnected footprint has 9*6400 = 57600 vertices.
+ const n=w.cols,slots=new Uint16Array(65536),keys=new Uint32Array(LIMIT*9)
+ const flags=new Uint8Array(keys.length),tris=index.array
+ let vertices=0,count=0,surface=0
  function vertex(k){
-   const id=ids.get(k)
-   if(id!==undefined)return id
-   const i=ids.size
-   ids.set(k,i)
+   let slot=Math.imul(k,0x9e3779b1)>>>16
+   while(slots[slot]){
+     const i=slots[slot]-1
+     if(keys[i]===k)return i
+     slot=(slot+1)&65535
+   }
+   const i=vertices++
+   keys[i]=k;slots[slot]=i+1;flags[i]=0
    return i
+ }
+ function tile(k){
+   const a=vertex(k)
+   if(flags[a]&1)return a
+   flags[a]|=1
+   const b=vertex(k+1),c=vertex(k+n),d=vertex(k+n+1)
+   tris[count++]=a;tris[count++]=c;tris[count++]=b
+   tris[count++]=b;tris[count++]=c;tris[count++]=d
+   return a
+ }
+ function covered(k){
+   let slot=Math.imul(k,0x9e3779b1)>>>16
+   while(slots[slot]){
+     const i=slots[slot]-1
+     if(keys[i]===k)return flags[i]&2
+     slot=(slot+1)&65535
+   }
+   return false
  }
  function publish(a,count){
    a.clearUpdateRanges();a.addUpdateRange(0,count*a.itemSize);a.needsUpdate=true
@@ -450,33 +495,30 @@ export function runoff(T,scene,w,water){
    // Depth shifts much more often than the shoreline moves. Keep the
    // topology and GPU index buffer intact when the wet footprint agrees.
    let live=0,changed=false
-   for(const [k,a] of hyd.wet)if(a.depth>FILM||a.ice){
-     if(!surface.has(k)){changed=true;break}
+   for(const a of hyd.wet.values())if(a.depth>FILM||a.ice){
+     if(!covered(a.k)){changed=true;break}
      live++
    }
-   if(changed||live!==surface.size){
-     tiles.clear();ids.clear();surface.clear()
-     for(const [k,a] of hyd.wet)if(a.depth>FILM||a.ice){
-       surface.add(k)
-       for(const d of offsets)tiles.add(k-d)
+   if(changed||live!==surface){
+     slots.fill(0);vertices=count=surface=0
+     for(const a of hyd.wet.values())if(a.depth>FILM||a.ice){
+       const k=a.k
+       flags[tile(k)]|=2
+       tile(k-1);tile(k-n);tile(k-n-1);surface++
      }
-     let i=0
-     for(const k of tiles){
-       const a=vertex(k),b=vertex(k+1),c=vertex(k+n),d=vertex(k+n+1)
-       index.setXYZ(i,a,c,b);index.setXYZ(i+3,b,c,d);i+=6
-     }
-     m.visible=!!i
-     g.setDrawRange(0,i)
-     if(i)publish(index,i)
+     m.visible=!!count
+     g.setDrawRange(0,count)
+     if(count)publish(index,count)
    }
    if(!m.visible)return
-   for(const [k,i] of ids){
+   for(let i=0;i<vertices;i++){
+     const k=keys[i]
      const a=hyd.wet.get(k),bed=w.heights[k]
      const y=a?.ice?Math.max(0,bed+a.depth)+.075:a?bed+a.depth+.006:Math.max(-.04,bed-.043)
      film.setX(i,a?.ice?1:Math.min(1,a?.depth||0));frost.setX(i,a?.ice?1:0)
      flow.setXY(i,a&&!a.ice?a.vx*.2:0,a&&!a.ice?a.vz*.2:0)
      points.setXYZ(i,2*(k%n),y,2*Math.floor(k/n))
    }
-   publish(film,ids.size);publish(frost,ids.size);publish(flow,ids.size);publish(points,ids.size)
+   publish(film,vertices);publish(frost,vertices);publish(flow,vertices);publish(points,vertices)
  }
 }

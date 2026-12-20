@@ -37,7 +37,9 @@ export function groveShade(T,parent,scene,w,height){
  const half=(w.biome==='jungle'?4.2:w.biome==='snow'?2.78:3.73)
  function buffer(name,size){
   const a=new T.InstancedBufferAttribute(new Float32Array(limit*size),size)
-  a.setUsage(T.DynamicDrawUsage);g.setAttribute(name,a)
+  // draw() already publishes each changed span. WebGPU treats dynamic
+  // usage as a full upload even if the view and sun have stayed still.
+  g.setAttribute(name,a)
   return a
  }
  const a=buffer('triA',3),b=buffer('triB',3),c=buffer('triC',3)

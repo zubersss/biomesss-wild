@@ -12,6 +12,12 @@ Use Node 24, install with `npm ci`, then run `npm run build` and `npm run serve`
 
 ## Integrated
 
+### Flight and storm performance
+
+- Compare the [300 m Prairie view](https://zubersss.github.io/biomesss-wild/nightfall/?demo=1&alt=300) with the [full stand](https://zubersss.github.io/biomesss-wild/nightfall/?demo=1&alt=300&treecull=0). The renderer can now skip off-camera distant trees during high flight. It keeps nearby trees, contact shade and tree physics active. Near water, reflection cameras retain the full stand.
+- The smoke test fixes the camera and lighting at ground level and 180, 300 and 400 metres. It compares the canvas byte for byte and records triangles and WebGPU queue writes. At 300 m on the test view the triangle count fell from 157,751 to 113,831. With a stationary wet surface, versioning the water, village, trees and grove shadow buffers reduced repeated writes from 2,988,576 to 29,056 bytes per draw on the test WebGPU backend. A moving camera, changing water and active spells have different costs.
+- Wet nodes link to adjacent cells. A fixed lookup table reuses shoreline vertices across the runoff mesh. A 168-tick local comparison preserved water state and rendered geometry through storms and a climb. Grain simulation skips velocity reads on vacant slots and uses a single wrap check to find the emission span. All live slots still advance.
+
 ### Falling keeps, wildlife and weather
 
 [Sever the keep](https://zubersss.github.io/biomesss-wild/nightfall/?breach=1) starts an unsaved Prairie scene. Tap once to break the tower supports. The roof next door is outside the cut radius. The falling section must physically reach it to do damage. After the impact, the regular controls return for experimenting with the rubble. Reload to repeat.
@@ -48,6 +54,8 @@ node tools/habitats.mjs gpu
 node tools/habitats.mjs gl
 node tools/nightfall.mjs gpu
 node tools/nightfall.mjs gl
+node tools/flight-smoke.mjs gpu
+node tools/flight-smoke.mjs gl
 node tools/shore.mjs
 node tools/grains-smoke.mjs
 node tools/route.mjs

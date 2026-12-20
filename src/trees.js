@@ -314,8 +314,9 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     }
     const m=new T.InstancedMesh(grow(T,w.biome,i),mat,capacity([51,189,650][i]));
     const coating=new T.InstancedBufferAttribute(new Float32Array(m.instanceMatrix.count),1);
-    coating.setUsage(T.DynamicDrawUsage);m.geometry.setAttribute('coating',coating);
-    m.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    // upload() marks each changed range. DynamicDrawUsage would resend
+    // the entire allocation on idle frames once the ranges are consumed.
+    m.geometry.setAttribute('coating',coating);
     m.name=['Groves · branch tips','Groves · crowns','Groves · distant'][i];
     m.castShadow=m.receiveShadow=i===0;
     m.count=0;
@@ -326,6 +327,52 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
   const obj=new T.Object3D(),paint=new T.Color();
   const snow=w.biome==='snow',height=jungle?11:snow?8.7:dunes?6.7:6.3;
   const shade=groveShade(T,batches[2],scene,w,height);
+  // Use the hinge as the centre so the same bound encloses a bending
+  // or falling tree. Width and breadth reach at most 1.14 times scale.
+  const far=batches[2].geometry;
+  far.computeBoundingSphere();
+  const reach=1.14*(far.boundingSphere.center.length()+far.boundingSphere.radius);
+  const oldView=new T.Frustum(),oldEye=new T.Vector3();
+  let clipped=false,planes=null;
+  let mirrorX,mirrorZ,terrainRev,wetRev,ceiling;
+  function aerial(view,p){
+    const eye=view?.eye;
+    if(scene.userData.treeCull===false||!eye||!view.frustum||
+      eye.y<150||eye.y-w.height(p.x,p.z)<150)return false;
+    // A mirror can see behind the main camera. Include raised water
+    // anywhere in its 25 m search, with room for eye drift and all
+    // interpolation corners. Dry ground above sea level has no mirror.
+    const water=w.water,wet=water?.wet;
+    if(!wet||!w.heights)return !(water?.level?.(eye.x,eye.z)>eye.y-130);
+    if(!wet.size)return true;
+    const x=Math.round(eye.x*.5),z=Math.round(eye.z*.5);
+    if(water.surfaceRevision!==undefined&&wetRev===water.surfaceRevision&&
+      terrainRev===w.version&&x===mirrorX&&z===mirrorZ)return eye.y>ceiling;
+    mirrorX=x;mirrorZ=z;wetRev=water.surfaceRevision;terrainRev=w.version;
+    ceiling=130;
+    const a=Math.max(0,x-15),b=Math.min(w.cols-1,x+15);
+    for(let j=Math.max(0,z-15);j<=Math.min(w.rows-1,z+15);j++){
+      for(let k=j*w.cols+a;k<=j*w.cols+b;k++){
+        ceiling=Math.max(ceiling,130+w.heights[k]+(wet.get(k)?.depth||0));
+      }
+    }
+    return eye.y>ceiling;
+  }
+  function shifted(view){
+    if(oldEye.distanceToSquared(view.eye)>16)return true;
+    for(let i=0;i<6;i++)if(oldView.planes[i].normal.dot(planes[i].normal)<.999999)return true;
+    return false;
+  }
+  function outside(tr,d){
+    // The shared frustum tolerates a 0.08 radian turn. Enlarge with
+    // range, plus camera translation between stand repacks.
+    const pad=reach*tr.k+.084*Math.sqrt(d)+6;
+    for(let i=0;i<6;i++){
+      const plane=planes[i],n=plane.normal;
+      if(n.x*tr.x+n.y*tr.y+n.z*tr.z+plane.constant < -pad)return true;
+    }
+    return false;
+  }
   let emissions=0;
   function scatter(tr,y,kind,n,speed){
     // Leave room in the emitter queue for the original cast and its impact.
@@ -595,6 +642,19 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     }
     moving.clear();
   }
+  function pack(tr){
+    const dx=tr.x-lx,dz=tr.z-lz,horizontal=dx*dx+dz*dz;
+    if(tr.fall>3.5||horizontal>650*650)return;
+    ground(tr);
+    const dy=tr.y-ly,d=horizontal+dy*dy;
+    if(d>650*650||tr.y<0)return;
+    // Ground contact has its own projected footprint and culling.
+    if(d>34*34)shade.trees.push(tr);
+    const m=batches[d<51*51?0:d<189*189?1:2];
+    if(planes&&m===batches[2]&&outside(tr,d))return;
+    tr.batch=m;tr.index=m.count++;tr.generation=generation;
+    write(tr,m,tr.index);
+  }
   function step(dt,t,p,f,view){
     temperature(dt,f);
     if(f&&(f.mode==='crush'||f.mode==='lift')&&f.strength>.5)
@@ -613,7 +673,9 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
     emissions=0;
     const changed=w.version!==revision;
     for(const m of batches){m.lo=Infinity;m.hi=-1;}
-    if(!dirty&&!changed&&Math.abs(p.x-lx)+Math.abs(p.y-ly)+Math.abs(p.z-lz)<5){
+    planes=aerial(view,p)?view.frustum.planes:null;
+    if(!dirty&&!changed&&clipped===!!planes&&(!planes||!shifted(view))&&
+        Math.abs(p.x-lx)+Math.abs(p.y-ly)+Math.abs(p.z-lz)<5){
       if(moving.size){
         // A lone fire, gust or thaw only touches its own instance range.
         for(const tr of moving)if(tr.generation===generation)write(tr,tr.batch,tr.index);
@@ -623,19 +685,11 @@ export function createTrees(T,scene,w,time,emit,weather=uniform(0)){
       return;
     }
     generation++;dirty=false;revision=w.version;lx=p.x;ly=p.y;lz=p.z;
+    clipped=!!planes;
+    if(clipped){oldView.copy(view.frustum);oldEye.copy(view.eye);}
     for(const m of batches)m.count=0;
     shade.trees.length=0;
-    visit(p.x,p.z,650,tr=>{
-      const dx=tr.x-p.x,dz=tr.z-p.z,horizontal=dx*dx+dz*dz;
-      if(tr.fall>3.5||horizontal>650*650)return;
-      ground(tr);
-      const dy=tr.y-p.y,d=horizontal+dy*dy;
-      if(d>650*650||tr.y<0)return;
-      const m=batches[d<51*51?0:d<189*189?1:2];
-      tr.batch=m;tr.index=m.count++;tr.generation=generation;
-      write(tr,m,tr.index);
-      if(d>34*34)shade.trees.push(tr);
-    });
+    visit(p.x,p.z,650,pack);
     upload();
     shade.draw(p,view,true);
   }

@@ -118,6 +118,7 @@ test('Runoff shares vertices and skips mesh uploads while an ice sheet is statio
  const {w,h}=tray()
  const scene=new T.Scene(),m=new T.MeshBasicMaterial()
  const update=runoff(T,scene,w,m),mesh=scene.children[0],g=mesh.geometry
+ for(const a of [g.index,...Object.values(g.attributes)])assert.equal(a.usage,T.StaticDrawUsage)
  update();assert.equal(mesh.visible,false)
  h.rain(20,20,2,.5);h.freeze(20,20,2);update()
  assert.equal(g.drawRange.count,24)
@@ -128,6 +129,33 @@ test('Runoff shares vertices and skips mesh uploads while an ice sheet is statio
  assert.equal(g.index.version,index)
  h.restore([]);update();assert.equal(mesh.visible,false)
  m.dispose();g.dispose()
+})
+
+test('Disconnected rain at capacity covers each 3 by 3 patch once, including its dry edge',()=>{
+ const {w,h}=tray(241,241)
+ const scene=new T.Scene(),m=new T.MeshBasicMaterial()
+ const update=runoff(T,scene,w,m),g=scene.children[0].geometry
+ const state=[]
+ for(let j=1;j<240;j+=3)for(let i=1;i<240;i+=3)state.push([i+j*w.cols,.2,0])
+ h.restore(state);update()
+ assert.equal(g.drawRange.count,6400*24)
+ assert.equal(new Set(g.index.array).size,6400*9)
+ const {position}=g.attributes,keys=new Set()
+ for(let i=0;i<position.count;i++)keys.add(position.getX(i)+w.cols*position.getZ(i))
+ assert.equal(keys.size,6400*9)
+ m.dispose();g.dispose()
+})
+
+test('Emptying and refilling a neighbour preserves the same edges as a freshly loaded channel',()=>{
+ const a=tray(),b=tray()
+ for(let i=0;i<5;i++){
+  a.h.rain(20,20,2,.6);a.h.rain(22,20,2,.75)
+  a.h.take(22,20,2,50);a.h.rain(22,20,2,.35)
+  if(i===2)a.h.freeze(22,20,2,.12)
+  b.h.restore(a.h.save())
+  a.h.flow(.1);b.h.flow(.1)
+  assert.deepEqual(a.h.save(),b.h.save())
+ }
 })
 
 test('foam follows the simulated current and stops on ice',()=>{

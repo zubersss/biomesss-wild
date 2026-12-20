@@ -67,18 +67,26 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
   let strength=f.heading.w;
   let radius=f.center.w;
   let center=f.center.xyz;
+  var p=places[i];
+  // The ring wraps at most once per step. Most slots are outside the
+  // write span, especially while flying above an earlier impact.
+  var lane=0u;
+  var spawn=false;
+  if(f.span.y>0.){
+    let start=u32(f.span.x);
+    lane=select(i,i+arrayLength(&places),i<start)-start;
+    spawn=lane<u32(f.span.y);
+    if(spawn&&i<u32(f.travel.w)&&p.w!=0.){
+      // Keep local recaptures. Reserve an eighth for new spray and sparks.
+      let nearby=mode==2u&&dot(center-p.xyz,center-p.xyz)<1.4*radius*radius;
+      if(nearby||p.w<0.){spawn=(hash(i+873u)&7u)==0u;}
+    }
+  }
+  if(!spawn&&p.w==0.){return;}
   let sampleGrain=f.bed.x>=0.&&(i&u32(f.bed.z))==0u;
   let parcel=i>>u32(f.bed.y);
-  let lane=(i+arrayLength(&places)-u32(f.span.x))%arrayLength(&places);
-  var p=places[i];
-  var v=motion[i];
-  // A wrapping emitter used to turn the entire held mass into new
-  // particles every two seconds. Keep local recaptures in their slots.
-  // A fixed eighth of the pool remains available for spray and sparks.
-  let wasLive=i<u32(f.travel.w)&&p.w!=0.;
-  let nearby=mode==2u&&dot(center-p.xyz,center-p.xyz)<1.4*radius*radius;
-  let secure=wasLive&&(nearby||p.w<0.)&&(hash(i+873u)&7u)!=0u;
-  if(lane<u32(f.span.y)&&!secure){
+  var v:vec4f;
+  if(spawn){
     var j=0u;
     while(j+1u<u32(f.span.z)&&lane>=u32(f.sources[j].origin.w)){j++;}
     let src=f.sources[j];
@@ -112,8 +120,9 @@ fn simulate(@builtin(global_invocation_id) id:vec3u){
     let seconds=select(17.+13.*rand(seed+83u),.6+1.5*q,kind==7.);
     p=vec4f(xz.x,y,xz.y,seconds);
     v=vec4f(h*dir.x,lift,h*dir.y,kind+.01+.97*rand(seed+7u));
+  }else{
+    v=motion[i];
   }
-  if(p.w==0.){return;}
   var kind=u32(v.w);
   let tint=fract(v.w);
   let delta=center-p.xyz;
@@ -307,8 +316,8 @@ fn inspect(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_ind
   let i=id.x;
   if(i<u32(f.span.w)){
     let life=places[i].w;
-    let speed=motion[i].xyz;
     if(life!=0.){
+      let speed=motion[i].xyz;
       atomicAdd(&sums[0],1u);
       if(dot(speed,speed)>.01){atomicAdd(&sums[1],1u);}
       if(life<0.){atomicAdd(&sums[2],1u);}

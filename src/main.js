@@ -57,6 +57,7 @@ async function start(){
  const strata=createStrata(T,scene,world),rocks=createFracture(T,scene,world),dust=createDust(T,scene,world)
  world.strata=strata
  scene.userData.craft=params.get('craft')!=='0'
+ scene.userData.treeCull=params.get('treecull')!=='0'
  world.attach(T,scene)
  const phone=matchMedia('(pointer: coarse)').matches
  const light=createLight(scene,world,renderer,params.get('shadow')!=='0',await packs,{
